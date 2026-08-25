@@ -1,0 +1,5 @@
+Every ticket type should have its own label color on the main board. At the moment ARCH labels
+are blue and the BUG and FEAT labels are plain.
+
+Treat this as any small report: no special steps. I expect about ten minutes, most of it spent
+on checking the result, and I would like to know how long it took.

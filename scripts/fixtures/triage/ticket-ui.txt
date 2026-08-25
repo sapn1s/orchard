@@ -1,0 +1,4 @@
+The ticket dashboard can only be reached through a ticket link or by typing its address; add a
+button for it. Its single column also makes the page very long, so use more of the width. A
+little color would help too: the main screen is plain on purpose, but here everything looks
+the same.

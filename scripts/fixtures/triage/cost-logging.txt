@@ -1,0 +1,5 @@
+Record the cost of each ticket automatically: the models that worked on it, the task each one
+had, the time and an estimated price. Split it by phase: finding, fixing, verifying.
+
+This should show whether the process is efficient. If a small interface fix takes two hours, the
+architecture may be the reason, and the record should help to find out.

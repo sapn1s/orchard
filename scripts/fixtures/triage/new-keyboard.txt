@@ -1,0 +1,2 @@
+Add keyboard shortcuts for moving between projects and sessions, for example a quick switcher
+on ctrl+k. Today this needs the mouse.

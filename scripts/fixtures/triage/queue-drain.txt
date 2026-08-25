@@ -1,0 +1,2 @@
+When several messages are queued, only one is sent per turn. Send all of them together, since
+they were written about the same piece of work.

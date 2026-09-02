@@ -43,3 +43,5 @@ docs/bugs/.arch/
 # the tree. Nothing here is ever committed; the migrated ticket lands in
 # docs/bugs/ and its pre-migration text in docs/bugs/archive/.
 docs/bugs/.migrated/
+
+# Local working files

@@ -47,5 +47,6 @@ docs/bugs/.migrated/
 # Local working files
 /.playwright-mcp/
 
-# Ignored by exact name rather than a broad `*.py` so a future tracked Python
-# tool would still show up. See FEAT-118.
+# Local working files
+/*.png
+

@@ -45,6 +45,11 @@ docs/bugs/.arch/
 docs/bugs/.migrated/
 
 # Local working files
+scripts/scratch-*.mjs
+docs/bugs/_scratch-*.md
+docs/bugs/.scratch-*.md
+
+# Local working files
 /.playwright-mcp/
 
 # Local working files

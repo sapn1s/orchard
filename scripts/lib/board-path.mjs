@@ -49,6 +49,65 @@ function isFile(p) {
   }
 }
 
+/**
+ * FEAT-106 — THE ONE guarded reader for every file read out of a TARGET repo,
+ * OWNED here (board-path.mjs is node-builtins-only, copied verbatim into targets,
+ * and imported from TypeScript AND from onboard/fleet-sync — so this module, not
+ * an entry script, is the right owner; onboard/fleet-sync import it from here).
+ *
+ * A FIFO/socket/device placed where a regular file is expected would make a plain
+ * `readFileSync` BLOCK FOREVER (the round-6/7/8 hang class). This reader
+ * lstat-refuses any non-regular type (symlinks are NOT followed), opens
+ * O_NONBLOCK so a type that raced the lstat cannot block, fstat-refuses a raced
+ * non-regular, and CAPS the bytes. Returns `{ ok, data }` or `{ ok:false,
+ * reason }`. NEVER used for THIS repo's own source files (those we control).
+ */
+export const MAX_TARGET_READ = 8 * 1024 * 1024; // 8 MiB — far above any file onboard reads
+
+export function readTargetFile(p, { max = MAX_TARGET_READ, encoding = 'utf8' } = {}) {
+  let st;
+  try { st = fs.lstatSync(p); } catch (e) { return { ok: false, reason: e.code === 'ENOENT' ? 'absent' : `unreadable (${e.code || e.message})` }; }
+  if (!st.isFile()) {
+    const kind = st.isDirectory() ? 'directory' : st.isSymbolicLink() ? 'symlink' : st.isFIFO() ? 'FIFO' : st.isSocket() ? 'socket' : 'special file';
+    return { ok: false, reason: `not a regular file (${kind})` };
+  }
+  if (st.size > max) return { ok: false, reason: `too large (${st.size} > ${max} bytes)` };
+  let fd;
+  try { fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); }
+  catch (e) { return { ok: false, reason: `open failed (${e.code || e.message})` }; }
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) return { ok: false, reason: 'not a regular file (raced non-regular)' };
+    if (fst.size > max) return { ok: false, reason: `too large (${fst.size} > ${max} bytes)` };
+    const buf = Buffer.allocUnsafe(Math.min(fst.size, max) + 1);
+    let total = 0;
+    while (total < buf.length) {
+      let n;
+      try { n = fs.readSync(fd, buf, total, buf.length - total, null); }
+      catch (e) { if (e.code === 'EAGAIN') break; return { ok: false, reason: `read failed (${e.code || e.message})` }; }
+      if (n === 0) break;
+      total += n;
+    }
+    if (total > max) return { ok: false, reason: `too large (exceeded ${max} bytes)` };
+    const data = buf.subarray(0, total);
+    return { ok: true, data: encoding ? data.toString(encoding) : Buffer.from(data) };
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
+/** True iff the TARGET file at `targetPath` reads back byte-identical to the repo
+ *  source at `repoSrcPath`, through the guarded (capped, non-blocking) reader —
+ *  a FIFO/dir/OVERSIZED file at the target can never block, mislead, or be read
+ *  unbounded. The repo side is ours, so it is read directly. */
+export function targetBytesEqual(targetPath, repoSrcPath) {
+  const r = readTargetFile(targetPath, { encoding: null });
+  if (!r.ok) return false;
+  let srcBuf;
+  try { srcBuf = fs.readFileSync(repoSrcPath); } catch { return false; }
+  return r.data.equals(srcBuf);
+}
+
 function requireHostPath(hostPath, fn) {
   if (typeof hostPath !== 'string' || hostPath.trim() === '') {
     throw new TypeError(`${fn}: hostPath must be a non-empty string`);
@@ -73,12 +132,12 @@ export function resolveConfigFile(hostPath) {
  */
 export function readOrchardConfig(hostPath) {
   const file = resolveConfigFile(hostPath);
-  let raw;
-  try {
-    raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
+  // Guarded, non-blocking, capped read — a FIFO/socket/non-regular/oversized
+  // `.orchard/config.json` must degrade to "no declaration", never wedge or
+  // unbounded-read onboard/fleet-sync (round-8 hang / round-9 cap).
+  const r = readTargetFile(file);
+  if (!r.ok) return null;
+  const raw = r.data;
   let parsed;
   try {
     parsed = JSON.parse(raw);

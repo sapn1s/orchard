@@ -55,3 +55,6 @@ docs/bugs/.scratch-*.md
 # Local working files
 /*.png
 
+
+# Local working files
+docs/evals/

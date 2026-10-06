@@ -1082,19 +1082,128 @@ export function composeVerdict(cite, opts = {}) {
  * is the point: enforcement in architecture, not etiquette.
  *
  *   - **Verified-by:** dispatch anthropic/claude-haiku-4-5 run 0f8c… — VERDICT: BROKEN
+ *
+ * TOLERANT OF THE FORMATTING LANES ACTUALLY WRITE (BUG-225). The record is
+ * hand-typed today, so the same true verification arrives in several equivalent
+ * spellings — and a reader that accepted only ONE of them silently dropped the
+ * rest, counting a genuinely-verified ticket as `Verified-by: none` (measured:
+ * eleven real tickets on this board whose ONLY verification line the strict form
+ * could not read). All of these are the SAME fact and now all parse:
+ *
+ *   - a run id rendered as a code span:  run `3e2d3330-…`   (backticks are markup)
+ *   - a model as a code span:            dispatch anthropic `claude-opus-5-5` run …
+ *   - a parenthetical after the provider: dispatch anthropic (grey account) run …
+ *   - the whole record inside one span:  `dispatch anthropic run 8f3a… (clean-room…`
+ *
+ * What still does NOT parse is the ONE spelling that changes the grammar rather
+ * than decorating it: a model joined to the provider by a SPACE instead of a
+ * slash (`dispatch anthropic claude-opus-5-5 run …`). That is the malformation
+ * BUG-225 was filed for — `board.mjs check` now names it as a near-miss (see
+ * `verifiedByNearMisses`) rather than swallowing it — and the board tool's
+ * `verified` verb is the canonical writer that makes hand-typing it unnecessary.
+ *
+ * Capture groups are UNCHANGED — 1 = provider, 2 = model (or null), 3 = run id —
+ * because provenance-check, migrate-tickets and board-status read them by index.
  */
 export const VERIFIED_BY_RE =
-  /^\s*(?:[-*]\s*)?(?:\*\*)?Verified-by:?(?:\*\*)?:?\s*dispatch\s+(anthropic|openai)(?:\/([^\s]+))?\s+run\s+([A-Za-z0-9][A-Za-z0-9._:-]{5,})/im;
+  /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Verified-by:?(?:\*\*)?:?[ \t]*`?dispatch[ \t]+(anthropic|openai)(?:(?:\/|[ \t]+`)([^\s`()]+)`?)?(?:[ \t]+\([^)\n]*\))*[ \t]+run[ \t]+`?((?=[A-Za-z._:-]*[0-9])[A-Za-z0-9][A-Za-z0-9._:-]{5,})/im;
+/*
+ * BUG-225 round-1 verify hardening (independent attack, runs cf5c222f / d5edf332 /
+ * de06419b): the expression matches WITHIN ONE LINE ONLY (`[ \t]`, never `\s`) —
+ * a `\s+` that crossed newlines let a `Verified-by:` with no run borrow a
+ * `run <id>` from a later, unrelated paragraph, and made the whole-text readers
+ * (board.mjs, board-status) count wrapped records the per-line readers
+ * (provenance-check, migrate-tickets) dropped. A wrapped record is now read the
+ * ONE way every consumer shares: `extractVerifiedBy` joins its indented
+ * continuation (`joinVerdictContinuation`) and matches the joined text. The run
+ * id must also carry a DIGIT: every real run id does, and a word
+ * (`pending`, `aborted`, `XXXXXX`, `tomorrow`) is not a run.
+ */
 
-export function parseVerifiedBy(text) {
-  const m = VERIFIED_BY_RE.exec(String(text ?? ''));
-  if (!m) return null;
-  return { provider: m[1], model: m[2] ?? null, runId: m[3] };
+/**
+ * EVERY `Verified-by:` dispatch record in `text`, in order — the ONE reader all
+ * consumers share (board.mjs via `parseVerifiedBy`, board-status,
+ * provenance-check, migrate-tickets). Line-walking: a record is its head line
+ * plus indented continuation, so a run id wrapped onto the next line is read
+ * identically by every consumer, and nothing crosses a paragraph break.
+ * Provider is normalised to lower case.
+ */
+export function extractVerifiedBy(text) {
+  const lines = String(text ?? '').split('\n');
+  const re = new RegExp(VERIFIED_BY_RE.source, 'i');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/Verified-by/i.test(lines[i])) continue;
+    const record = joinVerdictContinuation(lines, i);
+    const m = re.exec(record);
+    if (!m) continue;
+    out.push({ provider: m[1].toLowerCase(), model: m[2] ?? null, runId: m[3], lineNo: i + 1, index: i, record, match: m[0] });
+  }
+  return out;
 }
 
-export function formatVerifiedBy({ provider, model, runId, verdict }) {
-  return `- **Verified-by:** dispatch ${provider}${model ? `/${model}` : ''} run ${runId}` +
+export function parseVerifiedBy(text) {
+  const r = extractVerifiedBy(text)[0];
+  return r ? { provider: r.provider, model: r.model, runId: r.runId } : null;
+}
+
+/**
+ * The record body — everything after `- **Verified-by:** ` — so a caller that
+ * appends through a log writer (which supplies the `- **Verified-by:**` label
+ * itself) does not double it. `formatVerifiedBy` is this plus the label.
+ */
+export function formatVerifiedByBody({ provider, model, runId, verdict }) {
+  return `dispatch ${provider}${model ? `/${model}` : ''} run ${runId}` +
     ` (clean-room, \`scripts/independent-verify.mjs\`)${verdict ? ` — VERDICT: ${verdict}` : ''}`;
+}
+
+export function formatVerifiedBy(spec) {
+  return `- **Verified-by:** ${formatVerifiedByBody(spec)}`;
+}
+
+/**
+ * A `Verified-by:` line that TRIED to be a dispatch record and failed to parse —
+ * the silent-drop this whole contract exists to make loud (BUG-225). A near-miss
+ * is a field line (`Verified-by …`) that names `dispatch anthropic|openai … run
+ * <id>` — so it is unmistakably an attempt at THIS grammar — yet `VERIFIED_BY_RE`
+ * cannot read it (the space-for-slash malformation, or any future drift). A
+ * legitimate non-dispatch line (`Verified-by: PENDING …`, an independent-reviewer
+ * prose note) names no `dispatch <provider> … run`, so it is never a near-miss.
+ * Returns `[{ lineNo, line }]`, physical-line numbered for a check to cite.
+ */
+// Round-1 verify (run de06419b) found the first detector narrower than the drift
+// it exists to catch: `run:`/`run-id`/`rid`, `Verified by` (no hyphen), a numbered
+// or `+`/`>` list item, a `###` heading, `__bold__`, `dispatch codex|claude`, and
+// the real BUG-170 / ARCH-017 shapes (`anthropic clean-room dispatch (run <id>…`,
+// `openai codex, run <id>`) all fell to zero verifications with check exit 0.
+// A near-miss is now: a Verified-by FIELD in any of those list/heading/emphasis
+// spellings, naming a provider/engine, and citing a run-id-like token (6+ chars
+// WITH a digit — so prose like `run the suite` is never one) — that the shared
+// reader does not parse.
+const VERIFIED_BY_FIELD_RE = /^[ \t]*(?:(?:[-*+]|\d+[.)]|>)[ \t]*)*(?:#{1,6}[ \t]*)?(?:\*\*|__)?Verified[- ]by\b/i;
+// ANCHORED to the field label (round-2 verify, run 0aea8d9a): unanchored, a later
+// "…supersedes the fixer's Verified-by: PENDING bullet" or `Nonetheless` silenced
+// a real malformed record. The status word must be the label's first word.
+const VERIFIED_BY_NONE_RE = /^[ \t]*(?:(?:[-*+]|\d+[.)]|>)[ \t]*)*(?:#{1,6}[ \t]*)?(?:\*\*|__)?Verified[- ]by\b[*_: \t]*(?:(?:NONE|PENDING|OWED|NOT)\b|N\/A)/i;
+const VERIFIED_BY_ATTEMPT_RE = /\b(?:dispatch|anthropic|openai|codex|claude)\b/i;
+const VERIFIED_BY_RUNISH_RE = /\b(?:run(?:[ \t_-]*id)?|rid|session)\b[ \t:=#`-]{0,4}(?=[A-Za-z._:-]*[0-9])[A-Za-z0-9][A-Za-z0-9._:-]{5,}/i;
+
+export function verifiedByNearMisses(text) {
+  const lines = String(text ?? '').split('\n');
+  const single = new RegExp(VERIFIED_BY_RE.source, 'i');
+  const out = [];
+  lines.forEach((line, i) => {
+    if (!VERIFIED_BY_FIELD_RE.test(line)) return;
+    // An explicit "no verification" record (`Verified-by: NONE — … run X INVALID`,
+    // `PENDING`) says what it means; it may cite a failed run but is not an attempt.
+    if (VERIFIED_BY_NONE_RE.test(line)) return;
+    const record = joinVerdictContinuation(lines, i);
+    if (single.test(record)) return; // parses cleanly — not a near-miss
+    if (VERIFIED_BY_ATTEMPT_RE.test(record) && VERIFIED_BY_RUNISH_RE.test(record)) {
+      out.push({ lineNo: i + 1, line: line.trim() });
+    }
+  });
+  return out;
 }
 
 /**

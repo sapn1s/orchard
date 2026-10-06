@@ -299,6 +299,25 @@ export function outstandingBroken(verification) {
   return outstanding;
 }
 
+/**
+ * THE ONE RULE for "this ticket was independently verified" (BUG-225, F5).
+ *
+ * True iff the attributed entries contain a `holds` AND no `broken` stands
+ * unresolved (`outstandingBroken`). `broken` and `invalid` never count on their
+ * own: a ticket whose every record says BROKEN was checked and FAILED, and
+ * counting it as verified is the lie the advisory exists to catch. The entries
+ * are typed data (`ticketVerifications` in scripts/lib/verification-source.mjs),
+ * never prose — nothing parses a `Verified-by:` sentence to reach this function.
+ *
+ * @param {Array<{verdict?: string}>} verification
+ * @returns {boolean}
+ */
+export function isIndependentlyVerified(verification) {
+  const list = Array.isArray(verification) ? verification : [];
+  const anyHolds = list.some((e) => typeof e?.verdict === 'string' && e.verdict.toLowerCase() === 'holds');
+  return anyHolds && !outstandingBroken(list);
+}
+
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const list = (v) => (Array.isArray(v) ? v : []);
 

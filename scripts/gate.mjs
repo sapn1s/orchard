@@ -100,8 +100,10 @@ for (const x of results) {
     // WAIVED a hit (FEAT-049's licence copyright line): a waiver that only
     // shows up when you run the underlying gate by hand is a waiver nobody
     // reviews, and this gate's whole job is that publishing is irreversible.
+    // FEAT-156 — also name WHICH gate + token list ran, and the waiver tally, so
+    // a repo-local copy (a preflight) is never mistaken for Orchard's host gate.
     for (const line of x.detail.split('\n')) {
-      if (/\bwaived\b/.test(line)) console.log(`        ${line.trim()}`);
+      if (/\bwaived\b|^LEAK GATE: (ran|waivers|own-project|note)\b/.test(line)) console.log(`        ${line.trim()}`);
     }
   }
 }

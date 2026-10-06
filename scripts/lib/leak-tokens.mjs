@@ -22,49 +22,49 @@
  */
 
 export const TOKENS = [
-  { name: 'private project A',      re: new RegExp('project' + '-name-a', 'i') },
-  { name: 'private project B', re: new RegExp('project' + '-name-b', 'i') },
-  { name: 'private project C',            re: new RegExp('project' + '-name' + '-c', 'i') },
-  { name: 'private project D',            re: new RegExp('project' + '-name-d', 'i') },
-  { name: 'private project E',            re: new RegExp('project' + '-name-e', 'i') },
-  { name: 'private project F',            re: new RegExp('project' + '[_-]name-f', 'i') },
-  { name: 'private project G',            re: new RegExp('project-' + 'name-g', 'i') },
-  { name: 'private project H',      re: new RegExp('project' + '[-_ ]name-h', 'i') },
+  { kind: 'project', name: 'private project A',      re: new RegExp('project' + '-name-a', 'i') },
+  { kind: 'project', name: 'private project B', re: new RegExp('project' + '-name-b', 'i') },
+  { kind: 'project', name: 'private project C',            re: new RegExp('project' + '-name' + '-c', 'i') },
+  { kind: 'project', name: 'private project D',            re: new RegExp('project' + '-name-d', 'i') },
+  { kind: 'project', name: 'private project E',            re: new RegExp('project' + '-name-e', 'i') },
+  { kind: 'project', name: 'private project F',            re: new RegExp('project' + '[_-]name-f', 'i') },
+  { kind: 'project', name: 'private project G',            re: new RegExp('project-' + 'name-g', 'i') },
+  { kind: 'project', name: 'private project H',      re: new RegExp('project' + '[-_ ]name-h', 'i') },
   // I–P (FEAT-104): the class the gate was blind to — private project names that
   // survived at HEAD in ticket prose because no token ever covered them. Each is
   // aliased in the docs as `external-project-<letter>`; the alias note below is
   // the only mapping key, and the real name deliberately appears NOWHERE in the
   // repo (this gate now enforces that). O/P are matched on their distinctive
   // stem so the short forms used in prose are caught too, not just the full name.
-  { name: 'private project I (-> external-project-I)', re: new RegExp('project' + '-name-i', 'i') },
-  { name: 'private project J (-> external-project-J)', re: new RegExp('project' + '-name-j', 'i') },
-  { name: 'private project K (-> external-project-K)', re: new RegExp('\\b' + 'project' + '-name-k\\b', 'i') },
-  { name: 'private project L (-> external-project-L)', re: new RegExp('project' + '-name-l', 'i') },
-  { name: 'private project M (-> external-project-M)', re: new RegExp('project' + '-name-m', 'i') },
-  { name: 'private project N (-> external-project-N)', re: new RegExp('project' + '-name-n', 'i') },
-  { name: 'private project O (-> external-project-O)', re: new RegExp('project' + '-name-o', 'i') },
-  { name: 'private project P (-> external-project-P)', re: new RegExp('project' + '-name-p', 'i') },
+  { kind: 'project', name: 'private project I (-> external-project-I)', re: new RegExp('project' + '-name-i', 'i') },
+  { kind: 'project', name: 'private project J (-> external-project-J)', re: new RegExp('project' + '-name-j', 'i') },
+  { kind: 'project', name: 'private project K (-> external-project-K)', re: new RegExp('\\b' + 'project' + '-name-k\\b', 'i') },
+  { kind: 'project', name: 'private project L (-> external-project-L)', re: new RegExp('project' + '-name-l', 'i') },
+  { kind: 'project', name: 'private project M (-> external-project-M)', re: new RegExp('project' + '-name-m', 'i') },
+  { kind: 'project', name: 'private project N (-> external-project-N)', re: new RegExp('project' + '-name-n', 'i') },
+  { kind: 'project', name: 'private project O (-> external-project-O)', re: new RegExp('project' + '-name-o', 'i') },
+  { kind: 'project', name: 'private project P (-> external-project-P)', re: new RegExp('project' + '-name-p', 'i') },
   // Q (FEAT-049, second pass): found by a DIFFERENT method than remembering a
   // name — enumerating every directory that actually exists under this
   // machine's project roots and grepping the tree for each one. It had survived
   // in an archived ticket's breadth-sweep notes since 2026-08-04.
-  { name: 'private project Q (-> external-project-Q)', re: new RegExp('project' + '-name-q', 'i') },
+  { kind: 'project', name: 'private project Q (-> external-project-Q)', re: new RegExp('project' + '-name-q', 'i') },
   // A CLASS THE PROJECT-NAME TOKENS DO NOT COVER (FEAT-049, second pass): words
   // lifted verbatim out of the user's own session transcripts. A verifier that
   // greps a REAL rollout needs a real needle, and the needle it hardcoded was a
   // client's name and their product line. The names below are that incident;
   // the general defence is the rule, not the list — a verifier must DERIVE its
   // needle from the artifact it discovered, never carry one in its source.
-  { name: 'client name (transcript content)',   re: new RegExp('client' + '-name-a', 'i') },
-  { name: 'client product (transcript content)', re: new RegExp('product' + '-name-a', 'i') },
-  { name: 'client product (transcript content)', re: new RegExp('product' + '-name-b', 'i') },
-  { name: 'client term (transcript content)',    re: new RegExp('term' + '-name-a', 'i') },
-  { name: 'home path',                    re: new RegExp('/home/' + 'jd' + 'oe\\b') },
-  { name: 'encoded home path',            re: new RegExp('-home-' + 'jd' + 'oe\\b') },
-  { name: 'encoded win path',             re: new RegExp('C--Users-' + 'jd' + 'oe\\b') },
-  { name: 'username (bare word)',         re: new RegExp('\\b' + 'jd' + 'oe' + '\\b') },
-  { name: 'github handle',                re: new RegExp('jd' + 'oe42', 'i') },
-  { name: 'email',                        re: new RegExp('jd' + 'oemail', 'i') },
+  { kind: 'client', name: 'client name (transcript content)',   re: new RegExp('client' + '-name-a', 'i') },
+  { kind: 'client', name: 'client product (transcript content)', re: new RegExp('product' + '-name-a', 'i') },
+  { kind: 'client', name: 'client product (transcript content)', re: new RegExp('product' + '-name-b', 'i') },
+  { kind: 'client', name: 'client term (transcript content)',    re: new RegExp('term' + '-name-a', 'i') },
+  { kind: 'identity', name: 'home path',                    re: new RegExp('/home/' + 'jd' + 'oe\\b') },
+  { kind: 'identity', name: 'encoded home path',            re: new RegExp('-home-' + 'jd' + 'oe\\b') },
+  { kind: 'identity', name: 'encoded win path',             re: new RegExp('C--Users-' + 'jd' + 'oe\\b') },
+  { kind: 'identity', name: 'username (bare word)',         re: new RegExp('\\b' + 'jd' + 'oe' + '\\b') },
+  { kind: 'identity', name: 'github handle',                re: new RegExp('jd' + 'oe42', 'i') },
+  { kind: 'identity', name: 'email',                        re: new RegExp('jd' + 'oemail', 'i') },
 ];
 
 /**
@@ -428,10 +428,80 @@ function looksHighEntropySecret(v) {
   if (shannonBits(s) < 3.2) return false;          // a long-but-repetitive 3-class value is not a secret
   return true;
 }
+/**
+ * FEAT-156 round 3 — EVERY distinct match of `re` in `s`, never just the first.
+ *
+ * `s.match(re)` without the `g` flag returns only the FIRST occurrence. Every
+ * scanner here used it, which made each (pattern, line) pair ONE decision taken
+ * on whichever occurrence came first: a waived or placeholder occurrence could
+ * then hide a different, real one later on the same line. Concretely (cross-
+ * provider clean-room verify, run 01a0ed77): a project token whose regex
+ * admits two spellings recorded only the first; a `match:` allowlist entry for
+ * that approved spelling cleared the line's single hit and an UNAPPROVED second
+ * spelling of the same foreign name committed. The same shape hid a real key
+ * behind a placeholder key (`guard` rejected the first match, the second was
+ * never looked at) and a real connection-string password behind a placeholder
+ * one. So every scanner iterates all matches, deduped by matched value, and
+ * each distinct value is its own hit, judged on its own.
+ */
+/**
+ * FEAT-156 round 4 — THE one matcher every scanner in this module goes through.
+ *
+ * Round 3's `matchAll` still lost matches, because `matchAll` is NON-OVERLAPPING:
+ * it resumes at the END of each match, so a candidate that is then SKIPPED
+ * (placeholder, guard-rejected, allowed email) had already consumed text that
+ * could START another candidate. Cross-provider verify run 01a0ed84:
+ * `postgres://u:password@mysql://u:<real>@h2/db` — the placeholder URL's greedy
+ * tail swallowed the real URL's scheme, the placeholder was skipped, and the real
+ * credential was never seen (raw gate, agent guard and dashboard all passed it).
+ *
+ * The design that closes the whole family, not that regex:
+ *   1. CANDIDATES AT EVERY START POSITION. After any match the search resumes at
+ *      `match.index + 1`, never at its end — so no candidate, recorded or not,
+ *      can consume the start of another.
+ *   2. EACH CANDIDATE JUDGED ALONE by `accept` (the scanner's guard / placeholder
+ *      / allowed-email predicate).
+ *   3. The only candidates dropped are exact duplicates by value and pure
+ *      SUB-SPANS of an ACCEPTED candidate of the same pattern — text that is
+ *      literally inside a hit already being reported. A rejected candidate
+ *      shadows nothing.
+ * Per start the engine yields its preferred (greedy) match; every guard used here
+ * is monotone in the span (a longer match of the same start contains every
+ * high-entropy chunk of a shorter one), so the preferred match is the strictest.
+ */
+function scanAll(re, s, accept = () => true) {
+  const str = String(s ?? '');
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+  const acc = [];
+  let i = 0;
+  while (i <= str.length) {
+    g.lastIndex = i;
+    const m = g.exec(str);
+    if (!m) break;
+    if (m[0] !== '' && accept(m)) acc.push(m);
+    i = m.index + 1;
+  }
+  // `acc` is in strictly increasing start order (one candidate per start), so
+  // "inside an earlier accepted candidate" is just "ends no later than the
+  // furthest end seen so far" — O(k), not the O(k²) pairwise check.
+  const seen = new Set();
+  const out = [];
+  let maxEnd = -1;
+  for (const c of acc) {
+    const end = c.index + c[0].length;
+    const inside = end <= maxEnd;
+    if (end > maxEnd) maxEnd = end;
+    if (inside || seen.has(c[0])) continue;
+    seen.add(c[0]);
+    out.push(c);
+  }
+  return out;
+}
+
 /** True when a value is ALREADY a known provider KEY_SHAPE (so don't double-report). */
 function valueMatchesKnownShape(v) {
   const s = String(v ?? '');
-  return KEY_SHAPES.some((k) => { const m = s.match(k.re); return m && (!k.guard || k.guard(m[0])); });
+  return KEY_SHAPES.some((k) => scanAll(k.re, s, (m) => !k.guard || k.guard(m[0])).length > 0);
 }
 
 /**
@@ -443,8 +513,7 @@ export function scanSecrets(line) {
   const out = [];
   const s = String(line ?? '');
   for (const k of KEY_SHAPES) {
-    const m = s.match(k.re);
-    if (m && (!k.guard || k.guard(m[0]))) out.push({ token: k.name, match: m[0] });
+    for (const m of scanAll(k.re, s, (x) => !k.guard || k.guard(x[0]))) out.push({ token: k.name, match: m[0] });
   }
   // Iterate EVERY assignment on the line (not just the first) so a placeholder
   // written before a real secret cannot mask it. Dedupe by the reported key label
@@ -455,31 +524,22 @@ export function scanSecrets(line) {
     seenAssign.add(label);
     out.push({ token: 'secret assignment', match: label });
   };
-  for (const a of s.matchAll(ASSIGN_DOTENV)) {
-    if (isSecretValue(a[2])) pushAssign(`${a[1]}=…`);
+  for (const a of scanAll(ASSIGN_DOTENV, s, (x) => isSecretValue(x[2]))) pushAssign(`${a[1]}=…`);
+  for (const a of scanAll(ASSIGN_QUOTED, s, (x) => isHighSignalSecretValue(x[2]))) {
+    pushAssign(`${a[0].split(/[:=]/)[0].replace(/["']/g, '').trim()}=…`);
   }
-  for (const a of s.matchAll(ASSIGN_QUOTED)) {
-    if (isHighSignalSecretValue(a[2])) pushAssign(`${a[0].split(/[:=]/)[0].replace(/["']/g, '').trim()}=…`);
-  }
-  for (const a of s.matchAll(ASSIGN_BARE)) {
-    if (isHighSignalSecretValue(a[1])) pushAssign(`${a[0].split(/[:=]/)[0].replace(/["']/g, '').trim()}=…`);
+  for (const a of scanAll(ASSIGN_BARE, s, (x) => isHighSignalSecretValue(x[1]))) {
+    pushAssign(`${a[0].split(/[:=]/)[0].replace(/["']/g, '').trim()}=…`);
   }
   // FEAT-130 round 6 — GENERIC key synonyms, gated by the strict value-shape floor
   // (length ≥ 18, all three char classes, entropy ≥ 3.2), and NOT re-reporting a
   // value already caught as a known provider KEY_SHAPE.
-  for (const a of s.matchAll(ASSIGN_GENERIC_BARE)) {
-    if (looksHighEntropySecret(a[2]) && !valueMatchesKnownShape(a[2])) pushAssign(`${a[1]}=…`);
-  }
-  for (const a of s.matchAll(ASSIGN_GENERIC_QUOTED)) {
-    if (looksHighEntropySecret(a[3]) && !valueMatchesKnownShape(a[3])) pushAssign(`${a[1]}=…`);
-  }
-  const c = CONN_STRING.exec(s);
-  if (c && !CONN_PLACEHOLDER.test(c[1]) && !isPlaceholder(c[1]) && !isCodeRef(c[1])) {
+  for (const a of scanAll(ASSIGN_GENERIC_BARE, s, (x) => looksHighEntropySecret(x[2]) && !valueMatchesKnownShape(x[2]))) pushAssign(`${a[1]}=…`);
+  for (const a of scanAll(ASSIGN_GENERIC_QUOTED, s, (x) => looksHighEntropySecret(x[3]) && !valueMatchesKnownShape(x[3]))) pushAssign(`${a[1]}=…`);
+  for (const c of scanAll(CONN_STRING, s, (x) => !CONN_PLACEHOLDER.test(x[1]) && !isPlaceholder(x[1]) && !isCodeRef(x[1]))) {
     out.push({ token: 'connection string password', match: c[0].replace(c[1], '…') });
   }
-  for (const m of s.matchAll(EMAIL_RE)) {
-    if (!emailAllowed(m[0])) out.push({ token: 'personal email', match: m[0] });
-  }
+  for (const m of scanAll(EMAIL_RE, s, (x) => !emailAllowed(x[0]))) out.push({ token: 'personal email', match: m[0] });
   return out;
 }
 
@@ -494,9 +554,8 @@ export function scanKeyShapes(text) {
   const out = [];
   const s = String(text ?? '');
   for (const k of KEY_SHAPES) {
-    for (const m of s.matchAll(new RegExp(k.re.source, k.re.flags.includes('g') ? k.re.flags : k.re.flags + 'g'))) {
-      if (!k.guard || k.guard(m[0])) { out.push({ token: k.name, match: m[0] }); break; }
-    }
+    const [m] = scanAll(k.re, s, (x) => !k.guard || k.guard(x[0]));
+    if (m) out.push({ token: k.name, match: m[0] });
   }
   return out;
 }
@@ -538,9 +597,10 @@ export function scanBinary(text) {
 export function scanLine(line) {
   const out = [];
   const s = String(line ?? '');
+  // Every distinct occurrence of every token is its OWN hit (FEAT-156 round 3):
+  // a waiver judged on one spelling can never clear a different one.
   for (const t of TOKENS) {
-    const m = s.match(t.re);
-    if (m) out.push({ token: t.name, match: m[0] });
+    for (const m of scanAll(t.re, s)) out.push({ token: t.name, match: m[0] });
   }
   out.push(...scanSecrets(s));
   return out;
@@ -578,4 +638,157 @@ export function findLeaks(text) {
     for (const { token } of scanLine(line)) out.push({ lineNo: i + 1, line, token });
   });
   return out;
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+ * FEAT-156 — the two waivers a TARGET repo can get, and the classes neither
+ * can ever touch.
+ *
+ * Every waiver below is REPORTED by the gate on every run (never silent), and
+ * neither can reach a credential: a waiver is an exemption from a WORD, never a
+ * hole in the secret scan.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** Credential / secret classes — never waivable by anything (FEAT-156). */
+export const CREDENTIAL_CLASSES = new Set([
+  ...KEY_SHAPES.map((k) => k.name),
+  'secret assignment',
+  'connection string password',
+]);
+
+const tokenByName = new Map();
+for (const t of TOKENS) if (!tokenByName.has(t.name)) tokenByName.set(t.name, t.kind);
+
+/**
+ * The kind of a hit label: 'project' | 'client' | 'identity' (a literal TOKEN),
+ * 'credential' (a secret shape), 'email' (personal email), or null (unknown).
+ */
+export function tokenKindOf(label) {
+  if (tokenByName.has(label)) return tokenByName.get(label);
+  if (CREDENTIAL_CLASSES.has(label)) return 'credential';
+  if (label === 'personal email') return 'email';
+  return null;
+}
+
+const nonGlobal = (re) => new RegExp(re.source, re.flags.replace(/g/g, ''));
+
+/**
+ * OWN-PROJECT EXEMPTION (FEAT-156). `names` are the registered names of the
+ * project(s) the HOST resolved this repo to (registry is the authority — the
+ * gate never derives identity itself, ARCH-010). A token is the project's own
+ * iff it is PROJECT-kind, matches a registered name, AND matches the basename
+ * of the repo's real toplevel — the directory can veto, never grant (so a
+ * rename in the registry alone, or a symlink alias, cannot self-grant).
+ * Identity / client / credential tokens are never own-waivable.
+ * Returns the waivable token LABELS (never the names).
+ */
+export function ownProjectTokens(names, repoBasename) {
+  const out = new Set();
+  const base = String(repoBasename ?? '');
+  for (const t of TOKENS) {
+    if (t.kind !== 'project') continue;
+    const re = nonGlobal(t.re);
+    if (!re.test(base)) continue;
+    if ((names ?? []).some((n) => re.test(String(n ?? '')))) out.add(t.name);
+  }
+  return out;
+}
+
+/** Minimal glob → RegExp over posix rel paths: `**` any depth, `*` one segment, `?` one char. */
+export function globToRegExp(glob) {
+  let re = '';
+  const g = String(glob);
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*') {
+      if (g[i + 1] === '*') {
+        i++;
+        if (g[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
+      } else re += '[^/]*';
+    } else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+export const ALLOWLIST_FILE = '.leakgate-allow';
+const MIN_REASON = 10;
+
+/**
+ * Parse a `.leakgate-allow` (FEAT-156). One waiver per line:
+ *   token:<hit label> [match:<exact matched text>] [in:<path glob>] because: <reason>
+ *   match:<exact matched text> [in:<path glob>] because: <reason>
+ * `#` comments and blank lines are ignored. Returns `{ entries, errors }`; ANY
+ * error makes the gate exit 2 (fail closed) — a malformed allowlist is never
+ * half-applied. Refused (error): no reason / short reason; unknown key or label;
+ * an identity or credential label; `personal email` without an exact `match:`;
+ * a `match:` value that is itself a credential or identity token; a bare
+ * `*`/`**` glob (omit `in:` to mean everywhere).
+ */
+export function parseAllowlist(text) {
+  const entries = [];
+  const errors = [];
+  String(text ?? '').split('\n').forEach((raw, i) => {
+    const lineNo = i + 1;
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const err = (m) => errors.push(`${ALLOWLIST_FILE}:${lineNo}: ${m}`);
+    const bi = line.search(/(^|\s)because:/);
+    if (bi < 0) return err('every entry needs a reason — end the line with `because: <why this is not a leak>`');
+    const reason = line.slice(line.indexOf('because:', bi) + 'because:'.length).trim();
+    if (reason.length < MIN_REASON) return err(`the reason is too short (${reason.length} chars; need ≥ ${MIN_REASON}) — say why this hit is not a leak`);
+    const sel = line.slice(0, bi).trim();
+    const keyRe = /(^|\s)(token|match|in):/g;
+    const marks = [...sel.matchAll(keyRe)].map((m) => ({ key: m[2], at: m.index + m[1].length, valAt: m.index + m[0].length }));
+    if (!marks.length || marks[0].at !== 0) return err('expected `token:<label>` or `match:<text>` at the start of the line (keys: token:, match:, in:, because:)');
+    const e = { lineNo, reason };
+    for (let k = 0; k < marks.length; k++) {
+      const { key, valAt } = marks[k];
+      if (key in e) return err(`duplicate key \`${key}:\``);
+      const val = sel.slice(valAt, k + 1 < marks.length ? marks[k + 1].at : sel.length).trim();
+      if (!val) return err(`\`${key}:\` has no value`);
+      e[key] = val;
+    }
+    if (!e.token && !e.match) return err('an entry needs `token:<label>` and/or `match:<text>`');
+    if (e.in !== undefined) {
+      if (/\s/.test(e.in)) return err('`in:` glob must not contain whitespace');
+      if (e.in === '*' || e.in === '**' || e.in === '**/*') return err('a bare `*`/`**` glob is refused — omit `in:` to mean every file, deliberately');
+      e.glob = globToRegExp(e.in);
+    }
+    if (e.token) {
+      const kind = tokenKindOf(e.token);
+      if (kind === null) return err(`unknown token label [${e.token}] — copy the label exactly as the gate printed it inside [ ]`);
+      if (kind === 'credential') return err(`[${e.token}] is a credential class and can NEVER be allowlisted — remove the secret instead`);
+      if (kind === 'identity') return err(`[${e.token}] is a personal-identity token (home path / username / handle / email) and cannot be allowlisted`);
+      if (kind === 'email' && !e.match) return err('[personal email] can only be allowlisted for one exact address — add `match:<the address>`');
+    }
+    if (e.match) {
+      const bad = [...scanLine(e.match), ...scanKeyShapes(e.match)]
+        .filter((h) => { const k = tokenKindOf(h.token); return k === 'credential' || k === 'identity'; });
+      if (bad.length) return err(`the \`match:\` value is itself a ${bad.map((h) => `[${h.token}]`).join(', ')} hit — credentials and personal identity can never be allowlisted`);
+    }
+    entries.push(e);
+  });
+  return { entries, errors };
+}
+
+/** Is this hit class waivable by an allowlist entry at all? (credentials/identity: never.) */
+function allowlistable(hit, entry) {
+  const kind = tokenKindOf(hit.token);
+  if (kind === 'project' || kind === 'client') return true;
+  if (kind === 'email') return Boolean(entry.match); // one exact address, never the class
+  return false;
+}
+
+/**
+ * The allowlist entry that waives ONE hit `{ token, match }` in file `rel`, or
+ * undefined. Per HIT, never per line: every other hit on the same line is
+ * judged on its own.
+ */
+export function allowlistEntryFor(entries, rel, hit) {
+  return (entries ?? []).find((e) =>
+    (!e.token || e.token === hit.token)
+    && (!e.match || e.match === hit.match)
+    && (!e.glob || e.glob.test(rel))
+    && allowlistable(hit, e));
 }

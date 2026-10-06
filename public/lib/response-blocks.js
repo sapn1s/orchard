@@ -1169,43 +1169,25 @@ const NO_PARAGRAPH = Object.freeze({ stack: Object.freeze([]), open: false, refC
  *      and no new one opened and the leaf is paragraph continuation text, treat
  *      the line as LAZY continuation and keep the previous stack.
  */
-function advanceLineState(prev, rawLine) {
-  const line = expandTabs(rawLine);
-  const srcMap = tabSourceMap(rawLine);
-  const stack = prev.stack;
-  const walk = matchContainers(stack, line);
-  const matched = walk.matched;
-  let idx = walk.idx;
-  const allMatched = matched === stack.length;
-  const newStack = stack.slice(0, matched);
-  let rest = line.slice(idx);
-  // Where `rest` starts in `line`, kept in step with every slice below, so the
-  // RAW text of this line's content can be recovered (see `tabSourceMap` and the
-  // link-reference-definition section).
-  let restOff = idx;
+/**
+ * Consume the containers a line OPENS, starting from `startStack` (the containers
+ * it already matched) at `rest0`/`off0`. The ONE owner of the container-opening
+ * rule — a blockquote, a list item with its real content column, the empty-item
+ * and 5+-space indented-code sub-rules, and the paragraph-interrupt guard. Returns
+ * `{ stack, rest, restOff, openedNew }`. Pure: it copies `startStack`.
+ *
+ * Split out (round 6) so `advanceLineState` can compute ONE `content` field — the
+ * line with every container marker consumed, down to the innermost content — the
+ * SAME way on every return path, including the phase-0 (inside-an-open-fence) path
+ * where the parser's REAL state does not open containers. C1 reads that content, so
+ * a reserved opener behind a quote/list marker is seen even when the line is literal
+ * code inside a fence (the fence-depth-free contract, BUG-108).
+ */
+function openContainers(startStack, rest0, off0, line, prevOpen, allMatched) {
+  const newStack = startStack.slice();
+  let rest = rest0;
+  let restOff = off0;
   let openedNew = false;
-
-  // PHASE 0 — a LEAF BLOCK still open from the previous line. Its content is
-  // literal: it is not re-classified, it starts no container, and it is not
-  // paragraph text. Neither a fenced code block nor an HTML block can be
-  // continued lazily, so unmatched containers END it and the line is classified
-  // afresh below (which is exactly the reference's `closeUnmatchedBlocks`).
-  if (prev.leaf && allMatched) {
-    const l = prev.leaf;
-    let stillOpen;
-    if (l.kind === 'fence') stillOpen = !isClosingFence(rest, l.char, l.len);
-    else if (l.end) stillOpen = !l.end.test(rest);      // HTML types 1-5
-    else stillOpen = !!rest.trim();                     // HTML types 6-7: blank ends it
-    return {
-      stack: rest.trim() ? withContent(newStack) : newStack,
-      open: false,
-      refContent: null,
-      leaf: stillOpen ? l : null,
-      opener: null,
-      htmlKind: null,
-    };
-  }
-
   for (;;) {
     const sp = spacesAt(rest, 0);
     if (sp >= 4) break;                       // indented code: never a container start
@@ -1228,7 +1210,7 @@ function advanceLineState(prev, rawLine) {
     const emptyItem = !afterMarker.trim();
     // A list item may not interrupt a paragraph unless it has content and, when
     // ordered, starts at 1. Only relevant while that paragraph is still ours.
-    if (prev.open && allMatched && !openedNew
+    if (prevOpen && allMatched && !openedNew
         && (emptyItem || (m[1] !== undefined && Number(m[1]) !== 1))) break;
     const spAfter = spacesAt(afterMarker, 0);
     let contentIndent;
@@ -1249,6 +1231,94 @@ function advanceLineState(prev, rawLine) {
     newStack.push({ type: 'li', contentIndent, hasContent: !emptyItem });
     openedNew = true;
   }
+  return { stack: newStack, rest, restOff, openedNew };
+}
+
+/**
+ * THE ONE `content` FIELD (round 6), computed by CONSTRUCTION so it can never be
+ * skipped (round 7). `content` is the line with every container marker consumed —
+ * matched from the open stack AND opened by the line — to the innermost content.
+ * C1 reads ONLY this, so a reserved opener behind a quote/list marker is seen even
+ * when the line is literal code inside an open fence (where the REAL state keeps the
+ * leaf and does NOT open those containers — BUG-108, fence-depth-free). It is a PURE
+ * function of the incoming state and the line, so it can never be stale relative to
+ * whatever the implementation computed.
+ */
+function lineContent(prev, rawLine) {
+  const line = expandTabs(rawLine);
+  const walk = matchContainers(prev.stack, line);
+  const allMatched = walk.matched === prev.stack.length;
+  return openContainers(prev.stack.slice(0, walk.matched), line.slice(walk.idx),
+    walk.idx, line, prev.open, allMatched).rest;
+}
+
+/** Attach the one `content` field. The single place `content` is set. */
+function finishContent(st, prev, rawLine) {
+  st.content = lineContent(prev, rawLine);
+  return st;
+}
+
+/**
+ * `advanceLineState` is a ONE-LINE WRAPPER (round 7). Because this wrapper is the
+ * ONLY exit from `advanceLineState`, no path the implementation takes — an early
+ * `return`, a `return(...)`, a value thrown and caught inside it — can yield a state
+ * without `content`: `finishContent` attaches it unconditionally, from the line
+ * itself. The property "every state carries a fresh `content`" is true by
+ * construction, not by inspecting the implementation's source.
+ */
+function advanceLineState(prev, rawLine) {
+  return finishContent(advanceLineStateImpl(prev, rawLine), prev, rawLine);
+}
+
+function advanceLineStateImpl(prev, rawLine) {
+  const line = expandTabs(rawLine);
+  const srcMap = tabSourceMap(rawLine);
+  const stack = prev.stack;
+  const walk = matchContainers(stack, line);
+  const matched = walk.matched;
+  const idx = walk.idx;
+  const allMatched = matched === stack.length;
+  const matchedStack = stack.slice(0, matched);
+  // The line minus ONLY the containers it MATCHED from the open stack. Phase 0
+  // (an open leaf) measures its close against this, at the fence's container column.
+  const restMatched = line.slice(idx);
+
+  // The container-opening result for the REAL state below (the non-fence path
+  // reuses it). `content` for C1 is NOT taken from here — the wrapper computes it —
+  // so this implementation cannot forget to set it. One owner of the opening rule.
+  const opened = openContainers(matchedStack, restMatched, idx, line, prev.open, allMatched);
+
+  // PHASE 0 — a LEAF BLOCK still open from the previous line. Its content is
+  // literal: it is not re-classified, it starts no container, and it is not
+  // paragraph text. Neither a fenced code block nor an HTML block can be
+  // continued lazily, so unmatched containers END it and the line is classified
+  // afresh below (which is exactly the reference's `closeUnmatchedBlocks`).
+  if (prev.leaf && allMatched) {
+    const l = prev.leaf;
+    let stillOpen;
+    if (l.kind === 'fence') stillOpen = !isClosingFence(restMatched, l.char, l.len);
+    else if (l.end) stillOpen = !l.end.test(restMatched); // HTML types 1-5
+    else stillOpen = !!restMatched.trim();                // HTML types 6-7: blank ends it
+    return {
+      stack: restMatched.trim() ? withContent(matchedStack) : matchedStack,
+      open: false,
+      refContent: null,
+      leaf: stillOpen ? l : null,
+      opener: null,
+      htmlKind: null,
+      // FENCE LIFECYCLE EVENTS (round 5). The fold guard's C2 consumes events, not
+      // state diffs, so any number of transitions on one line are all visible. Here
+      // the open leaf either continues or CLOSES on its own close line; nothing new
+      // opens (the close line is consumed).
+      events: (l.kind === 'fence' && !stillOpen) ? [{ type: 'fence-close' }] : [],
+    };
+  }
+
+  // REAL container opening — the SAME `opened` computed above.
+  const newStack = opened.stack;
+  const rest = opened.rest;
+  const restOff = opened.restOff;
+  const openedNew = opened.openedNew;
 
   // A line whose containers did not all match can be LAZY continuation only of a
   // paragraph — never of a leaf block, which the phase-0 fallthrough just closed.
@@ -1271,10 +1341,27 @@ function advanceLineState(prev, rawLine) {
       leaf: null,
       opener: null,
       htmlKind: null,
+      events: [],                                       // lazy paragraph text: no fence transition
     };
   }
   const wasOpen = !prev.leaf && prev.open && allMatched && !openedNew;
   const cls = classifyLeaf(rest, wasOpen, wasOpen ? prev.refContent : null, contentLine);
+  // FENCE LIFECYCLE EVENTS (round 5), in order. Reaching here with `prev.leaf` set
+  // means the containers did NOT all match, so an unmatched container ENDED that
+  // leaf — a `fence-close` — and the SAME line may then open a new fence in a
+  // shallower container (`fence-close` + `fence-open` in one step: the container
+  // boundary where a quoted/listed inner fence ends and a fold-depth fence opens).
+  // `depth` is the container depth the new fence opened at, so C2 can tell a fence
+  // at the fold's OWN depth from one nested in a body-opened list/quote.
+  const events = [];
+  if (prev.leaf && prev.leaf.kind === 'fence') events.push({ type: 'fence-close' });
+  if (cls.leaf && cls.leaf.kind === 'fence') {
+    events.push({
+      type: 'fence-open',
+      depth: newStack.length,
+      reserved: !!(cls.opener && cls.opener.info.startsWith(BLOCK_NAMESPACE)),
+    });
+  }
   return {
     stack: rest.trim() ? withContent(newStack) : newStack,
     open: cls.open,
@@ -1290,8 +1377,10 @@ function advanceLineState(prev, rawLine) {
     // columns of indent), so the walk returns null and a type-1..5 terminator on
     // the start line itself would be missed — which ended the region one line
     // LATE and handed a real fold the content that region should have made
-    // literal.
+    // literal. (On this path `rest === content`; kept as its own field because the
+    // top-level scan reads `para.rest` for an OPENER line.)
     rest,
+    events,
   };
 }
 
@@ -1515,14 +1604,38 @@ export function parseResponseBlocks(text) {
   };
 
   /**
+   * THE ONE container-stripped view (round 14, block-quote fold defect). Every
+   * body/guard scan below reads a line THROUGH this — the fence close
+   * (`findClose`), the fold certainty guard (`foldUncertainty`, i.e. C1 and C2)
+   * and the reserved-opener probe (`firstReservedOpener`). It is the SAME
+   * container-stripping the classifier used to RECOGNISE the fence in the first
+   * place (`restOfLine`), so no guard can ever see a different line than the
+   * parser did: a `> ````orchard-ask` inside a quoted fold is measured as
+   * ` ````orchard-ask `, not as the raw `>`-prefixed line where `openerOf` finds
+   * nothing. That divergence — a scan reading the RAW line where the parser reads
+   * the container-stripped one — is the shape of rounds 8, 9 and this one; giving
+   * every scan one view producer, rather than each re-deriving (or forgetting) the
+   * strip, is what makes the class unrepresentable instead of the case patched.
+   *
+   * `openerLine`/`openerRest` hand a scan that must include a container-OPENING
+   * line (the inert-HTML region starts on one) its already-computed stripped text
+   * (`para.rest`), which `restOfLine` cannot recover for an opener line — see the
+   * `rest` field on the classifier state and `htmlRegionEnd`, which does the same.
+   */
+  const containerView = (stack, openerLine = -1, openerRest = null) => (j) =>
+    (j === openerLine ? openerRest : restOfLine(stack, lines[j]));
+
+  /**
    * Index of the closing fence for an opener at `i` of `len` x `char`, or -1.
    * Never past the container bound: a fence cannot be closed from outside the
-   * container it was opened in.
+   * container it was opened in. Reads every candidate through `view`, the one
+   * container-stripped view (above), so the close is measured where the parser
+   * measures it — at the content column of the container the fence sits in.
    */
-  const findClose = (i, char, len, bound, stack) => {
+  const findClose = (i, char, len, bound, view) => {
     const last = bound === undefined ? lines.length - 1 : bound;
     for (let j = i + 1; j <= last; j++) {
-      const rest = stack ? restOfLine(stack, lines[j]) : lines[j];
+      const rest = view(j);
       if (rest !== null && isClosingFence(rest, char, len)) return j;
     }
     return -1;
@@ -1530,11 +1643,16 @@ export function parseResponseBlocks(text) {
 
   /**
    * First line in [from, until) that is a reserved (`orchard-*`) opening fence,
-   * or -1. A per-line predicate: NO nesting depth is tracked, deliberately.
+   * or -1. A per-line predicate: NO nesting depth is tracked, deliberately. Reads
+   * through `view` (the one container-stripped view) so a quoted or list-indented
+   * reserved opener is seen exactly as the parser sees it; a line outside the
+   * container (`view(j) === null`) is not an opener in it and is skipped.
    */
-  const firstReservedOpener = (from, until) => {
+  const firstReservedOpener = (from, until, view) => {
     for (let j = from; j < until; j++) {
-      const o = openerOf(lines[j]);
+      const rest = view(j);
+      if (rest === null) continue;
+      const o = openerOf(rest);
       if (o && o.info.startsWith(BLOCK_NAMESPACE)) return j;
     }
     return -1;
@@ -1545,37 +1663,66 @@ export function parseResponseBlocks(text) {
    * Returns `{ line, reason }` for the EARLIEST reason the body [from, until) is
    * not unambiguously folded content, or null if it is certain.
    *
-   * C1 — a reserved opener anywhere in the body, at any depth: the author may
-   *      have meant a real block, and a real block must never be folded away.
-   * C2 — an inner fence that is never closed: it may have been meant as this
-   *      fold's close, so where the fold really ends is in doubt, and doubt
-   *      resolves toward visible.
+   * C1 — a reserved opener anywhere in the body, at any container depth: the author
+   *      may have meant a real block, and a real block must never be folded away.
+   * C2 — a fence at the FOLD'S OWN depth that is never closed: it may have been
+   *      meant as this fold's close, so where the fold really ends is in doubt, and
+   *      doubt resolves toward visible.
    *
-   * C2 is CommonMark's pairing rule, not a heuristic standing in for it: a fence
-   * closes on a run of the SAME character, AT LEAST AS LONG as the opener, alone
-   * on its line. Because fences do not nest, tracking that needs one slot, not a
-   * stack — `openAt` is either -1 (outside) or the line of the single fence
-   * currently open. An opener still open when the body ends is the unpaired one.
-   * A closing fence LONGER than its opener is legal and must pair silently; the
-   * old even-tally read that as two unpaired lengths and flagged legal input.
-   * "Same character" is load-bearing in both directions: a ``` run inside an
-   * open ~~~ fence is literal content and does NOT pair it, and vice versa.
+   * ── ONE PASS, ONE STATE — the invariant this function now enforces (round 4).
+   * FOR EVERY BODY LINE, C1 AND C2 CONSULT THE IDENTICAL (container, fence) STATE
+   * PRODUCED BY A SINGLE PASS of the parser's own machine (`advanceLineState`) over
+   * the fold body sub-document. They cannot disagree about which container or fence
+   * a line is in, because there is only ONE `st` per line and both read it. The
+   * round-4 seam was exactly such a disagreement: C1 (container-aware) knew a line
+   * sat inside a body-opened list, while C2 (a separate fold-stack view) read the
+   * SAME line as a bare fence at the fold's depth — so a well-formed PAIRED inner
+   * fence in a nested list (`- ```js … ``` `) was flagged `unpaired-fence-in-fold`,
+   * the fold truncated, and visible trailing content EJECTED. Deriving both signals
+   * from one pass makes that class unrepresentable rather than patched.
+   *
+   * C1 reads the line's innermost content — `advanceLineState`'s own `rest` for a
+   * container-OPENING line (which `restOfLine` cannot recover), else the line
+   * stripped of its evolving stack — and asks `openerOf` REGARDLESS of inner-fence
+   * nesting (fence-depth-free: a reserved opener inside a paired inner fence must
+   * still promote — BUG-108).
+   *
+   * C2 consumes the pass's explicit fence EVENTS (`fence-open` / `fence-close`),
+   * NOT a diff of successive states (round 5). A single `advanceLineState` step can
+   * carry BOTH a close and an open — at a container boundary a quoted/listed inner
+   * fence ends AND a fold-depth fence opens on the same line — and a boolean
+   * fence→fence state diff cannot see two events in one step, so that fold-depth
+   * fence was missed and its trailing content stayed folded. Reading the events
+   * makes every transition visible. A `fence-open` at the fold's OWN depth
+   * (`depth === 0` in the sub-document) that is not reserved starts the doubt; its
+   * `fence-close` clears it. Because fences do not nest, one slot suffices. A fence
+   * nested in a body-opened list/quote (`depth > 0`) pairs within that container and
+   * cannot be the fold's close, so C2 ignores it. Reserved openers are C1's.
    */
-  const foldUncertainty = (from, until) => {
+  const foldUncertainty = (from, until, foldStack) => {
+    let st = NO_PARAGRAPH;
     let c1 = -1;
-    let openAt = -1, openLen = 0, openChar = '';
+    let c2 = -1;                       // line of an unclosed fence at the fold's own depth
     for (let j = from; j < until; j++) {
-      const o = openerOf(lines[j]);
-      // C1 first, and unconditionally — a reserved opener counts even INSIDE an
-      // inner fence, because this is a per-line predicate with no depth in it.
-      if (o && o.info.startsWith(BLOCK_NAMESPACE)) { if (c1 === -1) c1 = j; continue; }
-      if (openAt === -1) {
-        if (o) { openAt = j; openLen = o.len; openChar = o.char; }
-      } else if (isClosingFence(lines[j], openChar, openLen)) {
-        openAt = -1; openLen = 0; openChar = '';
+      const sub = restOfLine(foldStack, lines[j]);   // the sub-document line
+      if (sub === null) { st = NO_PARAGRAPH; c2 = -1; continue; } // outside the fold container
+      st = advanceLineState(st, sub);                // THE one per-line state
+      // C1 — a reserved opener at ANY container depth (fence-depth-free): even
+      // inside an inner fence, where no `fence-open` event fires. It reads ONLY the
+      // ONE `content` field — the line with every container marker consumed, set on
+      // every return path of `advanceLineState` (round 6) — so a reserved opener
+      // behind a quote/list marker is seen even when the line is literal code inside
+      // a fence (BUG-108). Not a state diff; not a re-derived strip.
+      if (c1 === -1) {
+        const o = openerOf(st.content);
+        if (o && o.info.startsWith(BLOCK_NAMESPACE)) c1 = j;
+      }
+      // C2 — consume every fence event this line produced, in order.
+      for (const ev of st.events) {
+        if (ev.type === 'fence-close') c2 = -1;
+        else if (ev.type === 'fence-open' && ev.depth === 0 && !ev.reserved && c2 === -1) c2 = j;
       }
     }
-    const c2 = openAt; // -1 when the body's fence structure closes cleanly
     if (c1 !== -1 && (c2 === -1 || c1 <= c2)) return { line: c1, reason: 'reserved-opener-in-fold' };
     if (c2 !== -1) return { line: c2, reason: 'unpaired-fence-in-fold' };
     return null;
@@ -1587,11 +1734,11 @@ export function parseResponseBlocks(text) {
    * moves the ambiguity earlier is not good enough, so this iterates to a fixed
    * point. Returns `{ end, why }`; `why` is null when the authored close stands.
    */
-  const certainFoldEnd = (open, close) => {
+  const certainFoldEnd = (open, close, foldStack) => {
     let end = close;
     let why = null;
     for (;;) {
-      const u = foldUncertainty(open + 1, end);
+      const u = foldUncertainty(open + 1, end, foldStack);
       if (!u) return { end, why };
       why = u;
       end = u.line;
@@ -1676,10 +1823,14 @@ export function parseResponseBlocks(text) {
         // A literal region. Its lines are fallback prose — visible, in order — and
         // if it swallowed something the author may have meant as a real block, say
         // so: uncertainty resolves visible AND reported, never silently.
+        // The HTML region starts on line i, which may be a container-OPENING
+        // line whose stripped text `restOfLine` cannot recover — so this view
+        // carries `para.rest` for line i, exactly as `htmlRegionEnd` does.
+        const htmlView = containerView(para.stack, i, para.rest);
         const end = htmlRegionEnd(i, kind, containerBoundOf(i, para.stack), para.stack, para.rest);
-        const swallowed = firstReservedOpener(i, end + 1);
+        const swallowed = firstReservedOpener(i, end + 1, htmlView);
         if (swallowed !== -1) {
-          malformed.push(`inert-html:${openerOf(lines[swallowed]).name}@line${swallowed + 1}`);
+          malformed.push(`inert-html:${openerOf(htmlView(swallowed)).name}@line${swallowed + 1}`);
         }
         for (let j = i; j <= end; j++) pushFallbackLine(lines[j], j);
         i = end + 1;
@@ -1702,7 +1853,10 @@ export function parseResponseBlocks(text) {
     // of the message is prose" would swallow everything after the item — including
     // a fence the reference keeps live — as one literal run.
     const bound = containerBoundOf(i, para.stack);
-    const close = findClose(i, open.char, fenceLen, bound, para.stack);
+    // ONE view for every body scan of this fence — close, fold guard, nested
+    // opener — so all three read the container-stripped line the classifier saw.
+    const bodyView = containerView(para.stack);
+    const close = findClose(i, open.char, fenceLen, bound, bodyView);
 
     // RECORD THE FENCE EXTENT, for every fence, before any block semantics run
     // (BUG-111). This is the ONE place in this module where a fence's extent is
@@ -1752,7 +1906,7 @@ export function parseResponseBlocks(text) {
     // certain; anything past the first doubt is re-scanned at top level, so it
     // lands visible or becomes its own block. Never silent: always reported.
     if (COLLAPSED_BLOCKS.includes(info)) {
-      const { end, why } = certainFoldEnd(i, close);
+      const { end, why } = certainFoldEnd(i, close, para.stack);
       if (why) {
         malformed.push(`ambiguous-fold:${info}@line${i + 1}(${why.reason}@line${why.line + 1})`);
         flush();
@@ -1790,7 +1944,7 @@ export function parseResponseBlocks(text) {
       // (Same depth-free predicate as the fold guard — one scanning primitive in
       // this module, so there is no second scanner to disagree with the first.)
       if (!COLLAPSED_BLOCKS.includes(info)
-          && firstReservedOpener(i + 1, close) !== -1) {
+          && firstReservedOpener(i + 1, close, bodyView) !== -1) {
         malformed.push(`nested-opener:${info}@line${i + 1}`);
       }
       flush();

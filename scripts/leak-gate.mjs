@@ -38,7 +38,9 @@
  *     point is `npm run gate` (scripts/gate.mjs), which never pipes.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -48,7 +50,26 @@ import { fileURLToPath } from 'node:url';
 // detectors that disagree would be a worse bug than the leak. The literals are
 // still split ('project'+'-name-a') at their new home, so nothing here or there trips
 // its own gate. See scripts/lib/leak-tokens.mjs.
-import { scanLine, scanIdentity, scanKeyShapes, scanBinary, allowedHitFor } from './lib/leak-tokens.mjs';
+import {
+  scanLine, scanIdentity, scanKeyShapes, scanBinary, allowedHitFor,
+  ownProjectTokens, parseAllowlist, allowlistEntryFor, ALLOWLIST_FILE,
+} from './lib/leak-tokens.mjs';
+
+/**
+ * FEAT-156 — ONE LIST, NAMED. Every run prints the gate script and the token
+ * list that actually ran, so nobody debugs a refusal against a different copy
+ * (a target repo's onboarded `scripts/leak-gate.mjs` is a stale local copy; the
+ * dashboard / agent commit path runs ORCHARD's). Paths under the home dir print
+ * `~`-relative: still unambiguous, and the line can be pasted into a ticket or
+ * commit message without itself tripping the home-path token.
+ */
+const GATE_FILE = fileURLToPath(import.meta.url);
+const LIST_FILE = fileURLToPath(new URL('./lib/leak-tokens.mjs', import.meta.url));
+const HOME = os.homedir();
+const shown = (p) => (HOME && (p === HOME || p.startsWith(HOME + path.sep)) ? `~${p.slice(HOME.length)}` : p);
+let listSha = '?';
+try { listSha = createHash('sha256').update(fs.readFileSync(LIST_FILE)).digest('hex').slice(0, 12); } catch { /* reported as ? */ }
+const RAN_LINE = `LEAK GATE: ran ${shown(GATE_FILE)} with token list ${shown(LIST_FILE)} (sha256 ${listSha})`;
 
 /** Image assets. In TREE mode these are allowlist-gated; in repo mode skipped. */
 const IMG_RE = /\.(png|jpe?g|gif|ico|webp|bmp|tiff?|svg)$/i;
@@ -102,9 +123,20 @@ const STAGED = rawArgs.includes('--staged');
 const COMMIT_MSG_PATH = (rawArgs.find((a) => a.startsWith('--commit-msg=')) ?? '').split('=').slice(1).join('=') || null;
 const argPath = rawArgs.find((a) => !a.startsWith('--'));
 const TREE_MODE = Boolean(argPath);
+// FEAT-156 — the registered name(s) of the project the HOST resolved this repo
+// to via the registry (src/server/leak-gate-host.ts). The gate never derives a
+// project identity itself (ARCH-010); it only decides which PROJECT-kind tokens
+// those names own (see ownProjectTokens). Absent = no own-project exemption.
+const OWN_PROJECT_NAMES = rawArgs.filter((a) => a.startsWith('--own-project=')).map((a) => a.slice('--own-project='.length)).filter(Boolean);
+if (TREE_MODE && OWN_PROJECT_NAMES.length) {
+  console.error('LEAK GATE: ABORT — --own-project is refused in TREE mode (the publish gate never waives a project name).');
+  process.exit(2);
+}
 
 let scanRoot;
 let files;
+/** FEAT-156 — index path → mode (only filled in --staged mode). */
+const modeOf = new Map();
 // In --staged mode the file bytes come from the index, not the worktree; readBuf
 // is set to a git-show-of-the-blob reader so the scan loop is source-agnostic.
 let readBuf = (abs) => fs.readFileSync(abs);
@@ -129,7 +161,6 @@ if (TREE_MODE) {
     // the home path in its target), not committed file content.
     const staged = execFileSync('git', ['ls-files', '-s', '-z'],
       { cwd: scanRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean);
-    const modeOf = new Map();
     for (const rec of staged) {
       const m = rec.match(/^(\d{6}) [0-9a-f]+ \d\t(.*)$/s);
       if (m) modeOf.set(m[2], m[1]);
@@ -153,6 +184,77 @@ if (TREE_MODE) {
   }
 }
 
+// ── FEAT-156: own-project exemption ────────────────────────────────────────
+const notes = [];
+let ownTokens = new Set();
+if (OWN_PROJECT_NAMES.length) {
+  let real = scanRoot;
+  try { real = fs.realpathSync(scanRoot); } catch { /* keep as-is */ }
+  let orchardRoot = path.resolve(path.dirname(GATE_FILE), '..');
+  try { orchardRoot = fs.realpathSync(orchardRoot); } catch { /* keep as-is */ }
+  if (real === orchardRoot) {
+    notes.push(`LEAK GATE: own-project — refused: this is the gate's own checkout, which carries no project's exemption (${OWN_PROJECT_NAMES.length} name(s) supplied, 0 waivable).`);
+  } else {
+    ownTokens = ownProjectTokens(OWN_PROJECT_NAMES, path.basename(real));
+    notes.push(`LEAK GATE: own-project — ${OWN_PROJECT_NAMES.length} registered name(s) supplied by the caller; waivable in this repo: ${ownTokens.size ? [...ownTokens].map((t) => `[${t}]`).join(' ') : 'none (a project token is waived only when it matches BOTH the registered name and this repo directory)'}`);
+  }
+}
+
+// ── FEAT-156: per-repo allowlist ───────────────────────────────────────────
+// The allowlist is ONLY ever the copy in the git INDEX (= HEAD's copy, or the
+// staged one if the commit changes it), read with `git show :<file>`, in EVERY
+// repo mode. Never the working-tree file: an untracked, ignored
+// (.git/info/exclude) or locally-edited `.leakgate-allow` is exactly what nobody
+// reviewed, and the agent pre-exec guard runs the working-tree scan BEFORE
+// anything is staged — reading the disk copy there let an uncommitted, hidden
+// allowlist waive a foreign project's name for `git add f && git commit`
+// (FEAT-156 round-1 clean-room verify: BROKEN). The index copy is what the next
+// commit carries, and a commit that changes it prints its entries (below).
+// TREE mode is the final publish gate and never honours a file inside the tree.
+let allowEntries = [];
+{
+  const abs = path.join(scanRoot, ALLOWLIST_FILE);
+  let text = null;
+  if (TREE_MODE) {
+    if (fs.existsSync(abs)) notes.push(`LEAK GATE: ${ALLOWLIST_FILE} inside the scanned tree is IGNORED in TREE mode (a tree cannot waive its own publication).`);
+  } else {
+    // stage-0 index entry only (a conflicted allowlist is not a reviewed one).
+    const rec = execFileSync('git', ['ls-files', '-s', '-z', '--', ALLOWLIST_FILE], { cwd: scanRoot, encoding: 'utf8' })
+      .split('\0').filter(Boolean).map((r) => r.match(/^(\d{6}) ([0-9a-f]+) (\d)\t/s)).filter(Boolean);
+    const entry = rec.length === 1 && rec[0][3] === '0' ? rec[0] : null;
+    if (rec.length && !entry) {
+      notes.push(`LEAK GATE: ${ALLOWLIST_FILE} is in a conflicted/unmerged state in the index — IGNORED.`);
+    } else if (entry && entry[1] !== '100644' && entry[1] !== '100755') {
+      notes.push(`LEAK GATE: ${ALLOWLIST_FILE} is in the index as a non-regular file (mode ${entry[1]}) — IGNORED.`);
+    } else if (entry) {
+      text = execFileSync('git', ['show', `:${ALLOWLIST_FILE}`], { cwd: scanRoot, encoding: 'utf8' });
+      let disk = null;
+      try { if (fs.lstatSync(abs).isFile()) disk = fs.readFileSync(abs, 'utf8'); } catch { /* absent on disk */ }
+      if (disk !== text) notes.push(`LEAK GATE: ${ALLOWLIST_FILE} in the working tree differs from the index — the INDEX copy governs; stage the edit to use it.`);
+    } else if (fs.existsSync(abs)) {
+      notes.push(`LEAK GATE: ${ALLOWLIST_FILE} exists in the working tree but is NOT in the index (untracked or ignored) — IGNORED; stage and commit it to use it.`);
+    }
+  }
+  if (text !== null) {
+    const { entries, errors } = parseAllowlist(text);
+    if (errors.length) {
+      console.log(RAN_LINE);
+      for (const e of errors) console.error(`LEAK GATE: ${e}`);
+      console.error(`LEAK GATE: ABORT — ${errors.length} invalid ${ALLOWLIST_FILE} entr${errors.length === 1 ? 'y' : 'ies'}; nothing was waived and nothing passes until it is fixed (fail-closed).`);
+      process.exit(2);
+    }
+    allowEntries = entries;
+    notes.push(`LEAK GATE: ${ALLOWLIST_FILE} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} loaded from the git index.`);
+    if (STAGED && files.includes(ALLOWLIST_FILE)) {
+      notes.push(`LEAK GATE: NOTE — this commit ADDS/CHANGES ${ALLOWLIST_FILE}; its entries are part of what you are approving:`);
+      for (const e of entries) {
+        notes.push(`LEAK GATE:   line ${e.lineNo}: ${e.token ? `[${e.token}]` : ''}${e.match ? ` match:<${e.match.length} chars>` : ''}${e.in ? ` in:${e.in}` : ' (every file)'} — ${e.reason}`);
+      }
+    }
+  }
+}
+const allowUsed = new Map();
+
 let hits = 0;
 let imgHits = 0;
 const perFile = new Map();
@@ -162,6 +264,9 @@ const perFile = new Map();
 const hitLines = [];
 /** Hits waived by ALLOWED_HITS. Always reported, so the waiver is never silent. */
 const allowedHits = [];
+/** FEAT-156 — hits waived by the own-project exemption / the per-repo allowlist. */
+const ownWaived = [];
+const listWaived = [];
 const emitHit = (s) => { hitLines.push(s); if (!SUMMARY) console.error(s); };
 for (const rel of files) {
   const abs = path.join(scanRoot, rel);
@@ -233,10 +338,24 @@ for (const rel of files) {
   }
   const lines = buf.toString('utf8').split('\n');
   lines.forEach((line, i) => {
-    for (const { token } of scanLine(line)) {
+    for (const hit of scanLine(line)) {
+      const { token } = hit;
       const allowed = allowedHitFor(rel, token, line);
       if (allowed) {
         allowedHits.push(`${rel}:${i + 1}: [${token}] ALLOWED — ${allowed.why}`);
+        continue;
+      }
+      // FEAT-156 — judged PER HIT: a waiver covers this one (token, value, path);
+      // every other hit on the same line is judged on its own. Waiver lines name
+      // the label + file:line only, never the matched value.
+      if (ownTokens.has(token)) {
+        ownWaived.push(`${rel}:${i + 1}: [${token}] own-project — this repo is the registered home of that project`);
+        continue;
+      }
+      const entry = allowlistEntryFor(allowEntries, rel, hit);
+      if (entry) {
+        allowUsed.set(entry, (allowUsed.get(entry) ?? 0) + 1);
+        listWaived.push(`${rel}:${i + 1}: [${token}] ${ALLOWLIST_FILE}:${entry.lineNo} — ${entry.reason}`);
         continue;
       }
       hits++;
@@ -259,6 +378,12 @@ if (COMMIT_MSG_PATH) {
   }
   msg.split('\n').forEach((line, i) => {
     for (const { token } of scanLine(line)) {
+      // FEAT-156 — the project's own name may appear in its own commit messages.
+      // The per-repo allowlist does NOT apply here (it is path-scoped).
+      if (ownTokens.has(token)) {
+        ownWaived.push(`COMMIT_MSG:${i + 1}: [${token}] own-project — this repo is the registered home of that project`);
+        continue;
+      }
       hits++;
       perFile.set('COMMIT_MSG', (perFile.get('COMMIT_MSG') ?? 0) + 1);
       emitHit(`COMMIT_MSG:${i + 1}: [${token}] ${line.trim().slice(0, 160)}`);
@@ -290,7 +415,32 @@ const mode = TREE_MODE ? `TREE ${scanRoot}` : STAGED ? 'REPO (staged index)' : '
 // stdout, not stderr: on a PASS this is the only trace of the exemption, and it
 // must survive anyone reading the sanctioned output or dropping stderr. The
 // FAIL listing on stderr is untouched (verify-gatekeeper depends on it verbatim).
+console.log(RAN_LINE);
+for (const n of notes) console.log(n);
 for (const l of allowedHits) console.log(`LEAK GATE: waived ${l}`);
+for (const l of ownWaived) console.log(`LEAK GATE: waived ${l}`);
+for (const l of listWaived) console.log(`LEAK GATE: waived ${l}`);
+for (const e of allowEntries) {
+  if (!allowUsed.has(e)) console.log(`LEAK GATE: note — ${ALLOWLIST_FILE}:${e.lineNo} matched no hit (stale entry?)`);
+}
+if (allowedHits.length + ownWaived.length + listWaived.length > 0) {
+  console.log(`LEAK GATE: waivers — ${ownWaived.length} own-project, ${listWaived.length} ${ALLOWLIST_FILE}, ${allowedHits.length} sanctioned (LICENSE).`);
+}
+/** FEAT-156 — the FAIL footer: what to do, and which gate is authoritative. */
+const failFooter = () => {
+  const allowPath = TREE_MODE ? '(not honoured in TREE mode)' : shown(path.join(scanRoot, ALLOWLIST_FILE));
+  console.error([
+    'LEAK GATE: how to resolve —',
+    '  - a real leak: remove it; the commit stays refused until it is gone.',
+    `  - a false positive in THIS repo: add one line to ${allowPath} and STAGE it (only the git-index copy counts), e.g.`,
+    '      token:<the label shown in [ ] above> in:<path glob> because: <why this is not a leak>',
+    '    project and client names (and one exact personal-email address via match:) can be waived;',
+    '    home paths, username, handle and every credential shape can NEVER be waived.',
+    '  - this repo\'s OWN project name is exempt automatically when Orchard runs this gate for the',
+    '    project registered at this path (dashboard commit / agent git write). A repo-local',
+    '    `npm run gate` copy is only a preflight and does not know its project.',
+  ].join('\n'));
+};
 if (hits > 0) {
   if (SUMMARY) {
     // Capped, readable-without-piping FAIL output (BUG-102). The hit lines were
@@ -298,13 +448,14 @@ if (hits > 0) {
     const CAP = 10;
     for (const l of hitLines.slice(0, CAP)) console.error(l);
     if (hitLines.length > CAP) {
-      console.error(`… (+${hitLines.length - CAP} more hit line(s) — run 'node scripts/leak-gate.mjs' unpiped for the full listing)`);
+      console.error(`… (+${hitLines.length - CAP} more hit line(s) — for the full listing run, unpiped, from ${shown(scanRoot)}: node ${shown(GATE_FILE)}${STAGED ? ' --staged' : ''})`);
     }
   } else {
     console.error('\n--- hits per file ---');
     for (const [f, n] of [...perFile.entries()].sort((a, b) => b[1] - a[1])) console.error(`${String(n).padStart(4)}  ${f}`);
   }
   const imgNote = imgHits > 0 ? ` (incl. ${imgHits} non-allowlisted image(s))` : '';
+  failFooter();
   console.error(`\nLEAK GATE: FAIL — ${hits} hit(s)${imgNote} in ${perFile.size} file(s) across ${files.length} files [${mode}].`);
   process.exit(1);
 }

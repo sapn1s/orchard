@@ -2592,7 +2592,8 @@ ${REACH_RULE}${contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : ''}`;
     }
     try {
       const file = appendReachRecord(buildReachRecord({ runId, ticket: opts.ticket ?? candidate?.manifest?.ticket ?? null, repo,
-        provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings, policy }));
+        provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings, policy,
+        sameProvider, fallbackReason }));
       console.log(`  reach tags recorded (advisory) → ${file}`);
     } catch (e) { console.log(`  WARNING: reach tags not recorded (${e.message}) — the verdict is unaffected`); }
   }

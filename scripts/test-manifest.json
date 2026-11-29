@@ -293,6 +293,11 @@
       "file": "scripts/verify-agent-summary-bridge.mjs",
       "why": "launches a real browser (CDP/Brave/chromium)"
     },
+    "verify:bug-307": {
+      "tier": "pure",
+      "file": "scripts/verify-bug-307.mjs",
+      "why": "no server/browser/docker/network signal"
+    },
     "verify:bug-308": {
       "tier": "browser",
       "file": "scripts/verify-bug-308-agent-summary-collapse.mjs",

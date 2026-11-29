@@ -817,6 +817,27 @@ async function verbVerified(root, flags) {
   if (!VS.RUN_ID_RE.test(runId)) {
     throw new Refusal('bad-run-id', `verified: --run ${JSON.stringify(flags.get('run'))} is not a run id (expected ${VS.RUN_ID_RE.source})`);
   }
+  // BUG-307 r2: cross-check the run's OWN record (independent-verify writes one per composed
+  // verdict to the reach log, carrying same_provider since r2). A record of a same-provider run
+  // that omits --same-provider would read as cross-provider for good — refuse it, naming the
+  // exact flags. Runs with no local record (another machine, or pre-r2) are not checked.
+  {
+    let runRec = null;
+    try {
+      const RT = await import('./lib/reach-tags.mjs');
+      runRec = RT.readReachLog().records.filter((r) => r.run_id === runId && (r.ticket == null || String(r.ticket).toUpperCase() === id)).pop() ?? null;
+    } catch { runRec = null; }
+    if (runRec && runRec.provider && runRec.provider !== provider) {
+      throw new Refusal('provider-mismatch', `verified: run ${runId} was reviewed by ${runRec.provider}, not ${provider} — --provider must name the provider that actually reviewed`);
+    }
+    if (runRec && runRec.same_provider === false && sameProvider) {
+      throw new Refusal('same-provider-contradicts-run', `verified: run ${runId} was a CROSS-PROVIDER verification by its own record — do not mark it --same-provider`);
+    }
+    if (runRec && runRec.same_provider === true && !sameProvider) {
+      const why = runRec.fallback_reason ? ` --fallback-reason=${runRec.fallback_reason}` : '';
+      throw new Refusal('same-provider-missing', `verified: run ${runId} was a SAME-PROVIDER verification (${runRec.fallback_reason ?? 'no cross-provider decorrelation'}); record it with --same-provider${why} so the ticket does not read it as cross-provider`);
+    }
+  }
   const verdictRaw = String(flags.get('verdict') ?? '').trim();
   if (!verdictRaw) throw new Refusal('missing-arg', 'verified: --verdict=HOLDS|BROKEN|INVALID is required — an entry without a verdict proves nothing');
   const verdict = verdictRaw.toLowerCase();
@@ -901,7 +922,10 @@ async function verbVerified(root, flags) {
 
   // The history this ticket's ONE structured place must hold before the new entry.
   const current = VS.ticketVerifications(boardDir, { id, markdown: detail.markdown });
-  if (current.entries.some((e) => e.run_id === runId && e.verdict === verdict)) {
+  // BUG-307 r3: any repeat of the same run and verdict is a duplicate (the r2 correcting
+  // re-record allowance was removed: it admitted provider swaps and left the unmarked entry standing).
+  const sameRun = current.entries.filter((e) => e.run_id === runId && e.verdict === verdict);
+  if (sameRun.length) {
     throw new Refusal('duplicate', `verified: ${id} already records run ${runId} as ${verdict.toUpperCase()}`);
   }
   const carried = current.source === 'legacy-frozen'
@@ -962,6 +986,9 @@ async function verbVerified(root, flags) {
   const echo = `dispatch ${provider}${model ? `/${model}` : ''} run ${runId} — VERDICT: ${verdict.toUpperCase()}` +
     `${candidate ? ` — ${verifyMode} candidate ${candidate.slice(0, 12)}` : ''}` +
     `${branchTip ? ` — branch tip ${branchTip.slice(0, 12)} (base ${String(branchBase).slice(0, 12)} → tree ${String(branchTree).slice(0, 12)}, ${(cases || []).length} case(s))` : ''}` +
+    // BUG-307 r2: the prose echo states the decorrelation too, so a reader skimming the ticket
+    // body never reads a same-provider check as a cross-provider one.
+    `${sameProvider ? ` — SAME-PROVIDER (fallback: ${fallbackReason ?? 'unspecified'}; cross-provider decorrelation did not happen)` : ''}` +
     `${note ? ` — ${note}` : ''}. Typed entry in ${where}; this line is an echo, not proof.`;
   const appended = appendNote(root, id, echo, currentRev(file), {
     author: entry.author,

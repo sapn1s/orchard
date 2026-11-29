@@ -134,6 +134,8 @@ export function reachRecordProblems(r) {
   if (!ONE_LINE(r.run_id) || !r.run_id) p.push('run_id must be a single-line string');
   if (!['HOLDS', 'BROKEN'].includes(r.verdict)) p.push('verdict must be HOLDS|BROKEN');
   if (r.ticket !== null && !(ONE_LINE(r.ticket) && /^[A-Z]+-\d+$/.test(r.ticket))) p.push('ticket must be a ticket id or null');
+  if (r.same_provider !== undefined && typeof r.same_provider !== 'boolean') p.push('same_provider must be a boolean');
+  if (r.fallback_reason !== undefined && !ONE_LINE(r.fallback_reason)) p.push('fallback_reason must be a single line');
   if (!Array.isArray(r.findings)) p.push('findings must be an array');
   else for (const f of r.findings) {
     if (!f || typeof f !== 'object') { p.push('each finding must be an object'); continue; }
@@ -159,7 +161,7 @@ export function reachRecordProblems(r) {
  * Build the record for one composed verdict. `verdict` is copied from the harness's own
  * validation, never derived from the tags.
  */
-export function buildReachRecord({ runId, ticket = null, repo = null, provider = null, model = null, candidate = null, verdict, findingLines, policy = null, now = new Date() }) {
+export function buildReachRecord({ runId, ticket = null, repo = null, provider = null, model = null, candidate = null, verdict, findingLines, policy = null, sameProvider = null, fallbackReason = null, now = new Date() }) {
   const findings = (findingLines ?? []).map((l, i) => {
     // FEAT-215 (advisory): with a contract policy, each finding carries its labels and the class
     // the policy gave it — text/reach/why from the SAME parse the class came from, so the stored
@@ -169,8 +171,14 @@ export function buildReachRecord({ runId, ticket = null, repo = null, provider =
     return { text: c.text, reach: c.reach, why: c.why ?? null, hit: c.hit, sev: c.sev, evidence: c.evidence, class: c.class, reason: c.reason };
   });
   const extra = policy ? { policy: { contract_hash: policy.contract_hash ?? null, would_block: policy.would_block, deferred: policy.deferred, unclear: policy.unclear } } : {};
+  // BUG-307 r2: the run's own decorrelation fact, so board-tool `verified` can refuse a record
+  // of this run that omits --same-provider (the habitual short form) instead of storing it as
+  // cross-provider for good. Absent on records written before r2 (no check then).
+  const prov = typeof sameProvider === 'boolean'
+    ? { same_provider: sameProvider, ...(sameProvider && fallbackReason ? { fallback_reason: String(fallbackReason) } : {}) } : {};
   return {
     ...extra,
+    ...prov,
     schema: REACH_SCHEMA,
     run_id: String(runId ?? ''),
     ticket: ticket ?? null,

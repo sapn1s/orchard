@@ -1,0 +1,12 @@
+SAME-PROVIDER (fallback: same-provider-requested)
+VERDICT: BROKEN
+CLAIM: the push gate judges every object a push transmits, subtracting only what the destination itself advertises, without over-scanning or falsely refusing an ordinary new-branch push to a remote that already has main
+
+=== FIXER-TEST ===
+(trimmed: the run's test output and adversarial cases are omitted from this fixture)
+
+
+Record it on the ticket (a typed entry naming the dispatch run, which an
+in-process Task subagent cannot produce):
+  node scripts/board-tool.mjs verified --id=<TICKET> --provider=anthropic --run=97adc2f6-51c3-4f89-8eb6-4d3cebbc57e5 --verdict=BROKEN --same-provider --fallback-reason=same-provider-requested
+  (this verdict is SAME-PROVIDER — same-provider-requested; keep the --same-provider/--fallback-reason flags so the ticket records it)

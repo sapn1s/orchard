@@ -16,7 +16,8 @@
  *   B. verification-source entryProblems validates the two fields (boolean / single line).
  *   C. independent-verify heads its verdict printout and verdict-out file with
  *      `SAME-PROVIDER (fallback: <reason>)` and its recommended record command carries the flags
- *      (checked on a REAL run's output when one is available: BUG307_IV_RUN=<iv-runs dir>).
+ *      (checked on a fixture trimmed from a REAL run's output, scripts/fixtures/bug-307/same-provider-run.out.txt; a live run via
+ *      BUG307_IV_RUN=<run dir>). r6: the suite never reads this machine's reach log or iv-runs store.
  *
  * Board writes go to a scratch board THIS SUITE BUILDS (BUG-307 r5, IV mx1gws09): it never copies
  * the live docs/bugs, so it passes from a clean checkout and in a clean room that strips the board.
@@ -156,14 +157,13 @@ try {
     const src = fs.readFileSync(path.join(SCRIPTS, 'independent-verify.mjs'), 'utf8');
     check('C1 the verdict preface is built from a SAME-PROVIDER (fallback: …) notice', /SAME-PROVIDER \(fallback: \$\{/.test(src) && /preface = \[sameProviderNotice/.test(src));
     check('C2 the recommended record command carries --same-provider --fallback-reason', /--same-provider\$\{fallbackReason \? ` --fallback-reason=/.test(src));
-    // The REAL artifact: a same-provider run's own output (this repo's iv-runs store).
-    const runsDir = path.join(process.env.HOME ?? '', '.local', 'state', 'claude-station', 'scratch', 'iv-runs');
-    const runDir = process.env.BUG307_IV_RUN || (fs.existsSync(runsDir) ? fs.readdirSync(runsDir).map((d) => path.join(runsDir, d))
-      .filter((d) => { try { return /SAME provider/.test(fs.readFileSync(path.join(d, 'err.log'), 'utf8')) && /^VERDICT: /m.test(fs.readFileSync(path.join(d, 'out.log'), 'utf8')); } catch { return false; } })
-      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] : null);
-    if (!runDir) console.log('SKIP  C3/C4 no real same-provider IV run output on this machine (set BUG307_IV_RUN)');
-    else {
-      const out = fs.readFileSync(path.join(runDir, 'out.log'), 'utf8');
+    // BUG-307 r6 (IV r5 finding 2): HERMETIC — never read this machine's iv-runs store. The default
+    // input is a checked-in fixture trimmed from a REAL same-provider run's out.log (run mx1ofyqg,
+    // 2026-11-29; head + record block verbatim). BUG307_IV_RUN=<run dir> opts into a live run.
+    const outFile = process.env.BUG307_IV_RUN ? path.join(process.env.BUG307_IV_RUN, 'out.log') : path.join(SCRIPTS, 'fixtures', 'bug-307', 'same-provider-run.out.txt');
+    const runDir = process.env.BUG307_IV_RUN || 'fixture';
+    {
+      const out = fs.readFileSync(outFile, 'utf8');
       check(`C3 real run ${path.basename(runDir)}: the verdict output BEGINS with SAME-PROVIDER (fallback: …)`, /^SAME-PROVIDER \(fallback: [^)\n]+\)\nVERDICT: /.test(out), out.slice(0, 120));
       check(`C4 real run ${path.basename(runDir)}: the recommended verified command carries --same-provider --fallback-reason`, /board-tool\.mjs verified [^\n]*--same-provider --fallback-reason=\S+/.test(out), (out.match(/board-tool\.mjs verified[^\n]*/) || [''])[0]);
     }
@@ -284,22 +284,37 @@ try {
       fs.writeFileSync(wholeTail, good('probe-run-0520', { sameProvider: false }) + JSON.stringify(rec('probe-run-0521', { sameProvider: true, fallbackReason: 'x' })));
       const r3 = RT.readReachLog(wholeTail);
       check('F3 a newline-less tail that parses as a valid record is kept (no partial, no torn)', r3.records.length === 2 && r3.partial === false && r3.torn.length === 0, JSON.stringify({ n: r3.records.length, partial: r3.partial, torn: r3.torn }));
-      // F4: the REAL reach log on this machine (if present), truncated mid-last-record and mid-file.
-      const realLog = path.join(process.env.HOME ?? '', '.local', 'state', 'claude-station', 'reach-tags.jsonl');
-      if (!fs.existsSync(realLog)) console.log('SKIP  F4 no real reach log on this machine');
-      else {
+      // F4 (r6, IV r5 finding 1): HERMETIC — never read this machine's reach log. A SYNTHETIC log in the
+      // real record shape and realistic state (40 records: mixed verdicts, providers, same-provider with
+      // fallback reasons, finding lines with reach tags), truncated as a concurrent writer would leave it.
+      // BUG307_REACH_LOG=<file> opts into a live log instead.
+      const realLog = process.env.BUG307_REACH_LOG || path.join(scratch, 'reach-synthetic-40.jsonl');
+      if (!process.env.BUG307_REACH_LOG) {
+        const verdicts = ['HOLDS', 'BROKEN', 'BROKEN', 'HOLDS', 'BROKEN'];
+        const lines = [];
+        for (let i = 0; i < 40; i++) {
+          const sp = i % 3 === 0;
+          lines.push(JSON.stringify(RT.buildReachRecord({ runId: `synth-run-${String(i).padStart(4, '0')}-${(i * 2654435761 >>> 0).toString(16)}`, ticket: ['BUG-307', 'ARCH-023', 'FEAT-191'][i % 3],
+            provider: i % 4 === 0 ? 'openai' : 'anthropic', model: null, candidate: null, verdict: verdicts[i % 5],
+            findingLines: i % 2 ? [`FINDING: synthetic finding ${i} in scripts/lib/x.mjs || REACH: ${i % 4 ? 'REACHABLE' : 'UNREACHABLE'} || WHY: realistic-shape fixture`] : [],
+            ...(sp ? { sameProvider: true, fallbackReason: i % 2 ? 'openai-quota-window' : 'same-provider-requested' } : { sameProvider: false }) })));
+        }
+        fs.writeFileSync(realLog, `${lines.join('\n')}\n`);
+      }
+      {
         const realRaw = fs.readFileSync(realLog, 'utf8');
         const nl = [...realRaw.matchAll(/\n/g)].map((m) => m.index);
+        const full = RT.readReachLog(realLog);
+        check(`F4 precondition: the reach log under test has >= 3 records, every line a valid record (${full.records.length} of ${nl.length})`, nl.length >= 3 && full.records.length === nl.length && full.skipped === 0, `${nl.length} lines, skipped ${full.skipped}`);
         const cutTail = realRaw.slice(0, nl[nl.length - 2] + 1 + Math.floor((nl[nl.length - 1] - nl[nl.length - 2]) / 2));
         const tailCopy = path.join(scratch, 'real-cut-tail.jsonl'); fs.writeFileSync(tailCopy, cutTail);
         const rt = RT.readReachLog(tailCopy);
-        const full = RT.readReachLog(realLog);
-        check(`F4 the real reach log (${full.records.length} records) cut mid-LAST-record: partial, not torn, one record fewer`, rt.partial === true && rt.torn.length === full.torn.length && rt.records.length === full.records.length - 1, JSON.stringify({ partial: rt.partial, torn: rt.torn.length, n: rt.records.length, full: full.records.length }));
+        check(`F4 the reach log (${full.records.length} records) cut mid-LAST-record: partial, not torn, one record fewer`, rt.partial === true && rt.torn.length === full.torn.length && rt.records.length === full.records.length - 1, JSON.stringify({ partial: rt.partial, torn: rt.torn.length, n: rt.records.length, full: full.records.length }));
         const mid = Math.floor(nl.length / 2);
         const midCut = realRaw.slice(0, nl[mid - 1] + 1 + 20) + realRaw.slice(nl[mid]);
         const midCopy = path.join(scratch, 'real-cut-mid.jsonl'); fs.writeFileSync(midCopy, midCut);
         const rm = RT.readReachLog(midCopy);
-        check('F4b the real reach log with one record torn MID-file: that line is reported torn', rm.torn.length === full.torn.length + 1 && rm.partial === false, JSON.stringify({ torn: rm.torn, partial: rm.partial }));
+        check('F4b the reach log with one record torn MID-file: that line is reported torn', rm.torn.length === full.torn.length + 1 && rm.partial === false, JSON.stringify({ torn: rm.torn, partial: rm.partial }));
       }
     }
     delete process.env.ORCHARD_REACH_LOG;

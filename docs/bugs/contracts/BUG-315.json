@@ -1,0 +1,60 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "BUG-315",
+  "enrolled_at": "2026-11-29T21:02:14.810Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "BUG-315",
+    "origin": "user",
+    "user_words": [
+      "for some reason the session list instead has a spa m of what i assume is subagent sessions.",
+      "our orchard frontend UX is usually filtering them, so idk why this project is having such issue pls check and fix if necessary"
+    ],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "In a project that dispatches many lanes, the user's own sessions are visible in the default session list and dispatch lanes do not crowd them out.",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "careless-agent",
+    "source": {
+      "session": "5247aca0-2f40-4b60-9640-b741b34a376c",
+      "message": "fde1fd2d-4c34-49c5-a01c-fb05dae5acac",
+      "words": "checked"
+    },
+    "declared_by": "orchestrator",
+    "declared_at": "2026-11-29T21:02:21.145Z",
+    "hash": "5eada31a73f2a184513bc25f03f7e7ebddfceabe50610bdef01ac94acff027cd"
+  },
+  "history": [
+    {
+      "schema": "orchard-closure-contract/1",
+      "ticket": "BUG-315",
+      "origin": "user",
+      "user_words": [
+        "trying to find my session in trading_volume project, for some reason the session list instead has a spa m of what i assume is subagent sessions.",
+        "our orchard frontend UX is usually filtering them, so idk why this project is having such issue pls check and fix if necessary"
+      ],
+      "acceptance": [
+        {
+          "id": "C1",
+          "text": "In a project that dispatches many lanes, the user's own sessions are visible in the default session list and dispatch lanes do not crowd them out.",
+          "source": "derived"
+        }
+      ],
+      "threat_model": "careless-agent",
+      "source": {
+        "session": "5247aca0-2f40-4b60-9640-b741b34a376c",
+        "message": "fde1fd2d-4c34-49c5-a01c-fb05dae5acac",
+        "words": "checked"
+      },
+      "declared_by": "orchestrator",
+      "declared_at": "2026-11-29T21:02:14.810Z",
+      "hash": "44e7dcfd0ced45eeb3151b1186382372625b60e2b8f5ff5dcd3a2a6a996e1f06",
+      "superseded_at": "2026-11-29T21:02:21.145Z",
+      "why": "drop a private project name from the quoted words (public repo)"
+    }
+  ],
+  "seal": "1bffac3cd67eeccc3659abd2868190a6afcd55a392fe275763f4645b9f37623d"
+}

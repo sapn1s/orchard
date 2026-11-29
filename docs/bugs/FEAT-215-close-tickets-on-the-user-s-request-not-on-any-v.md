@@ -11,7 +11,7 @@
   "reported": "2026-11-26",
   "reported_by": "agent",
   "owner": "agent",
-  "work_state": "verified",
+  "work_state": "in_verification",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -232,6 +232,32 @@
       "harness": "scripts/independent-verify.mjs",
       "candidate": "75139b142a6277869631f8b15be9a4702b022e5dee8adda6e959bcada1c28536",
       "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "4ba60982-aaab-4fa1-81e7-19d2b4694303",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T23:16:32.369Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "f2170fc6-9366-446f-9fdb-07e1c75222d8",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T23:26:06.363Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
       "same_provider": true,
       "fallback_reason": "same-provider-requested"
     }
@@ -858,3 +884,12 @@ Live gates before go-live (LLM-in-the-loop, about $5–15 per run; method as in 
 
 ### 2026-11-29 — worker (drain finish-13)
 - **committed-code contract verify: design critiqued, not built (quota):** Gap: contract pass on already-committed code (FEAT-126, BUG-159, BUG-297, FEAT-211, BUG-315). No written rule excludes it (only branch flow, r13 decision a). BUG-159 agent-origin refusal is deliberate (decision d5661e78; WA §I) and stays. Plan got an independent anthropic critique; 4 blockers accepted (retry dodge via whole-set content_key; --files omission; late base; record-time binding). Measured: ticketFilesOf is empty for all five, so honest coverage is every file of drain commit afdb2e3 (+d2dd8b9) per ticket. Not built: grey 5h at 81% (stop 85%). Detail: drain-2026-11-29/finish-13.md.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 4ba60982-aaab-4fa1-81e7-19d2b4694303 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run f2170fc6-9366-446f-9fdb-07e1c75222d8 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — board tool
+- **Note:** FEAT-215 r15/r16 (lane, 2026-11-30): built committed-code verify (`--ticket T --range A..HEAD`). Commits 3ed42b7 (r15) + 067fce7 (r16), local, unpushed. Suite scripts/verify-feat-215-committed.mjs 28/28 (pre-change tree eba4d7a: K-cases FAIL; r15 tree: 5 FAIL K3c,K4b,K5g,K5h,K5i). Anti-regressions green: feat-170 93, closure-contract 104, contract-pass 119, mixed-state 32, bug-307 52, feat-191-flow 49, chokepoint 67; verify-independent-verification 1 FAIL (node_modules/.bin/ms symlink case) identical on pre-change tree = pre-existing. Clean-room 1 run 4ba60982 BROKEN (mode-only drift, symlink swap, A..B..junk, suite needs docs/bugs) -> fixed in 067fce7. Clean-room 2 run f2170fc6 BROKEN: a later NON-T commit renaming a T file leaves the frozen set as the old path DELETED; the new path is neither frozen nor bound, so a later rewrite of it keeps the HOLDS counting (freezeCommitted --no-renames; committedBindingDrift). TWO-BREAK STOP: not fixed. Next fix: follow renames from T-touched paths to HEAD (diff-tree -M base..HEAD) and bind the destination path. Size blocker for ticket verifies: whole-coverage diffs 3.4-3.7MB; 47de285 alone 2.8MB and names all 5 drain tickets. Detail: ~/.local/state/claude-station/drain-2026-11-29/finish-14.md

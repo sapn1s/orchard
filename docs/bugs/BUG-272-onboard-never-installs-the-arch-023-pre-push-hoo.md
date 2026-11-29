@@ -325,3 +325,6 @@ Same onboarding + leak-gate surface as BUG-268 (container leak-gate refusal) and
 
 ### 2026-11-19 — worker (verify r1)
 - **Note:** Final IV HOLDS (run 4a2eff12) under the careless-agent threat model; set done. ARCH-023 shares leak-gate.mjs and its final IV is BROKEN in scope, so re-run the BUG-272 suites after the ARCH-023 fix.
+
+### 2026-11-29 — worker (drain lane)
+- **HOLDS carried forward:** Drain re-verify (2026-11-29). The HOLDS 4a2eff12 (candidate 20677923, 2026-11-19) is CARRIED FORWARD on the committed bytes: comparing each frozen file's sha256 with HEAD, the refusal formatter and the r8 suite are byte-identical, and the leak gate script differs only by the ARCH-023 r9 hunk (+50/-1, the enumeratePushRange diff-tree pass, commit 77fe04a). That hunk was clean-room verified under ARCH-023 (dispatch run 852f687e: the r9 path holds; its BROKEN is a different, pre-existing range-subtraction path). Suites on the final bytes (confined): verify-bug-272 47/0, verify-bug-272-r3 27/27, arch-023-bug-272-r7 49/0, arch-023-bug-272-r8 39/0, arch-023-r9 15/0. A fresh IV was attempted (mx19jch8) but exited 2: the --ticket mixed freeze diffs against HEAD, and committed files have nothing to freeze. Cross-provider owed.

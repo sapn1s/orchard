@@ -664,3 +664,6 @@ Live gates before go-live (LLM-in-the-loop, about $5–15 per run; method as in 
 
 ### 2026-11-28 — agent
 - **Decision declared:** Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing? Options: A — Yes, contract pass counts; B — No, keep classic HOLDS. Recommended: A — C2 calibration: 93% of known-good changes BROKEN; 44% [33–56] of loop BROKENs unreachable or out of scope; kill if the symptom reopens >1/30 or >10% of deferred findings become real reports. Evidence: research/why-orchard-slow/. Why it is the user's: direction — changes your standing rule 'push only when the latest independent verification HOLDS'. Written to the record with board-tool decide; the Decide card reads the record, not this line.
+
+### 2026-11-29 — worker (drain lane)
+- **parked: awaiting user decision:** Drain (2026-11-29), PARKED, no fix round. The latest BROKEN (74b7090e) is the third break of the user-words property (r3 stop), and the ticket waits on a user decision declared 2026-11-28 (contract pass counts for closing and pushing: A or B), plus FEAT-191 (now at two-break design review) landing first. A worker fix round would pre-empt that decision.

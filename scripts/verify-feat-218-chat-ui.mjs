@@ -67,6 +67,20 @@ const tickets = await import(path.join(ROOT, 'src/server/tickets.ts'));
 const board = await import(path.join(ROOT, 'src/server/board.ts'));
 const led = await import(path.join(ROOT, 'scripts/lib/chat-ledger.mjs'));
 const pick = (id) => fs.readdirSync(realBoard).find((n) => n.startsWith(`${id}-`) && n.endsWith('.md'));
+// The live board has since RECORDED these two chat answers (2026-11-29); the suite replays them
+// from an unanswered state, so the scratch copy drops the chat answers (typed entry + its
+// "via chat" Activity-log entry). The decision — and so its decisionKey — is untouched.
+const schema = await import(path.join(ROOT, 'scripts/lib/ticket-schema.mjs'));
+for (const id of ['FEAT-215', 'FEAT-023']) {
+  const f = path.join(host, 'docs/bugs', pick(id));
+  const md = fs.readFileSync(f, 'utf8');
+  const p = schema.parseTicket(md, { mode: 'auto' });
+  const ans = p.record?.decision?.answers;
+  if (!Array.isArray(ans) || !ans.some((a) => a.chat_ref)) continue;
+  const record = { ...p.record, decision: { ...p.record.decision, answers: ans.filter((a) => !a.chat_ref) } };
+  const body = schema.extractTicketBlock(md).body.replace(/\n### [^\n]*you \(answer · via chat[^\n]*\n[\s\S]*?(?=\n### |$)/g, '');
+  fs.writeFileSync(f, schema.formatTicket(record, body));
+}
 for (const id of ['FEAT-215', 'FEAT-023']) {
   const f = path.join(realBoard, pick(id));
   const t = tickets.decisionEstablishedAt(f, board.decisionKey(fs.readFileSync(f, 'utf8'))) / 1000;
@@ -98,6 +112,13 @@ try {
   check('must-FAIL over HTTP: the agent dispatch prompt\'s "215 yes" is refused (not-in-ledger)', bad.status !== 0 && /not-in-ledger/.test(bad.stdout + bad.stderr), (bad.stdout + bad.stderr).slice(0, 200));
   const r1 = tool(['chat-answer', '--id=FEAT-215', `--session=${SID}`, `--message=${U215}`, '--quote=215 yes']);
   check('verb: FEAT-215 ← "215 yes" recorded via the route', r1.status === 0 && /"chose"/.test(r1.stdout), (r1.stdout + r1.stderr).slice(0, 300));
+  {
+    // FEAT-218 r2 — what `board-tool chat-answer` wrote must pass the leak scanner (public repo).
+    const lt = await import(path.join(ROOT, 'scripts/lib/leak-tokens.mjs'));
+    const md = fs.readFileSync(path.join(host, 'docs/bugs', pick('FEAT-215')), 'utf8');
+    const hits = lt.findLeaks(md);
+    check('must-FAIL r2: the ticket board-tool chat-answer wrote is leak-clean, no encoded_dir', hits.length === 0 && !/"encoded_dir"/.test(md), hits.map((h) => `L${h.lineNo}:${h.token}`).join(', '));
+  }
   const r2 = tool(['chat-answer', '--id=FEAT-023', `--session=${SID}`, `--message=${U023}`, '--quote=023 park , tailscale works']);
   check('verb: FEAT-023 ← "023 park , tailscale works" recorded', r2.status === 0, (r2.stdout + r2.stderr).slice(0, 300));
   const again = tool(['chat-answer', '--id=FEAT-215', `--session=${SID}`, `--message=${U215}`, '--quote=215 yes']);

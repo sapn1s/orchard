@@ -307,6 +307,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r10 IV mx1o2plh-cf549f11: BROKEN only on the run instruction (suite run bare, not under confined-run: exit 2, 0 checks); verifier: no gate flaw shown, suite 19/0 confined, shallow-dest attack survived. Most attacks untested. Cross-provider owed."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "97adc2f6-51c3-4f89-8eb6-4d3cebbc57e5",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T10:12:58.375Z",
+      "author": "drain-r4-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r10 IV re-run mx1ofyqg-3ae1b2b5 (confined run, 19/0). No unjudged object. BROKEN on 2 reachable non-leak findings: unfetched-remote over-scan false refusal; preflight ignores pushRemote."
     }
   ],
   "verification_class": "arch",
@@ -646,3 +660,16 @@ worth its risk.
   - (B) treat this IV as the spent budget and ship stdin-sha-only. Not indicated by any finding, and it over-scans new-branch pushes.
 
   The suite header already says to run it confined. Add a fix later: the probe's exit-2 message could name confined-run.mjs directly.
+
+### 2026-11-29 — orchestrator
+- **Orchestrator decision (r10 IV re-run):** ORCHESTRATOR DECISION (relayed by drain r4 lane): option A. Re-run the clean-room IV ONCE with no code change; --run goes through the confined (Docker sandbox) wrapper `node scripts/confined-run.mjs -- node scripts/verify-arch-023-r10.mjs`, and its non-zero check count is printed as the precondition. The verifier is chartered to attack the push-gate properties the previous room never tried (shallow local clone to fresh destination, --mirror/--all/--tags, deletions mixed with updates, multi-group child runs, force pushes, ls-remote timeout path, pushRemote != upstream remote preflight). A real flaw is reported, not patched in that lane.
+
+### 2026-11-29 — drain-r4-lane
+- **r10 IV re-run BROKEN (real findings) — parked:** Hypothesis "the earlier BROKEN was only the missing wrapper" is REFUTED: with the confined --run (fixer suite 19/0 in the room, run aa200cc57863) the verifier found two REACHABLE findings, both about false refusal or preflight mismatch, NEITHER an unjudged object reaching a destination. Not patched in this lane, per the charter.
+    F1 (r10 design, a REGRESSION vs r9 on over-scan): destinationAdvertisedTips keeps only advertised tips that exist locally. If a teammate advanced the remote main and this clone has not fetched, NO advertised tip is local, so a 1-commit new branch is judged over its full history (4 of 4) and refused on an old, already-published secret. After `git fetch` the same push judges 1 and passes (run 21657b908cb0). The r9 refs/remotes subtraction would have subtracted the stale local origin/main here. The fail direction is SAFE (over-scan, refuse) but it violates the stated no-false-refusal bar, and on this repo (17 old published hits) it would block an ordinary push until a fetch.
+    F2 (pre-existing scope gap, already noted in r10): runPushLeakCheckForRepoAsync checks the upstream remote, not branch.<b>.pushRemote / remote.pushDefault; with a fresh pushRemote the preflight says PASS (1 commit) while the real hook-gated push to the fork judges 4 and refuses (run 29c9acf3e107). Nothing lands unjudged; it is a preflight/real-push disagreement.
+    Survived: shallow local clone to a fresh destination, --mirror/--all/--tags, deletions mixed with updates, force pushes, ls-remote failure fallback (see the IV output). Untested: multi-group child runs with differing allowlist versions, network transports, the anti-regression suites in the room.
+    Options for the orchestrator: (A) in the hook, when ls-remote lists tips that are absent locally, print a "fetch first" hint and keep the refusal (safe, cheap, no IV-relevant semantic change); (B) subtract local refs/remotes tips ONLY when they are ancestors of nothing new... i.e. reintroduce a bounded tracking-ref source (re-opens the r2 hole the redesign closed; not recommended); (C) accept F1 as a safe over-scan with a fetch-first note + fix F2 by resolving the push remote the way git does (branch.<b>.pushRemote > remote.pushDefault > branch.<b>.remote), then one IV. Recommend C. 433c323 stays unpushable until ARCH-023 HOLDS. IV output: drain-2026-11-29/r4/a023-iv.out.
+
+### 2026-11-29 — drain-r4-lane
+- **Verification recorded:** dispatch anthropic run 97adc2f6-51c3-4f89-8eb6-4d3cebbc57e5 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r10 IV re-run mx1ofyqg-3ae1b2b5 (confined run, 19/0). No unjudged object. BROKEN on 2 reachable non-leak findings: unfetched-remote over-scan false refusal; preflight ignores pushRemote.. Typed entry in the record's verification[]; this line is an echo, not proof.

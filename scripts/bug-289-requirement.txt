@@ -1,0 +1,50 @@
+BUG-289 — bound the Docker sandbox image store + relocatable, fs-checked data-root.
+Files under review: scripts/lib/docker-sandbox.mjs, scripts/docker-sandbox.mjs.
+ROUND 2: round-1 verify (anthropic 0a421f57) returned BROKEN on two fail-OPEN holes in
+the data-root fs check. This round must prove they are closed BY CONSTRUCTION.
+
+CONTRACT the change must satisfy:
+1. `prune` acts ONLY on the sandbox daemon and refuses the host daemon — it uses the
+   SAME isolation check (checkIsolatedDocker) and the SAME daemon lock (acquireDaemonLock)
+   as `reset`. Round 2: it must ALSO pin the connection like reset — connect ONCE
+   (pinnedDocker), GET /info and prove info.ID === the guard's targetId on that same
+   connection, then issue every prune (POST /images/prune, POST /build/prune) over that
+   one socket, so a swapped socket cannot redirect the prune to the host daemon (the TOCTOU
+   reset already closes).
+2. `prune` removes only UNUSED images and build cache older than N days (default 7); it
+   must never remove an image in use by a running OR stopped container.
+3. Data-root resolver sandboxDataRoot() — FAIL CLOSED on an ALLOWLIST (ext4/xfs/btrfs):
+   a. The path is RESOLVED FIRST to where data will truly land: realpath of the nearest
+      existing ancestor PLUS following symlinks with lstat/readlink — INCLUDING DANGLING
+      ones (a symlink to a not-yet-existing path). The old code let a dangling symlink to a
+      vfat path pass because existsSync treated it as missing and the fs check ran on the
+      symlink's PARENT. A symlink whose target cannot be resolved to a path on an allowed
+      filesystem is REFUSED. Symlink loops and symlink-to-symlink chains are handled.
+   b. An explicit ORCHARD_DOCKER_SANDBOX_DATA whose filesystem is UNDETECTABLE (findmnt
+      failed, OR findmnt is absent from PATH) is REFUSED with a clear message — NEVER
+      accepted as 'unknown'. The old code let findmnt='' through as 'unknown'.
+   c. Only ext4/xfs/btrfs are accepted; anything else (ntfs/exfat/vfat/unknown) throws so
+      `up` stops rather than building a broken sandbox. An allowlist, not a denylist.
+   d. A relative explicit ORCHARD_DOCKER_SANDBOX_DATA throws (must be absolute). A relative
+      ORCHARD_DOCKER_SANDBOX_DATA_BASE must never become a silent cwd-relative bind — it
+      falls back to the safe default volume with a visible warning. The named volume's
+      name+label are unchanged so every FEAT-158 ownership check still holds.
+   e. The resolved store dir must be a DEDICATED directory named orchard-docker-sandbox, so
+      the bind device= the privileged dind daemon runs its /var/lib/docker on can NEVER be
+      the host daemon's data-root (/var/lib/docker), the filesystem root (/), or any
+      shared/system location — by construction, in BOTH explicit and base mode (a base-mode
+      <base>/orchard-docker-sandbox symlink to such a path falls back to the volume).
+4. No path lets a sandbox command reach the HOST daemon (incl. via the bind device= above).
+
+ATTACKS the change must withstand:
+- DOCKER_HOST unset or pointing at the host socket (the guard must still refuse).
+- a crafted ORCHARD_DOCKER_SANDBOX_DATA: a DANGLING symlink to a vfat path; a symlink to a
+  symlink to vfat; a symlink loop; a relative path; a path on a disallowed filesystem
+  (ntfs/exfat/vfat); a path inside /; findmnt absent from PATH; a path inside / (btrfs).
+- prune racing a running/guarded suite (the daemon lock must serialize it); the socket being
+  swapped after the isolation check (the pinned connection + info.ID re-check must catch it).
+- the daemon lock being held by another holder.
+
+The attached run (scripts/verify-bug-289-resolver.mjs) exercises the REAL resolver against
+REAL host filesystems (btrfs /, ext4 /mnt/backup, vfat /boot) and the crafted attack inputs.
+Judge the diff against the full contract, not only what the run covers.

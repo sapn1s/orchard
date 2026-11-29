@@ -5,7 +5,7 @@
   "title": "Pilot per-ticket branches: agents commit on own branch, land to main",
   "summary": "Agents in the Orchard project can never commit, so verified tickets end up mixed into hand-split batch commits. The pilot lets Claude lanes commit on their own local ticket branch only, verifies the branch, and lands each verified ticket on local main as one squash commit. Main and pushes stay gated.",
   "impact_if_we_wait": "Every verify lane keeps untangling foreign hunks (200–400 lane-min/month) and the user keeps splitting batch commits that mix verified and unfinished tickets.",
-  "current_need": "IV r5 (OpenAI, run 01a17280) found a NEW open break: the full-ref ledger misses a foreign linked worktree's per-worktree private refs (refs/bisect/bad) — for-each-ref runs main-worktree only, so alarm:false and land succeeds. Not GO: enumerate every worktree's per-worktree refs, re-verify.",
+  "current_need": "TWO-BREAK (drain lane 2026-11-29), route to design review: the ledger's parsed map keeps disagreeing with git on crafted ref-storage bytes. Choose a strict byte-exact parse that fails closed, or rule crafted storage out of the threat model.",
   "severity": "medium",
   "area": "agent git grant / ticket flow",
   "reported": "2026-10-15",
@@ -13,7 +13,7 @@
   "owner": "unassigned",
   "work_state": "in_verification",
   "human_action": "none",
-  "updated": "2026-10-25",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -174,6 +174,38 @@
       "candidate": "e79dac738f24c0542cfcc7ac447ee3a48237565b41782fbf51ba3c9eb74fe160",
       "verify_mode": "mixed-state",
       "note": "IV r9 (RESCOPED PROMOTABLE contract) BROKEN: parsePackedRefs regex is lowercase-hex only; a packed-refs UPPERCASE-oid line is dropped (no byte-hash fallback), git resolves it, so a promotable branch/remote/tag lands undetected. 2 breaks. openai quota->anthropic. scratch feat191-iv-r9."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "42fb8789-398e-4827-b60d-0558bba81213",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T02:49:27.112Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "70043162bc196a87e4fb7f16491bcf90208c4b6c127108b0d049976f8a336288",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "x"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "782fc246-a23d-4d30-9829-8cb67c35a20c",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T02:56:28.997Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "f7ca38ff4776c13c7ef9c6a318e11de1dd807d2953e26e96782561caa741c73f",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "x"
     }
   ],
   "verification_class": "fix",
@@ -827,3 +859,16 @@ Order: C1 → C2 → C4 → C3 → C5. C1 alone is guard-class, which is the mos
 - **Depends on it:** `scripts/lib/ticket-land.mjs` threads `checkPathsFree` as the optional FEAT-129 live-lock preflight probe (lines 277/287/342/349/413–414/437/444). Nothing else imports it. `node --check` on both `file-lock.mjs` and `ticket-land.mjs` → OK.
 - **Restored:** nothing — no edit needed; the hunk is intact and committed.
 - **Suite results (real output):** `verify-feat-191-land.mjs` → `ALL PASS: 224 passed, 0 failed`; `verify-feat-129-file-lock.mjs` → `402 passed, 0 failed`; flow `49/0`; lifecycle `56/0`; branch-mode `129/0`. `metrics` → `91 passed, 1 failed` — the 1 FAIL (F4) is manifest drift over unregistered suites verify:bug-267 / verify:board-answered-decision / verify:feat-164-self-grant, UNRELATED to checkPathsFree. `npm run gate` (unpiped) → `GATE: PASS — safe to commit. (exit 0)`.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 42fb8789-398e-4827-b60d-0558bba81213 — VERDICT: BROKEN — mixed-state candidate 70043162bc19 — x. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 782fc246-a23d-4d30-9829-8cb67c35a20c — VERDICT: BROKEN — mixed-state candidate f7ca38ff4776 — x. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain lane, FEAT-191 r10 verify + r11 fix)
+- **two-break: route to design review:** Drain lane 2026-11-29, on the committed bytes (433c323). Suites first: land 224/0, branch-mode 129/0, flow 49/0, lifecycle 56/0, metrics 91/1 (F4: verify:bug-308 missing from a stale scripts/test-manifest.json; regenerated with gen-test-manifest.mjs, now 92/0).
+  IV r10 (anthropic, same-provider; cross-provider owed; run mx18m2gg / dispatch 42fb8789, candidate 70043162bc19) BROKEN: the r10 fixes held, but parsePackedRefs keyed by name, so (a) a DUPLICATE packed line for one refname and (b) refnames differing only in non-UTF-8 bytes (decoded to U+FFFD, loose and packed) changed a promotable ref with same=true. The typed entry's note reads 'x' (my first note was over the 300-char cap; this entry is the detail).
+  FIX r11 (scripts/lib/ref-ledger.mjs): both shapes git never writes now fail CLOSED as unverifiable. packed-duplicate: a refname listed twice. non-utf8: a packed line, loose ref name or worktree admin dir name that is not valid UTF-8 (raw-byte readdir; the admin-dir case was a silent skip before). The header was updated. Must-FAIL: new section O in verify-feat-191-land.mjs, run against the r10 ledger (HEAD copy): 235/9, the land succeeded for dup-main, non-UTF-8 loose and non-UTF-8 admin dir. After: 244/0. Positive controls: a UTF-8 non-ASCII ref, loose-over-packed plus pack-refs --all, and a normal land are all not refused. Anti-regression: branch-mode 129/0, flow 49/0, lifecycle 56/0, metrics 92/0. Real repo: refLedgerSnapshot(this checkout).unverifiable = [].
+  IV r11 (anthropic, same-provider; run mx18v2vj / dispatch 782fc246, candidate f7ca38ff4776) BROKEN: the r11 rules held. NEW: crafted byte edits that make git stop resolving a ref while the parsed map is unchanged. C1/C2: a packed refname with a trailing space or CR (the parser strips it). C4: a loose oid followed by garbage (the parser matches the hex prefix only). Both let a land go through ok. All findings are tagged UNREACHABLE (git never writes them). Docs overreach: the header claims admin-dir packed-refs coverage, but git and the walk both ignore that file. The typed note again reads 'x'.
+  TWO-BREAK STOP in this lane: the property 'the walk's map equals git's effective resolution' broke twice by different paths (r10: name collisions; r11: map-preserving byte edits). Not patched further. Design options for review: (1) STRICT parse, by construction: accept only git's byte-exact output forms ('<oid> <refname>' with a single space and LF; loose '<oid>' LF or 'ref: <target>' LF); any other byte sequence becomes unverifiable, so modelling git's leniency is never needed. (2) RESCOPE: hand-crafted ref-storage bytes are out of the careless-agent threat model (the same ruling ARCH-023 got for crafted objects). The r11 fix and the regenerated manifest are committed locally.

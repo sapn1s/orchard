@@ -56,7 +56,9 @@
  * Fail CLOSED (report `snapshot.unverifiable`; landTicket refuses) ONLY when the storage cannot be
  * read AS FILES: a SYMLINK anywhere in a ref-storage path (never followed out of the store), EACCES
  * on a ref file/dir/admin dir, or an UNRECOGNISED format (a `reftable/` dir, or `--show-ref-format` /
- * `extensions.refStorage` ≠ files). A prunable / missing-checkout / empty-or-absent-`gitdir` / ghost
+ * `extensions.refStorage` ≠ files), or a shape git itself never writes whose resolution the walk would
+ * have to MODEL (FEAT-191 r11): a ref name — loose file, packed-refs line, worktree admin dir — that is
+ * not valid UTF-8 (a decode would collapse distinct names), or a refname listed TWICE in packed-refs. A prunable / missing-checkout / empty-or-absent-`gitdir` / ghost
  * admin dir is NOT unverifiable — its ref files are read directly, so stale worktrees never block land
  * (r8 improvement over r7's prune-or-no-land). The one residual is a reftable-format repo: refused as
  * unverifiable rather than enumerated (a documented backstop gap, never a silent skip).
@@ -185,19 +187,58 @@ function parseRefContent(buf) {
  * `rev-parse` of every ref is unchanged). The per-line + raw-line rule above already covers every
  * promotable change by effective value, so it is complete WITHOUT the whole-file hash's false alarms.
  */
-function parsePackedRefs(buf) {
+function parsePackedRefs(buf, problems = [], file = 'packed-refs') {
   const refs = {};
-  for (const rawLine of buf.toString('utf8').split('\n')) {
+  // FEAT-191 r11 (IV run mx18m2gg, BROKEN): the name→value map could still be WRONG while nothing was
+  // dropped — (a) a DUPLICATE line for one refname (git's sorted-file lookup resolves one of them; the
+  // map kept the last), (b) two refnames differing only in bytes that are not valid UTF-8 (the utf8
+  // decode collapsed both to U+FFFD, one overwrote the other). git itself never WRITES either shape
+  // (pack-refs emits each ref once, sorted; non-UTF-8 refnames need a hand-made ref), so both join the
+  // small fail-closed set: the land is refused `unverifiable` instead of modelling git's resolution.
+  const seenNames = new Set();
+  for (const lineBuf of splitLines(buf)) {
+    const rawLine = lineBuf.toString('utf8');
+    if (!Buffer.from(rawLine, 'utf8').equals(lineBuf)) { problems.push({ path: file, reason: 'non-utf8' }); continue; }
     const line = rawLine.replace(/\r$/, '');                 // tolerate a CRLF line ending
     if (line === '') continue;                                // blank / trailing split artefact — not content
     if (/^# pack-refs with:/.test(line)) continue;            // the one header git writes
     if (/^\^[0-9a-fA-F]{40,64}[ \t]*$/.test(line)) continue;  // a well-formed peeled line (derived, not promotable)
     const m = line.match(/^([0-9a-fA-F]{40,64})[ \t]+(\S.*?)[ \t]*$/);
-    if (m) { refs[m[2]] = { oid: m[1].toLowerCase(), symref: null }; continue; }
+    if (m) {
+      if (seenNames.has(m[2])) { problems.push({ path: file, reason: 'packed-duplicate' }); continue; }
+      seenNames.add(m[2]);
+      refs[m[2]] = { oid: m[1].toLowerCase(), symref: null };
+      continue;
+    }
     // UNPARSEABLE — key by byte content so any change to it flips the snapshot (no silent drop).
-    refs['packed-raw:' + crypto.createHash('sha256').update(rawLine, 'utf8').digest('hex')] = { oid: 'raw', symref: null };
+    refs['packed-raw:' + crypto.createHash('sha256').update(lineBuf).digest('hex')] = { oid: 'raw', symref: null };
   }
   return refs;
+}
+
+/** Split a buffer on LF into line buffers (bytes preserved exactly — no decode before the UTF-8 check). */
+function splitLines(buf) {
+  const out = [];
+  let start = 0;
+  for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) { out.push(buf.subarray(start, i)); start = i + 1; }
+  if (start < buf.length) out.push(buf.subarray(start));
+  return out;
+}
+
+/**
+ * readdir with the names as RAW bytes (FEAT-191 r11): a name that is not valid UTF-8 would be decoded
+ * to U+FFFD, so two distinct names could collide and a path built from the decoded name would not
+ * exist (silently skipped). Such a name is reported `non-utf8` (fail closed) and not walked.
+ */
+function readdirNames(dir, problems) {
+  const raw = fs.readdirSync(dir, { encoding: 'buffer' });
+  const names = [];
+  for (const b of raw) {
+    const s = b.toString('utf8');
+    if (Buffer.from(s, 'utf8').equals(b)) names.push(s);
+    else problems.push({ path: path.join(dir, b.toString('latin1')), reason: 'non-utf8' });
+  }
+  return names;
 }
 
 /**
@@ -212,7 +253,7 @@ function walkRefs(dir, prefix, out, problems) {
     if (rt !== 'dir') return;
   }
   let names;
-  try { names = fs.readdirSync(dir); }
+  try { names = readdirNames(dir, problems); }
   catch (e) { if (e && e.code === 'EACCES') problems.push({ path: dir, reason: 'eacces' }); return; }
   for (const name of names) {
     const full = path.join(dir, name);
@@ -251,6 +292,8 @@ function isReftable(repo, commonDir, opts) {
 const FIX_FOR = {
   symlink: 'a ref-storage path is a symlink — remove it; the ledger refuses to follow symlinks out of the ref store',
   eacces: 'restore read/execute permission on the ref-storage path (.git/refs, packed-refs, or .git/worktrees/<name>), or `git worktree prune` a defunct worktree',
+  'non-utf8': 'a ref name (loose file, packed-refs line or worktree admin dir) is not valid UTF-8 — git never writes one itself; delete or rename that ref, then retry',
+  'packed-duplicate': 'packed-refs lists the same ref twice — git never writes that; run `git pack-refs --all` to rewrite it, then retry',
   reftable: 'the repo uses the reftable ref backend, which the ledger does not read as storage — land is refused (documented residual); the pilot requires a files-backend checkout',
   'no-common-dir': 'the git common dir could not be located — ensure the path is inside a git repository',
   _default: 'inspect the reported ref-storage path',
@@ -269,7 +312,7 @@ function scanRefStorage(repo, opts) {
 
   // (1) packed-refs — SHARED refs only; a loose ref of the same name overrides it below.
   const packedBuf = readRefFile(path.join(commonDir, 'packed-refs'), problems);
-  if (packedBuf) Object.assign(refs, parsePackedRefs(packedBuf));
+  if (packedBuf) Object.assign(refs, parsePackedRefs(packedBuf, problems, path.join(commonDir, 'packed-refs')));
 
   // (2) the common dir's refs/ — SHARED refs by plain name + the MAIN worktree's per-worktree refs.
   const commonRefs = {};
@@ -282,7 +325,7 @@ function scanRefStorage(repo, opts) {
   for (const w of parseWorktreeList(repo, opts)) { listed.add(w.path); listed.add(realOr(w.path)); }
   const wtRoot = path.join(commonDir, 'worktrees');
   let adminNames = [];
-  try { adminNames = fs.readdirSync(wtRoot); } catch (e) { if (e && e.code === 'EACCES') problems.push({ path: wtRoot, reason: 'eacces' }); }
+  try { adminNames = readdirNames(wtRoot, problems); } catch (e) { if (e && e.code === 'EACCES') problems.push({ path: wtRoot, reason: 'eacces' }); }
   for (const name of adminNames) {
     const adminDir = path.join(wtRoot, name);
     const at = lstatType(adminDir);

@@ -16,6 +16,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { query, type Options, type SDKMessage, type SDKUserMessage, type PermissionResult } from '@anthropic-ai/claude-agent-sdk';
@@ -635,89 +636,95 @@ function pushLabelsOnly(out: string): string {
 }
 
 /**
- * BUG-272 — run EXACTLY what the ARCH-023 pre-push hook runs, for the CURRENT branch vs its
- * upstream, so an agent can see (and fix) what the user's `git push` will be refused for BEFORE
- * the user pushes. The hook runs `leak-gate.mjs --summary --push-range --push-url=<push URL>`
- * once per push location, fed `<local ref> <local sha> <remote ref> <remote sha>` on stdin.
- * ARCH-023 r10: the preflight does the same for each `git remote get-url --push --all` location.
- * It sends an all-zero remote sha, so the gate subtracts only what that destination advertises
- * (`git ls-remote`). The host's remote-tracking refs are never used: they are stale after a
- * set-url, and cover a second push location they were never fetched from. No `--own-project` is passed — the gate self-
- * resolves the owner from the registry (own-project.mjs), identical to the hook. Read-only,
- * never writes, fail-closed on any scan error.
+ * BUG-272 — run EXACTLY what the ARCH-023 pre-push hook runs for a bare push, so an agent can see
+ * (and fix) what the user's push will be refused for BEFORE the user pushes. ARCH-023 r12: git
+ * itself says what that push sends (a dry run with a capture pre-push hook, see below), and each
+ * push location's captured `$2` + stdin goes to `leak-gate.mjs --summary --push-range --push-url`,
+ * the hook's own command line. The gate subtracts only what that destination advertises. No
+ * `--own-project` is passed — the gate self-resolves the owner from the registry, identical to the
+ * hook. ADVISORY: the installed pre-push hook is the gate; this is a read-only forecast of it,
+ * fail-closed on any scan error.
  */
 export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined | null): Promise<PushLeakCheckResult> {
   if (!repoPath) return { ok: false, verdict: 'error', reason: 'no repo path resolved for this project — cannot push-check' };
   // ARCH-023 — without the pre-push hook a push is refused BEFORE any scan, so report that first.
   const hook = checkPrePushHook(repoPath);
   if (!hook.ok) return { ok: false, verdict: 'error', reason: `a push would be refused before any scan — the pre-push leak gate is not installed (ARCH-023): ${hook.reason}` };
-  const git = async (args: string[]): Promise<string> => {
-    const { stdout } = await execFileAsync('git', args, { cwd: repoPath, timeout: 10_000, maxBuffer: LEAK_GATE_MAX_BUFFER });
-    return String(stdout).trim();
-  };
-  let branch: string;
-  try { branch = await git(['symbolic-ref', '--quiet', '--short', 'HEAD']); }
-  catch { return { ok: false, verdict: 'error', reason: 'HEAD is detached (no current branch) — check out the branch you intend to push' }; }
-  if (!branch) return { ok: false, verdict: 'error', reason: 'no current branch to push' };
-  let localSha: string;
-  try { localSha = await git(['rev-parse', '--verify', branch]); }
-  catch { return { ok: false, verdict: 'error', reason: `cannot resolve the tip of ${branch}` }; }
-  let upstream: string | null = null;
-  let remote: string | null = null;
-  let remoteBranch = branch;
-  try { upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']); }
-  catch { upstream = null; }
-  // ARCH-023 r11 (IV mx1ofyqg F2): a bare `git push` goes to the PUSH remote, which git resolves as
-  // branch.<b>.pushRemote, then remote.pushDefault, then branch.<b>.remote. The preflight used the
-  // upstream's remote only, so with a fork as pushRemote it judged the wrong destination and said
-  // PASS while the real hook-gated push refused. Resolve it the way git does.
-  const cfg = async (key: string): Promise<string | null> => {
-    try { return (await git(['config', '--get', key])) || null; } catch { return null; }
-  };
-  const pushRemote = (await cfg(`branch.${branch}.pushRemote`)) ?? (await cfg('remote.pushDefault'));
-  const branchRemote = await cfg(`branch.${branch}.remote`);
-  if (upstream && branchRemote && upstream.startsWith(`${branchRemote}/`)) {
-    // A remote name may itself contain '/', so take the name from config, not the first '/'.
-    remote = branchRemote;
-    remoteBranch = upstream.slice(branchRemote.length + 1);
-  } else if (upstream) {
-    const i = upstream.indexOf('/');
-    remote = i > 0 ? upstream.slice(0, i) : upstream;
-    remoteBranch = i > 0 ? upstream.slice(i + 1) : branch;
-  }
-  if (pushRemote && pushRemote !== remote) {
-    // Triangular workflow: git pushes the branch under its own name to the push remote
-    // (push.default simple/current); the upstream's branch name belongs to the other remote.
-    remote = pushRemote;
-    remoteBranch = branch;
-  } else if (!upstream) {
-    let remotes: string[] = [];
-    try { remotes = (await git(['remote'])).split('\n').map((s) => s.trim()).filter(Boolean); } catch { remotes = []; }
-    if (remotes.length === 0) return { ok: true, verdict: 'nothing-to-push', reason: 'no remote is configured for this repo — there is nothing to push', range: { branch, upstream: null, remote: null, remoteBranch, local: localSha, remoteSha: null } };
-    if (remotes.length > 1) return { ok: false, verdict: 'error', reason: `no upstream is set for ${branch} and this repo has ${remotes.length} remotes — set one with \`git push -u <remote> ${branch}\`, then re-run` };
-    remote = remotes[0];
-  }
+  // ARCH-023 r12 (orchestrator option A, WA §N two-break): the preflight no longer MODELS git's push
+  // configuration. r10 and r11 hand-copied git's destination rules (upstream, pushRemote,
+  // pushDefault, push.default) and each config the copy left out was a new disagreement with the
+  // real push (IV mx1ofyqg F2; IV mx1phrez G1 URL branch remote, G2 matching, G4 current/simple).
+  // Instead git itself is asked: a bare `git push --dry-run --porcelain` runs with core.hooksPath
+  // pointed at a throwaway CAPTURE hook. git runs pre-push in a dry run too, once per push location,
+  // with exactly the `$1 $2` and stdin the real installed hook would get (raw URL, real remote shas,
+  // every ref a matching/current/upstream/remote.<name>.push config sends). The capture hook records
+  // them and exits 1, so even a dry run is refused before anything could transmit. Each captured
+  // location is then fed to the same gate command line the real hook runs.
   const ZERO = '0'.repeat(40);
-  // Informational only (shown in `range`). ARCH-023 r10: the remote-tracking ref is the host's own,
-  // possibly stale view of the remote, so it never decides what is judged or whether anything is
-  // pending. The gate learns what is published from the destination itself.
-  let remoteSha: string | null = null;
-  try { remoteSha = (await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${remoteBranch}`])) || null; }
-  catch { remoteSha = null; }
-  const range = { branch, upstream, remote, remoteBranch, local: localSha, remoteSha };
-  // ARCH-023 r10: the hook runs once per push LOCATION (git passes each URL as $2), so the preflight
-  // does the same. `get-url --push --all` lists every pushurl, or the url when there is no pushurl.
-  let urls: string[] = [];
-  try { urls = (await git(['remote', 'get-url', '--push', '--all', remote as string])).split('\n').map((s) => s.trim()).filter(Boolean); }
-  catch { return { ok: false, verdict: 'error', reason: `cannot resolve the push location(s) of remote ${remote}`, range }; }
-  if (!urls.length) return { ok: false, verdict: 'error', reason: `remote ${remote} has no push location`, range };
+  let branch = '';
+  try { branch = String((await execFileAsync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: repoPath, timeout: 10_000 })).stdout).trim(); }
+  catch { branch = ''; }
+  let localSha = '';
+  try { localSha = String((await execFileAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: repoPath, timeout: 10_000 })).stdout).trim(); }
+  catch { localSha = ''; }
+  const noRange = { branch, upstream: null, remote: null, remoteBranch: branch, local: localSha, remoteSha: null };
+  // Never echo a URL's embedded credential in a reason.
+  const scrub = (t: string) => t.replace(/(\/\/)[^/@\s]*@/g, '$1***@');
+  let capDir: string;
+  try { capDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orchard-push-preflight-')); }
+  catch (e) { return { ok: false, verdict: 'error', reason: `cannot create a scratch dir for the push preflight: ${(e as Error).message}`, range: noRange }; }
+  type Dest = { name: string; url: string; lines: string[] };
+  let dests: Dest[] = [];
+  let dry: { code: number; stderr: string };
+  try {
+    const hooksDir = path.join(capDir, 'hooks');
+    const capFile = path.join(capDir, 'capture');
+    fs.mkdirSync(hooksDir);
+    fs.writeFileSync(path.join(hooksDir, 'pre-push'), '#!/bin/sh\n{ printf \'DEST\\n%s\\n%s\\n\' "$1" "$2"; cat; printf \'END\\n\'; } >> "$ORCHARD_PUSH_CAPTURE"\nexit 1\n', { mode: 0o755 });
+    dry = await new Promise<{ code: number; stderr: string }>((resolve) => {
+      execFile('git', ['-c', `core.hooksPath=${hooksDir}`, 'push', '--dry-run', '--porcelain'], {
+        cwd: repoPath, timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: LEAK_GATE_MAX_BUFFER,
+        env: { ...process.env, ORCHARD_PUSH_CAPTURE: capFile, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+      }, (err, _stdout, stderr) => {
+        const e = err as (Error & { code?: unknown; killed?: boolean; signal?: string }) | null;
+        resolve({ code: !e ? 0 : (e.killed || e.signal) ? -1 : typeof e.code === 'number' ? e.code : 1, stderr: String(stderr ?? '') });
+      });
+    });
+    let cap = '';
+    try { cap = fs.readFileSync(capFile, 'utf8'); } catch { cap = ''; }
+    // Blocks: DEST \n <$1> \n <$2> \n <stdin lines…> \n END. git forbids newlines in remote names/URLs.
+    const rows = cap.split('\n');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i] !== 'DEST') continue;
+      const d: Dest = { name: rows[i + 1] ?? '', url: rows[i + 2] ?? '', lines: [] };
+      let j = i + 3;
+      for (; j < rows.length && rows[j] !== 'END'; j++) if (rows[j].trim()) d.lines.push(rows[j]);
+      dests.push(d);
+      i = j;
+    }
+  } finally {
+    try { fs.rmSync(capDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+  }
+  if (dry.code === -1) return { ok: false, verdict: 'error', reason: 'asking git what a bare `git push` would send timed out after 60s (`git push --dry-run`) — the pre-push hook still decides the real push', range: noRange };
+  if (!dests.length) {
+    const msg = scrub(dry.stderr.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ')).slice(0, 400);
+    if (/No configured push destination/i.test(msg)) return { ok: true, verdict: 'nothing-to-push', reason: 'no push destination is configured for this repo — there is nothing to push', range: noRange };
+    if (dry.code === 0) return { ok: true, verdict: 'nothing-to-push', reason: `a bare \`git push\` would send nothing${msg ? ` (${msg})` : ''}`, range: noRange };
+    return { ok: false, verdict: 'error', reason: `a bare \`git push\` would be refused by git itself before any leak scan: ${msg || `git push --dry-run exit ${dry.code}`}`, range: noRange };
+  }
+  const updates = dests.flatMap((d) => d.lines);
+  const first = dests.find((d) => d.lines.length) ?? dests[0];
+  const f0 = (first.lines[0] ?? '').split(' ');
+  const range = {
+    branch, upstream: null, remote: first.name || null,
+    remoteBranch: (f0[2] ?? '').replace(/^refs\/heads\//, '') || branch,
+    local: f0[1] && f0[1] !== ZERO ? f0[1] : localSha,
+    remoteSha: f0[3] && f0[3] !== ZERO ? f0[3] : null,
+  };
+  if (!updates.length) return { ok: true, verdict: 'nothing-to-push', reason: 'everything is up to date — a bare `git push` would send no ref update', range };
   const gate = hostLeakGatePath();
-  // The stdin remote sha is all-zero: the gate subtracts what the destination advertises
-  // (`git ls-remote <url>`), never a host-side guess. If the destination cannot be listed, the
-  // gate scans the full history, which is more conservative than the real push.
-  const stdinLine = `refs/heads/${branch} ${localSha} refs/heads/${remoteBranch} ${ZERO}\n`;
-  const runGate = (url: string) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
-    // Feed the hook's stdin to the gate via a spawned child (promisified execFile cannot write stdin).
+  const runGate = (url: string, stdin: string) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    // The same command line the installed hook execs: `leak-gate.mjs --summary --push-range --push-url="$2"`.
     const cp = spawn(process.execPath, [gate, '--summary', '--push-range', `--push-url=${url}`], { cwd: repoPath });
     let out = ''; let err = '';
     const cap = LEAK_GATE_MAX_BUFFER;
@@ -726,30 +733,32 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
     cp.on('error', (e) => resolve({ code: 127, stdout: out, stderr: String((e as Error).message) }));
     cp.on('close', (code) => resolve({ code: code == null ? 1 : code, stdout: out, stderr: err }));
     cp.stdin.on('error', () => { /* gate read all it needed */ });
-    try { cp.stdin.end(stdinLine); } catch { /* child already gone */ }
+    try { cp.stdin.end(stdin); } catch { /* child already gone */ }
   });
   const lines = (s: string): string[] => s.split('\n').map((l) => l.trim()).filter(Boolean);
   const texts: string[] = [];
   let failed = false;
-  for (let i = 0; i < urls.length; i++) {
-    const result = await runGate(urls[i]);
+  // A location git hands no ref update to (all up to date there) transmits nothing; the hook passes it.
+  const judged = dests.filter((d) => d.lines.length);
+  for (let i = 0; i < judged.length; i++) {
+    const d = judged[i];
+    const result = await runGate(d.url, `${d.lines.join('\n')}\n`);
     const combined = `${result.stdout}${result.stdout && result.stderr ? '\n' : ''}${result.stderr}`.trim();
-    // Never echo the URL itself: it can carry an embedded credential.
-    const label = urls.length > 1 ? `PUSH LOCATION ${i + 1}/${urls.length} of ${remote}:\n` : '';
+    // Never echo the URL itself: it can carry an embedded credential. $1 is a remote name, or the
+    // URL itself for a URL push, so it is only shown when it is not URL-like.
+    const who = d.name && d.name !== d.url && !/[:/\\]/.test(d.name) ? ` of ${d.name}` : '';
+    const label = judged.length > 1 ? `PUSH LOCATION ${i + 1}/${judged.length}${who}:\n` : '';
     if (result.code === 0 || result.code === 1) {
       if (result.code === 1) failed = true;
       texts.push(`${label}${pushLabelsOnly(combined)}`);
       continue;
     }
-    // BUG-272 — surface the REAL abort cause, not the first stdout line. The gate's "LEAK GATE: ran …"
-    // banner is on STDOUT and sorts first in `combined`, so taking the first non-empty line reported the
-    // banner and dropped the actual reason (e.g. "LEAK GATE: ABORT — 1 invalid .leakgate-allow entry").
-    // Prefer the gate's ABORT line (on stderr), then any stderr line, then the first combined line.
+    // BUG-272 — surface the REAL abort cause, not the first stdout line (the gate's banner).
     const cause = lines(result.stderr).find((l) => /ABORT|invalid|unreadable|cannot|refus|fail-closed/i.test(l))
       ?? lines(result.stderr)[0]
       ?? lines(combined)[0]
       ?? 'the push-range scan could not be run';
-    const where = urls.length > 1 ? ` (push location ${i + 1}/${urls.length} of ${remote})` : '';
+    const where = judged.length > 1 ? ` (push location ${i + 1}/${judged.length}${who})` : '';
     return { ok: false, verdict: 'error', reason: `push-range scan aborted (fail-closed)${where}: ${cause.slice(0, 300)}`, range };
   }
   const text = capGateOutput(texts.join('\n'));

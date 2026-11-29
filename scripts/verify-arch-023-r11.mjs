@@ -262,8 +262,12 @@ try {
     gitf(r.dir, 'branch', '-q', '--set-upstream-to=origin/main');
     gitf(r.dir, 'config', 'branch.local-name.pushRemote', 'origin');
     const pf2 = await runPushLeakCheckForRepoAsync(r.dir);
-    check('B7 control: pushRemote == the upstream remote keeps the upstream branch (origin/main), PASS',
-      pf2.verdict === 'pass' && pf2.range?.remote === 'origin' && pf2.range?.remoteBranch === 'main', `${pf2.verdict} remote=${pf2.range?.remote} branch=${pf2.range?.remoteBranch}`);
+    // r12 (IV mx1phrez G4): this control used to assert the r11 MODEL (PASS against origin/main). Real
+    // git (push.default=simple, pushRemote == the upstream remote) refuses this bare push outright
+    // because the names differ, so the preflight now agrees with git: an error, never a PASS.
+    const real2 = send(r.dir);
+    check('B7 control: pushRemote == the upstream remote, local-name tracking origin/main: git refuses the bare push (simple), and the preflight says error, not PASS',
+      pf2.verdict === 'error' && /does not match|upstream branch/i.test(pf2.reason ?? '') && real2.code !== 0, `${pf2.verdict} ${pf2.reason ?? ''}; real exit ${real2.code}`);
   }
   void ZERO; void runHook;
 } catch (e) {

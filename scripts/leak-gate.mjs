@@ -432,13 +432,57 @@ function destinationAdvertisedTips() {
   if (!cand.length) return { shas: [], listed: true, note: null, missing: 0 };
   const have = gitIn(['cat-file', '--batch-check=%(objectname) %(objecttype)'], `${cand.join('\n')}\n`).toString('utf8').split('\n')
     .map((l) => l.split(' ')).filter((f) => f.length === 2 && HEX.test(f[0]) && f[1] !== 'missing').map((f) => f[0]);
-  // r11: "missing" counts only advertised BRANCH tips (refs/heads/*) absent here — the case of a
-  // remote branch that moved since the last fetch. Hosts also advertise refs a fetch never brings
-  // (GitHub refs/pull/*), so counting every absent tip would print the hint on nearly every push.
+  // r11: "missing" counts advertised BRANCH tips absent here — a remote branch that moved since the
+  // last fetch. r12 (IV mx1phrez G3): only tips a `git fetch` would really bring count, i.e. refs a
+  // configured fetch refspec of a remote at THIS location maps. A --single-branch/--depth clone
+  // never fetches the other branches, so counting them printed FETCH FIRST forever, even on a
+  // genuinely new secret. refs/pull/* and the like are never matched by an ordinary refspec.
   const haveSet = new Set(have);
-  const branchTips = new Set(out.split('\n').map((l) => l.split('\t')).filter((f) => f.length === 2 && HEX.test(f[0]) && f[1].startsWith('refs/heads/')).map((f) => f[0]));
-  const missing = [...branchTips].filter((s) => !haveSet.has(s)).length;
-  return { shas: have, listed: true, note: null, missing };
+  const fetchers = fetchRemotesFor(PUSH_URL);
+  const absent = out.split('\n').map((l) => l.split('\t')).filter((f) => f.length === 2 && HEX.test(f[0]) && f[1].startsWith('refs/heads/') && !haveSet.has(f[0]));
+  const remotes = new Set();
+  const missingShas = new Set();
+  for (const [sha, ref] of absent) {
+    const by = fetchers.filter((r) => refspecsFetch(r.refspecs, ref));
+    if (!by.length) continue;
+    missingShas.add(sha);
+    for (const r of by) remotes.add(r.name);
+  }
+  return { shas: have, listed: true, note: null, missing: missingShas.size, fetchRemotes: [...remotes] };
+}
+/** r12 — the configured remotes whose fetch or push location is `url`, with their fetch refspecs. */
+function fetchRemotesFor(url) {
+  let names = [];
+  try { names = gitIn(['remote']).toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean); } catch { return []; }
+  const res = [];
+  for (const name of names) {
+    const urls = new Set();
+    for (const a of [['remote', 'get-url', '--all', name], ['remote', 'get-url', '--push', '--all', name], ['config', '--get-all', `remote.${name}.url`]]) {
+      try { for (const u of gitIn(a).toString('utf8').split('\n')) if (u.trim()) urls.add(u.trim()); } catch { /* none */ }
+    }
+    if (!urls.has(url)) continue;
+    let refspecs = [];
+    try { refspecs = gitIn(['config', '--get-all', `remote.${name}.fetch`]).toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean); } catch { refspecs = []; }
+    res.push({ name, refspecs });
+  }
+  return res;
+}
+/** r12 — does a plain `git fetch` with these refspecs bring `ref`? (globs: one '*'; '^' negates). */
+function refspecsFetch(refspecs, ref) {
+  const srcMatch = (src) => {
+    const full = src.startsWith('refs/') ? src : `refs/heads/${src}`;
+    const star = full.indexOf('*');
+    if (star < 0) return full === ref;
+    const pre = full.slice(0, star); const post = full.slice(star + 1);
+    return ref.length >= pre.length + post.length && ref.startsWith(pre) && ref.endsWith(post);
+  };
+  let hit = false;
+  for (const raw of refspecs) {
+    if (raw.startsWith('^')) { if (srcMatch(raw.slice(1).split(':')[0])) return false; continue; }
+    const src = raw.replace(/^\+/, '').split(':')[0];
+    if (src && srcMatch(src)) hit = true;
+  }
+  return hit;
 }
 function enumeratePushRange(updates) {
   const ZERO = ZERO_SHA;
@@ -450,7 +494,8 @@ function enumeratePushRange(updates) {
   push.advertisedListed = adv.listed;
   if (adv.note) tipNotes.add(adv.note);
   if (adv.listed && adv.missing > 0) {
-    pushHints.push(`LEAK GATE: FETCH FIRST — the push destination advertises ${adv.missing} branch tip(s) this clone does not have (it moved since your last fetch), so commits it may already contain could not be subtracted and are judged here as new. If this refuses on old, already-published commits, run \`git fetch\` for that remote and push again: the gate then judges only what is really new.`);
+    const fetchCmd = adv.fetchRemotes.length === 1 ? `\`git fetch ${adv.fetchRemotes[0]}\`` : `\`git fetch\` for ${adv.fetchRemotes.join(' / ')}`;
+    pushHints.push(`LEAK GATE: FETCH FIRST — the push destination advertises ${adv.missing} branch tip(s) this clone does not have but its fetch config would bring (it moved since your last fetch), so commits it may already contain could not be subtracted and are judged here as new. If this refuses on old, already-published commits, run ${fetchCmd} and push again: the gate then judges only what is really new.`);
   }
   for (const s of published) push.nots.push(s);
   for (const u of push.updates) {

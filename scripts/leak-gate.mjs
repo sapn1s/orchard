@@ -478,13 +478,62 @@ function enumeratePushRange(updates) {
     if (walkedTrees.has(t)) continue;
     for (const e of ents) push.names.set(`(tree ${t.slice(0, 12)} at no known path)/${e.name}`, { name: e.name, rel: '' });
   }
+  // ARCH-023 r9 (IV run 3edf5437, fail-open): the walk stops at a tree the remote already has, but
+  // waivers are per PATH, so "already published" holds only per (object, path). A subtree
+  // published under a waived path (docs/**) and renamed or copied to an unwaived one (src/) sends
+  // no new object below the new parent, and its names and blobs went unjudged. Every pushed commit
+  // is therefore diffed (no rename detection) against EACH parent; an entry new at its path
+  // relative to ALL parents is judged at that path, whether or not its object is new to the remote.
+  // Content taken unchanged from a parent at the same path is not re-judged (it was judged when that
+  // parent was pushed, or that parent is itself in this push).
+  const pushedBlob = new Set(byType.blob.map((o) => o.sha));
+  const extraBlobs = new Map(); // published blob sha → Set(new paths)
+  const diffNew = (parent, commit) => {
+    const args = ['diff-tree', '-r', '-t', '--no-renames', '--no-commit-id', '-z'];
+    const recs = gitIn(parent ? [...args, parent, commit] : [...args, '--root', commit]).toString('utf8').split('\0');
+    const got = new Map();
+    for (let i = 0; i + 1 < recs.length; i += 2) {
+      const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) ([A-Z])\d*$/.exec(recs[i]);
+      if (!m) throw new Error(`unparseable diff-tree record for ${commit.slice(0, 12)}: ${JSON.stringify(recs[i].slice(0, 80))}`);
+      if (m[3] !== 'D') got.set(recs[i + 1], { mode: m[1].replace(/^0+(?=\d{5})/, ''), sha: m[2] });
+    }
+    return got;
+  };
+  // With nothing subtracted every reachable object is transmitted and the walk already saw every path.
+  for (const c of push.nots.length ? push.commits : []) {
+    const header = c.text.split('\n\n')[0];
+    const parents = [...header.matchAll(/^parent ([0-9a-f]+)$/gm)].map((m) => m[1]);
+    const diffs = parents.length ? parents.map((p) => diffNew(p, c.sha)) : [diffNew(null, c.sha)];
+    const [first, ...rest] = diffs;
+    for (const [p, e] of first) {
+      if (!rest.every((d) => d.get(p)?.sha === e.sha)) continue; // unchanged vs some parent
+      const name = p.slice(p.lastIndexOf('/') + 1);
+      if (!push.names.has(p)) {
+        if (!name || name === '.' || name === '..' || name.toLowerCase() === '.git' || !CANONICAL_MODES.has(e.mode)) push.malformed.push(p);
+        push.names.set(p, { name, rel: p });
+      }
+      if (e.mode === '40000' || e.mode === '160000') continue;
+      if (pushedBlob.has(e.sha)) { if (!blobPaths.has(e.sha)) blobPaths.set(e.sha, new Set()); blobPaths.get(e.sha).add(p); }
+      else { if (!extraBlobs.has(e.sha)) extraBlobs.set(e.sha, new Set()); extraBlobs.get(e.sha).add(p); }
+    }
+  }
+  const extraTyped = extraBlobs.size ? gitIn(['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], `${[...extraBlobs.keys()].join('\n')}\n`)
+    .toString('utf8').split('\n').filter(Boolean) : [];
+  const extra = [];
+  for (const t of extraTyped) {
+    const m = t.match(/^([0-9a-f]+) (\w+) (\d+)$/);
+    if (!m) throw new Error(`object unreadable: ${t}`);
+    if (m[2] !== 'blob') continue;
+    for (const p of extraBlobs.get(m[1])) extra.push({ sha: m[1], size: Number(m[3]), path: p });
+  }
+  if (extraTyped.length !== extraBlobs.size) throw new Error(`typed ${extraTyped.length} of ${extraBlobs.size} re-pathed objects`);
   push.blobs = byType.blob.flatMap((o) => {
     const paths = new Set(blobPaths.get(o.sha) ?? []);
     const first = pathOf.get(o.sha) || '';
     if (first) paths.add(first);
     if (!paths.size) paths.add('');
     return [...paths].map((p) => ({ sha: o.sha, size: o.size, path: p }));
-  });
+  }).concat(extra);
   push.chunks = chunked(push.blobs);
   push.chunks.forEach((c, ci) => { for (let k = 0; k < c.length; k++) push.chunkOf.push(ci); });
 }

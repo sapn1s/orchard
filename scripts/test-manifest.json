@@ -1697,6 +1697,13 @@
       "needsGit": true,
       "discovered": true
     },
+    "verify:auto:arch-023-r9": {
+      "tier": "discovered",
+      "file": "scripts/verify-arch-023-r9.mjs",
+      "why": "unpinned discovered (pure by inference) — quarantined from the default plan; add to scripts/discovered-test-disposition.json to promote",
+      "needsGit": true,
+      "discovered": true
+    },
     "verify:auto:ask-subject-gate": {
       "tier": "host-live",
       "file": "scripts/verify-ask-subject-gate.mjs",

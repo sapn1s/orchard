@@ -5,7 +5,7 @@
   "title": "Push gate scans the working tree, not the objects git transmits",
   "summary": "The agent push gate scans the working tree and the staged index and treats that as what the push publishes. But git transmits commit objects and blobs addressed by content, including path names. Three secrets slip past: one living only in a file name, one inside a .png blob bytes, and one committed then deleted but still in history.",
   "impact_if_we_wait": "A granted agent can publish a secret to a remote while the push gate returns a clean PASS, so the gate core promise is unmet. Allowlist curation unblocks benign old hits but closes none of the three holes.",
-  "current_need": "Build A: scan every object reachable from the pushed refs, with the allowlist staged in the same change so pushes are not blocked.",
+  "current_need": "Design review: push-range subtraction trusts stale tracking refs after remote set-url; choose ls-remote-advertised tips or full-history scan for new-branch pushes.",
   "severity": "high",
   "area": "leak-gate / git-grant / push",
   "reported": "2026-10-07",
@@ -13,7 +13,7 @@
   "owner": "unassigned",
   "work_state": "in_progress",
   "human_action": "none",
-  "updated": "2026-11-19",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [
     {
@@ -277,6 +277,22 @@
       "candidate": "aafb0ccb827ea357765bd4a8f35f7b523cbbaf0a88024e17d582cb33b8592276",
       "verify_mode": "mixed-state",
       "note": "final IV under careless-agent threat model, in scope: enumeratePushRange walk() skips already-published subtrees, so a waived docs/sub renamed or copied to an unwaived path pushes its names unjudged (PASS). Ordinary git, no crafted objects."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "852f687e-8fa3-4fb2-a755-28d63676929d",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T03:10:15.323Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "e383d833bd854bdebcd70761f46f2a254a863b405f51f06a7cceb565182240f5",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r9 rename/copy fix HOLDS (fixer 15/0). New REACHABLE path: stale origin tracking refs subtracted after remote set-url to a fresh remote, so prior history lands unjudged. Two-break on the publish-coverage property: design review. Cross-provider owed."
     }
   ],
   "verification_class": "arch",
@@ -530,3 +546,18 @@ worth its risk.
 
 ### 2026-11-19 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic/opus run 3edf5437-cd67-44ad-8531-3f199c851370 — VERDICT: BROKEN — mixed-state candidate aafb0ccb827e — final IV under careless-agent threat model, in scope: enumeratePushRange walk() skips already-published subtrees, so a waived docs/sub renamed or copied to an unwaived path pushes its names unjudged (PASS). Ordinary git, no crafted objects.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 852f687e-8fa3-4fb2-a755-28d63676929d — VERDICT: BROKEN — mixed-state candidate e383d833bd85 — r9 rename/copy fix HOLDS (fixer 15/0). New REACHABLE path: stale origin tracking refs subtracted after remote set-url to a fresh remote, so prior history lands unjudged. Two-break on the publish-coverage property: design review. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain lane, ARCH-023 r9)
+- **two-break: route to design review:** @/tmp/arch023-log.txt
+
+### 2026-11-29 — worker (drain lane, ARCH-023 r9)
+- **two-break: route to design review:** r9 fix (IV run 3edf5437 finding: published subtree reached at a NEW path went unjudged). enumeratePushRange now diffs each pushed commit against each parent (git diff-tree -r -t --no-renames, --root for roots) and judges every entry new at its path relative to ALL parents, as a name and as a blob at that path, including blobs the remote already has. Skipped when nothing is subtracted (the walk already sees every path).
+
+  Verification: new scripts/verify-arch-023-r9.mjs (confined): must-FAIL on the pre-fix gate 8 pass / 7 FAIL (R1a-f rename, copy, file move, deep move; R3b merge of an unpublished move); after the fix 15/0. Anti-regressions (confined, final bytes): push-range 77/0, bug-272-r7 49/0, bug-272-r8 39/0, feat-130 173/0, feat-156 73/0, bug-268 client 43/0, leak-check 19/0, secret-value 44/0, bug-272 47/0, bug-272-r3 27/27. Real repo --push-range: origin/main..HEAD (6 commits) PASS 3.1s, HEAD~30 PASS 4.2s, HEAD~80 PASS 9.5s (pre-fix 2.8 / 3.3 / 6.8s; cost is one diff-tree spawn per commit).
+
+  IV (anthropic, same-provider; cross-provider owed) dispatch run 852f687e, candidate e383d833: BROKEN. The fixer test was 15/0 in the room, and a second battery (move and move-back, new branch, tags, push by URL, merge, exec-mode copy, orphan root) did not break r9. NEW REACHABLE finding: enumeratePushRange subtracts every refs/remotes/<remote>/* tip even when the destination is a different repository. After `git remote set-url origin <fresh repo>`, stale tracking refs hide all prior history, and an unwaived token blob lands on the fresh remote unjudged (iv-adv B1).
+
+  two-break: the publish-coverage property ("every object the push publishes is judged") has now broken via two different paths (published subtree at a new path; stale tracking-ref subtraction). Routed to design review. Options: (a) subtract only what the destination really advertises (the hook's per-ref remote sha plus `git ls-remote <push url>`; costs a network round-trip in the hook and may invoke credential helpers twice); (b) subtract only the per-ref remote shas and scan the full history for new-branch pushes (over-block risk on old hits). Either option also closes the accepted 'forged refs/remotes' residual. Untested by the IV: shallow/partial clones, pushes of thousands of commits, non-UTF-8 paths. (Supersedes the previous entry, which recorded a literal file reference instead of this text.)

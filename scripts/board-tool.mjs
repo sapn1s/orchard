@@ -92,6 +92,9 @@
  *                                       --author='worker (…)' [--option=A] [--note='…']
  *                                       (FEAT-184: adopt the RECOMMENDATION under a user's recorded
  *                                       delegation, through the server; never a user answer)
+ *   node scripts/board-tool.mjs chat-answer --id=FEAT-215 --session=<session id> --message=<uuid> --quote='215 a'
+ *                                       (FEAT-218: the USER's answer stated in chat, by reference; the
+ *                                       server checks its own ledger of what the user submitted)
  *   node scripts/board-tool.mjs contract --id=FEAT-215 --user-words='<verbatim quote>' [--user-words=…]
  *                                       [--acceptance='<the user's own test, verbatim>'] [--derived-acceptance='<observable test>']
  *                                       [--threat-model=careless-agent|adversarial] [--session=<user session id>]
@@ -1658,6 +1661,51 @@ async function verbAdopt(root, flags) {
   return { verb: 'adopt', id, project: proj.id, adopted: d.adopted, appended: d.appended, board_error: d.board_error ?? null };
 }
 
+/* ──────────────────────────────────────────────────────── chat-answer (FEAT-218) */
+
+const CHAT_ANSWER_FLAGS = ['id', 'session', 'message', 'quote'];
+
+/**
+ * `chat-answer` — record a decision the USER stated in chat ("215 a"), cited by
+ * reference: --session=<sdk session id> --message=<the message's uuid> --quote='<verbatim
+ * span>'. A thin client of the server's chat-answer route, which is the one writer: it
+ * accepts the reference only when that exact message is in the server's chat ledger (what
+ * the user submitted through Orchard's composer — never an agent prompt or a transcript
+ * line), the quote is verbatim in it, and the user's words there name this ticket and
+ * exactly one option. The answer is the USER's (via chat, linked to the message); the user
+ * changes it on the card. Anything ambiguous is refused: leave the card to the user.
+ */
+async function verbChatAnswer(root, flags) {
+  assertKnownFlags(flags, CHAT_ANSWER_FLAGS, 'chat-answer');
+  const id = assertId(flags.get('id'), '--id');
+  const session = String(flags.get('session') ?? '').trim();
+  const uuid = String(flags.get('message') ?? '').trim();
+  const span = String(flags.get('quote') ?? '');
+  if (!session || !uuid || !span.trim()) {
+    throw new Refusal('missing-arg', 'chat-answer: --session=<session id> --message=<message uuid> --quote=\'<the user\'s words, verbatim>\' are all required', [
+      'The message uuid is the transcript entry\'s `uuid` of the user\'s own message (not a tool result or your prompt).',
+    ]);
+  }
+  const base = String(process.env.ORCHARD_URL || `http://127.0.0.1:${process.env.PORT || 4317}`).replace(/\/+$/, '');
+  let projects;
+  try {
+    const r = await fetch(`${base}/api/projects`);
+    projects = (await r.json())?.projects ?? [];
+  } catch (err) {
+    throw new Refusal('no-server', `chat-answer: cannot reach the Orchard server at ${base} (${err.message}) — the server is the one writer of an answer`);
+  }
+  const realRoot = (() => { try { return fs.realpathSync(root); } catch { return path.resolve(root); } })();
+  const proj = projects.find((pp) => { try { return fs.realpathSync(pp.hostPath) === realRoot; } catch { return false; } });
+  if (!proj) throw new Refusal('no-project', `chat-answer: no Orchard project at ${realRoot} on ${base}`);
+  const r = await fetch(`${base}/api/projects/${encodeURIComponent(proj.id)}/tickets/${encodeURIComponent(id)}/chat-answer`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, uuid, span }),
+  });
+  let d = null;
+  try { d = await r.json(); } catch { /* not json */ }
+  if (!r.ok || !d?.ok) throw new Refusal(d?.code || `http-${r.status}`, `chat-answer: ${d?.error || `the server answered ${r.status}`}`);
+  return { verb: 'chat-answer', id, project: proj.id, chose: d.answer?.chose ?? null, rule: d.chat?.rule ?? null, ref: d.chat?.ref ?? null, appended: d.appended, board: d.board?.ok ?? null };
+}
+
 /* ─────────────────────────────────────────────────────────────── committing */
 
 const COMMIT_FLAGS = ['ids', 'message'];
@@ -1792,6 +1840,7 @@ const VERBS = {
   own: verbOwn,
   withdraw: verbWithdraw,
   adopt: verbAdopt,
+  'chat-answer': verbChatAnswer, // FEAT-218
   contract: verbContract,
   commit: verbCommit,
 };

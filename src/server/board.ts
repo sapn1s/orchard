@@ -1346,6 +1346,8 @@ export interface TicketAnswerState {
    * the card marks it so and no new adoption is accepted under it.
    */
   delegation?: { id: string; statement: string; adopted_by: string; revoked: boolean };
+  /** FEAT-218 — set when the answer was stated in chat: where (the Decide card links to the message). */
+  chat_ref?: TypedAnswer['chat_ref'];
 }
 // FEAT-090 / BUG-104 — the `- **Chose:** <keys> — <labels>` line, read back for
 // the answered card's echo. `composeAnswerEntry` writes the key group and the
@@ -1471,6 +1473,12 @@ export interface TypedAnswer {
   delegation_statement?: string;
   adopted_by?: string;
   via: string;
+  /**
+   * FEAT-218 — the user's answer was stated IN CHAT: the message it was read from (session, message uuid,
+   * the quoted span and the user's clause around it, the transcript line for the deep link) and the chat
+   * ledger entry that vouches the user submitted it. Sealed with the rest of the answer (typedAnswerDigest).
+   */
+  chat_ref?: { session: string; uuid: string; span: string; clause: string; line: number; encoded_dir: string; ledger_via: string; ledger_at: string };
   on: string;
   recorded_at: string;
   recorded_by: 'server';
@@ -1724,7 +1732,10 @@ export function ticketAnswerState(markdown: string, file: string | null): Ticket
     if (a.by === 'agent-under-delegation') {
       base.by = 'agent-under-delegation';
       base.delegation = { id: a.delegation_id ?? '', statement: a.delegation_statement ?? '', adopted_by: a.adopted_by ?? 'agent', revoked: adoptionDelegationRevoked(file, a.delegation_id) };
-    } else base.by = 'user';
+    } else {
+      base.by = 'user';
+      if (a.chat_ref) base.chat_ref = a.chat_ref; // FEAT-218
+    }
     lastUserK = a.log_k;
     for (const f of typed.slice(anchorIdx + 1)) base.followups.push({ on: f.on, note: f.note });
   } else if (frozen?.state) {
@@ -1742,6 +1753,7 @@ export function ticketAnswerState(markdown: string, file: string | null): Ticket
     on, kind, chose, note, awaiting: kind === 'decision' && !agentActed, followups,
     // Only an adoption carries `by` (absent = the user, as every reader before FEAT-184 saw it).
     ...(base.by === 'agent-under-delegation' ? { by: base.by, delegation: base.delegation } : {}),
+    ...(base.chat_ref ? { chat_ref: base.chat_ref } : {}), // FEAT-218
   };
 }
 
@@ -1757,6 +1769,8 @@ export interface RecordAnswerInput extends Omit<AnswerEntryInput, 'decisionId'> 
    * binds to a newer one.
    */
   expectDecisionKey?: string | null;
+  /** FEAT-218 — the chat message the answer was read from (the chat-answer route has checked it). */
+  chatRef?: TypedAnswer['chat_ref'] | null;
 }
 
 /**
@@ -1792,6 +1806,7 @@ function recordAnswerLocked(file: string, input: RecordAnswerInput): { entry: st
     decision_key: key,
     log_k: -1,
     heading_sha: sha256(heading.trim()),
+    ...(input.chatRef ? { chat_ref: input.chatRef } : {}),
   };
   const rd = recordDecision(text);
   if (rd) {

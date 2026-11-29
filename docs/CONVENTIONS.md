@@ -98,6 +98,29 @@ explicit ticket ids, expires, can be revoked, and covers only the recommended op
 words ("do whatever u recc") are NOT a delegation: an agent can produce a user-shaped turn
 (BUG-258). With no recorded delegation, leave the card to the user.
 
+### A decision the user STATED in chat is recorded with `board-tool chat-answer` (FEAT-218, 2026-11-29)
+
+When the user answers a ticket's decision in chat ("215 a"), record it by
+citing their message — never by paraphrase, never through the answer route:
+
+    node scripts/board-tool.mjs chat-answer --id FEAT-215 --session <sdk session id> \
+      --message <the user message's transcript uuid> --quote '215 a'
+
+The server accepts it only when that message is in its chat ledger (what the user submitted
+through Orchard's composer or queue — never an agent prompt, a dispatch charter or a
+transcript line), the quote is verbatim in it, and the WHOLE message (trimmed, any case) is
+exactly `<ticket number or id> <option letter>` ("215 a", "FEAT-215 B"). No `yes` and no
+keywords ("215 yes", "023 park", "215 hold" are refused). Nothing else is parsed: extra
+words, punctuation, a reason, two tickets, ANY later message in the session that contains the
+ticket's number not followed by a digit ("215b", "#215", "FEAT-215" — over-refusing on
+purpose), a message older than the current decision, a bare number when another ticket with that
+number carries or ever carried a decision (say the full id),
+a session whose recorded cwd is outside the ticket's project, and an already-answered card are
+all refused. It is recorded as the user's answer "via chat", links to the message, and the card
+offers "Reopen". A refusal means: leave the card to the user (never retry with another quote).
+Words from before the ledger existed are not recordable (no backfill), except the two named
+seeds in `scripts/lib/chat-ledger.mjs`.
+
 ### Taking back a card that is actually the agent's own (BUG-259 `own`, BUG-263 `withdraw`)
 
 A decision that was never the user's — an engineering option, a sequencing call, which-when-recommended, bookkeeping, verification owed — is recorded as the agent's with `board-tool own` (it refuses a card that declares a hard stop). If a lane filed a HARD-STOP card in error — the decision was the agent's own call, already made and built, and neither option matches what shipped — take it back with `board-tool withdraw --id <T> --reason "…" --decided "what shipped" --author "…"`. Both record the agent's decision in `decision_history` (never a user answer), close the card, and leave the user a one-click Reopen. `withdraw` is refused once the user has answered, adopted, or reopened the decision.

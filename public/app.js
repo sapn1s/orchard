@@ -6967,6 +6967,48 @@ function scrollToIndex(th, i) {
   return best;
 }
 
+/**
+ * FEAT-218 — wrap the exact quoted words inside the landed message in a <mark>, so a
+ * chat-answer link lands on the user's words, not just the message. Text-node search
+ * only (never innerHTML); whitespace-insensitive across the span; a span that does not
+ * render verbatim (markdown reflow) leaves the message-level highlight alone.
+ */
+function markSpanIn(th, i, span) {
+  const want = String(span).replace(/\s+/g, ' ').trim();
+  if (!want) return false;
+  for (const root of th.paneEl.querySelectorAll(`[data-i="${i}"]`)) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const flat = n.data.replace(/\s/g, ' ');
+      const k = flat.indexOf(want);
+      if (k < 0) continue;
+      const r = document.createRange();
+      r.setStart(n, k); r.setEnd(n, k + want.length);
+      const m = el('mark', { class: 'chat-ref-mark' });
+      r.surroundContents(m);
+      m.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return true;
+    }
+  }
+  return false;
+}
+
+/** FEAT-218 — open the message a chat answer cites: session → scroll → the span marked. */
+async function openChatRef(ref) {
+  const p = state.projects.find((x) => x.id === tv.projectId);
+  if (!p || !ref?.session || !ref?.encoded_dir) return say('this chat answer has no openable message reference', true);
+  say('opening the message you answered in…');
+  let at = null;
+  try { at = (await api.searchLocate(ref.encoded_dir, ref.session, ref.line)).index; }
+  catch (err) { return say(`could not locate the message: ${err.message}`, true); }
+  closeTvSheet();
+  const s = await loadSessions(p.id);
+  const sess = s.list?.find((x) => x.sessionId === ref.session && x.encodedDir === ref.encoded_dir)
+    ?? { sessionId: ref.session, encodedDir: ref.encoded_dir, displayTitle: ref.session.slice(0, 8) };
+  hideTickets(); // the board overlays the session pane: leave it, or the landing happens behind it
+  await openSession(p, sess, { at, highlightAt: at, markSpan: ref.span });
+}
+
 /** Make a search landing unmistakable, then quietly return it to normal. */
 function highlightMessageAt(th, i) {
   if (!Number.isInteger(i)) return false;
@@ -8750,7 +8792,10 @@ async function openSession(p, sess, opts = {}) {
         + `${th.page.done ? '' : ' · scroll up for older'}`
         + `${frozen ? ' · read-only, Windows origin' : ''}`);
     }
-    if (opts.highlightAt != null) highlightMessageAt(th, opts.highlightAt);
+    if (opts.highlightAt != null) {
+      highlightMessageAt(th, opts.highlightAt);
+      if (opts.markSpan) markSpanIn(th, opts.highlightAt, opts.markSpan);
+    }
     /*
      * BUG-150: this session's queued rows were adopted synchronously before the
      * fetch. BUG-217 round 5: nothing is judged against the transcript here —
@@ -21519,7 +21564,7 @@ function mountDecide(wrap, t, v = null) {
     try { await api.revokeDelegation(pid, did); await reloadDetail(); say('delegation revoked'); }
     catch (err) { ui.failed(); say(`could not revoke: ${err.message}`, true); }
   };
-  wideWrap.append(createDecideCard({ decision, rich, answered, onSubmit: submit, ticketId: t.id, delegations: t.delegations?.delegations ?? null, onDelegate, onRevoke }).node);
+  wideWrap.append(createDecideCard({ decision, rich, answered, onSubmit: submit, ticketId: t.id, delegations: t.delegations?.delegations ?? null, onDelegate, onRevoke, onOpenChat: (ref) => void openChatRef(ref) }).node);
   // READING ORDER, not just grid position. The wide layout puts this card in the
   // right column either way, but the DOM order is what a narrow screen, a screen
   // reader and Tab all follow — and it is the thing the redesign is measured on:

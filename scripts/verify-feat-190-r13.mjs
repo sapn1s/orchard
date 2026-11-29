@@ -27,6 +27,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installPrePushHook } from './lib/pre-push-hook.mjs';
 
 process.env.PATH = String(process.env.PATH || '').split(':').filter((p) => !/orchard-git-shim/.test(p)).join(':');
 
@@ -42,6 +43,7 @@ const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8
 function mkrepo(dir, { bareRemote = null } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
+  installPrePushHook(dir); // ARCH-023: a pushing project has the pre-push leak-gate hook
   git(dir, 'config', 'user.email', 't@t'); git(dir, 'config', 'user.name', 't');
   fs.writeFileSync(path.join(dir, 'f.txt'), 'hi\n');
   git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'init');

@@ -99,6 +99,12 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+// BUG-272 — onboarding must install the ARCH-023 pre-push leak-gate hook (via the
+// one sanctioned installer, never a bespoke hook write), or a project's first push
+// is refused by every host push path. installPrePushHook already backs off a foreign
+// hook and honours core.hooksPath (scripts/lib/pre-push-hook.mjs).
+import { installPrePushHook, prePushHookPath, checkPrePushHook } from './lib/pre-push-hook.mjs';
 // BUG-146 — the scaffold text is owned in one place so the injector's
 // "is this an unedited stub?" test can never drift from what we emit here.
 import { CONVENTIONS_STUB } from './lib/conventions-stub.mjs';
@@ -605,6 +611,17 @@ function scaffoldRoot(targetDir, { noBoard = false } = {}) {
 
 // Tools that sit at the top of `.orchard/` (src: scripts/<name>).
 const ORCHARD_TOOLS = ['board.mjs', 'arch-watch.mjs', 'gate.mjs', 'leak-gate.mjs', 'check-nul.mjs'];
+// BUG-268 (P6) — gate.mjs is Orchard-owned and safe to clobber, and a stale copy
+// is exactly what left a container agent with a non-authoritative preflight. It is
+// re-synced on every onboard (like the Stop hook) so the BUG-268 preflight (which
+// DEFERS to the host's authoritative leak-check, or declares itself non-authoritative
+// — never a bare PASS) reaches an already-onboarded repo without --force-board-tool.
+// gate.mjs's preflight needs NO local token list, so re-syncing it alone is safe and
+// has no coupling to leak-tokens.mjs. leak-gate.mjs / leak-tokens.mjs stay
+// never-clobber: re-shipping the token list is the separate P7 security ticket, and
+// the host-side fixes (hits-first refusal + the leak-check endpoint) already help
+// every existing repo immediately regardless of its local copies.
+const RESYNC_TOOLS = new Set(['gate.mjs']);
 // The response-format Stop hook (src: scripts/hooks/…, dest: .orchard/hooks/…).
 const ORCHARD_HOOK = 'response-format-gate.mjs';
 // The flattened method library. Each entry is a repo-relative source; the
@@ -637,7 +654,7 @@ export function orchardFileManifest(targetDir) {
   const orchardDir = path.join(targetDir, ORCHARD);
   const out = [];
   for (const t of ORCHARD_TOOLS) {
-    out.push({ src: path.join(repoRoot, 'scripts', t), dest: path.join(orchardDir, t), label: `${ORCHARD}/${t}`, resync: false });
+    out.push({ src: path.join(repoRoot, 'scripts', t), dest: path.join(orchardDir, t), label: `${ORCHARD}/${t}`, resync: RESYNC_TOOLS.has(t) });
   }
   out.push({
     src: path.join(repoRoot, 'scripts', 'hooks', ORCHARD_HOOK),
@@ -770,6 +787,104 @@ function installOrchardFiles(targetDir, { forceBoardTool = false } = {}) {
   for (const entry of orchardFileManifest(targetDir)) reports.push(copyOrchardFile(entry, { forceBoardTool }));
   reports.push(installClaudeHook(targetDir));
   return reports;
+}
+
+/**
+ * BUG-272 — install (or verify) the ARCH-023 pre-push leak-gate hook in the
+ * target's effective hooks dir, so its FIRST push is not refused by the host
+ * push paths (which fail closed when `checkPrePushHook` finds no hook). This is
+ * the ONLY place onboarding touches a hook file, and it does so through the
+ * sanctioned installer — `installPrePushHook` — never by writing hook text
+ * here. The installer's own rules hold verbatim:
+ *   - it writes to `git rev-parse --git-path hooks/pre-push`, so a repo with a
+ *     `core.hooksPath` override is served where git will actually look;
+ *   - an OLDER Orchard hook is upgraded in place;
+ *   - a FOREIGN pre-push hook (no Orchard marker) is NEVER overwritten — the
+ *     refusal is surfaced here as a loud REFUSED line, not swallowed, so the
+ *     operator knows to merge the leak gate in by hand.
+ * A target that is not a git repository (e.g. a scratch dir onboarded without
+ * `git init`) has no hooks dir; that is reported as a SKIP, not an error —
+ * onboarding stays idempotent and exit-0 (matches install-hooks.mjs, which
+ * skips non-git dirs). Idempotent: a re-run on an already-hooked repo reports
+ * `exists`, writing nothing.
+ */
+/**
+ * The path of a pre-existing pre-push hook ENTRY that is NOT Orchard's and must
+ * not be clobbered, or null if the slot is free / already holds an Orchard
+ * ARCH-023 hook. lstat + content, FAIL-SAFE: a symlink, a non-regular entry, or
+ * an unreadable file counts as foreign — installPrePushHook would treat those as
+ * absent and overwrite the user's hook (BUG-272 independent-verify r4). Mirrors
+ * the identically-named helper in scripts/install-hooks.mjs (kept in lockstep by
+ * this comment; the ARCH-023 pre-push-hook.mjs installer is not modified here).
+ */
+function existingForeignHook(repo) {
+  let p; try { p = prePushHookPath(repo); } catch { return null; }
+  let st; try { st = fs.lstatSync(p); } catch { return null; }
+  if (st.isSymbolicLink()) return p;
+  if (!st.isFile()) return p;
+  let text; try { text = fs.readFileSync(p, 'utf8'); } catch { return p; }
+  return /orchard-pre-push-leak-gate v\d+ \(ARCH-023\)/.test(text) ? null : p;
+}
+
+function installPushGateHook(targetDir) {
+  const label = 'pre-push hook';
+  // Only a git work tree has a hooks dir, and only when the target IS that work
+  // tree's ROOT — a plain dir nested inside another repo would otherwise get the
+  // hook written into the OUTER repo (BUG-272 independent-verify r2). Probe
+  // read-only first so a non-git / nested target is a clean skip rather than a
+  // thrown error or a write into the wrong repo.
+  let top;
+  try {
+    // Scrub inherited GIT_* so a stray GIT_DIR/GIT_WORK_TREE cannot point this
+    // probe at another repo (BUG-272 r4 — the pre-push-hook.mjs installer scrubs
+    // the same set internally).
+    const gitEnv = { ...process.env };
+    for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_CONFIG_COUNT']) delete gitEnv[k];
+    for (const k of Object.keys(gitEnv)) if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) delete gitEnv[k];
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: targetDir, encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return { path: `${targetDir}/.git/hooks/pre-push`, label, status: 'SKIPPED (not a git repository — no hooks dir to install into)' };
+  }
+  let topReal, targetReal;
+  try { topReal = fs.realpathSync(top); } catch { topReal = top; }
+  try { targetReal = fs.realpathSync(targetDir); } catch { targetReal = path.resolve(targetDir); }
+  if (!top || topReal !== targetReal) {
+    return { path: `${targetDir}/.git/hooks/pre-push`, label, status: `SKIPPED (nested inside repo ${topReal} — the pre-push hook belongs to that repo, not written from here)` };
+  }
+  // Best-effort resolve of where git will actually look (honours core.hooksPath),
+  // for an accurate report path even if the install below throws.
+  let hookPath = `${targetDir}/.git/hooks/pre-push`;
+  try { hookPath = prePushHookPath(targetDir); } catch { /* fall back to the default */ }
+  // A FOREIGN hook present → REFUSE here, BEFORE calling installPrePushHook, so it
+  // can never overwrite it. This is stricter than the installer, which treats an
+  // unreadable file or a dangling symlink as absent and would clobber it (BUG-272
+  // independent-verify r4). Decided by lstat + content, fail-safe.
+  const foreignPath = existingForeignHook(targetDir);
+  if (foreignPath) {
+    return { path: foreignPath, label, status: `REFUSED (a foreign pre-push hook is present at ${foreignPath} — not Orchard's, left untouched; merge the leak gate in by hand)` };
+  }
+  // Whether the hook was ALREADY in force before we touch it: a repair that
+  // rewrites nothing but still changes the repo (e.g. chmod +x on a correct hook
+  // that lost its exec bit, where installPrePushHook returns changed:false) must
+  // still report as "installed", not "exists" (BUG-272 independent-verify r3).
+  const before = checkPrePushHook(targetDir).ok;
+  let res;
+  try {
+    res = installPrePushHook(targetDir);
+  } catch (e) {
+    // The repo IS a git work tree (the probe above passed) but the hook could
+    // not be WRITTEN — e.g. a file sits where the hooks dir should be, or
+    // core.hooksPath points at a non-directory. This is a real failure, not a
+    // harmless skip: the first push will still be refused, so surface it loudly.
+    return { path: hookPath, label, status: `FAILED (could not install the pre-push hook: ${String(e && e.message || e).split('\n')[0]})` };
+  }
+  if (res.ok) {
+    const didChange = res.changed || !before;
+    return { path: res.path, label, status: didChange ? 'installed (ARCH-023 pre-push leak gate)' : 'exists (pre-push leak gate already in force)' };
+  }
+  // Foreign/pre-existing hook: installPrePushHook refused to clobber it. Surface
+  // it loudly — this is the one case onboarding cannot fix for the operator.
+  return { path: res.path, label, status: `REFUSED (${res.reason})` };
 }
 
 /**
@@ -1570,6 +1685,8 @@ export function onboard(targetDir, { noBoard = false, forceBoardTool = false, fo
   }
   // FEAT-106: the board/gate tools + Stop hook + flattened lib, all under .orchard/.
   reports.push(...installOrchardFiles(resolved, { forceBoardTool }));
+  // BUG-272: the ARCH-023 pre-push leak-gate hook, so the first push is not refused.
+  reports.push(installPushGateHook(resolved));
   // package.json script values, re-pointed to .orchard/ (guarded).
   reports.push(...wireNpmScripts(resolved));
   // Guarded cleanup of the legacy scattered layout (dry-run unless --migrate).
@@ -1584,6 +1701,9 @@ export function onboard(targetDir, { noBoard = false, forceBoardTool = false, fo
 function reportTag(status) {
   if (status.startsWith('SMOKE FAIL')) return 'FAIL   ';
   if (status.startsWith('SMOKE PASS')) return 'SMOKE  ';
+  if (status.startsWith('installed')) return 'CREATED';
+  if (status.startsWith('REFUSED')) return 'REFUSED';
+  if (status.startsWith('FAILED')) return 'FAILED ';
   if (status.startsWith('created') || status.startsWith('added') || status.startsWith('appended') || status.startsWith('migrated')) return 'CREATED';
   if (status.startsWith('merged')) return 'MERGED ';
   if (status.startsWith('re-pointed')) return 'REPOINT';

@@ -11,9 +11,9 @@
   "reported": "2026-10-07",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "open",
+  "work_state": "in_progress",
   "human_action": "none",
-  "updated": "2026-10-15",
+  "updated": "2026-11-19",
   "decision": null,
   "decision_history": [
     {
@@ -123,7 +123,162 @@
   "recurrence_evidence": [
     "FEAT-169"
   ],
-  "verification": [],
+  "verification": [
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-4-8",
+      "run_id": "28747194-7da6-4378-be49-4d0a0d05ca15",
+      "verdict": "broken",
+      "verdict_on": "2026-10-15",
+      "recorded_at": "2026-10-15T11:30:52.850Z",
+      "author": "verify lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "b6eb3f30c162da58e8de0eea2a008877869e612ef1535d99d51aa379de1a2948",
+      "verify_mode": "mixed-state",
+      "note": "Over-refusal only: clean multi-ref push whose tips carry different .leakgate-allow versions aborts (exit 2). No leak or bypass found."
+    },
+    {
+      "provider": "openai",
+      "model": null,
+      "run_id": "01a13f58-9caf-7152-917c-f7946adddcb5",
+      "verdict": "broken",
+      "verdict_on": "2026-10-15",
+      "recorded_at": "2026-10-15T11:37:56.685Z",
+      "author": "verify lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "1bb9259132a02070f3fd5a3683abbaf6175e5f03001af24165d0740ce9185629",
+      "verify_mode": "mixed-state",
+      "note": "Leak: an identity line whose timestamp fails IDENT_RE (e.g. -1) is skipped; personal email publishes."
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-4-8",
+      "run_id": "8476464b-f83d-41dc-90c6-249d6b60e0fa",
+      "verdict": "broken",
+      "verdict_on": "2026-10-15",
+      "recorded_at": "2026-10-15T11:47:45.728Z",
+      "author": "verify lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "a8b4ece3061070399421f4393a7ea0801af538e29762b0b4f90fc3bbe4836843",
+      "verify_mode": "mixed-state",
+      "note": "Narrow identity re-check: -1 fixed; mergetag-embedded tagger and personal-email-in-name with noreply email still publish."
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-4-8",
+      "run_id": "da8368d5-a148-4b48-8ec2-3e1c80476f53",
+      "verdict": "broken",
+      "verdict_on": "2026-10-15",
+      "recorded_at": "2026-10-15T12:03:20.589Z",
+      "author": "verify lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "4091b51c6555c3e4a74bbf81ebc27a838c6b08abdbe56ea84a6d28b7212374ae",
+      "verify_mode": "mixed-state",
+      "note": "Raw-object scan holds except: the noreply-handle exception strips a credential-shaped handle (AWS key id) unscanned."
+    },
+    {
+      "provider": "openai",
+      "model": null,
+      "run_id": "01a1f45f-6aa6-7b60-b889-b47b45c5b915",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T15:16:17.983Z",
+      "author": "worker (BUG-272/ARCH-023 fixing r5)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "cdf35c82b6fdacdfd8eee8ff3fd236451760b5850118eaff643fef288ee8937b",
+      "verify_mode": "mixed-state",
+      "note": "Noreply exception regex is case-sensitive: an uppercase noreply domain identity is falsely refused (over-block, not a leak)."
+    },
+    {
+      "provider": "openai",
+      "model": null,
+      "run_id": "01a1f466-b787-7e62-b5fc-012fa580f86d",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T15:24:52.795Z",
+      "author": "worker (BUG-272/ARCH-023 fixing r6)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "34073bcb4414fb2b2855fbd44cc42464ee1961bea549182e8c72239d04de5616",
+      "verify_mode": "mixed-state",
+      "note": "r6 noreply fixes held; new over-block: a clean annotated tag targeting a blob aborts (allowlistBlobAt ls-tree on a non-tree tip). Two-break STOP."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "f8a6960f-3e12-40b9-a787-e88f387d233d",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T15:58:27.603Z",
+      "author": "worker (ARCH-023/BUG-272 fixing r7)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "ccd007b610a925beab25bce5d11132d2d9439b7cb33323b46468d1d86cb24b7a",
+      "verify_mode": "mixed-state",
+      "note": "r7 clean-push redesign held (tags to commit/tree/blob/tag, deletes, mixed case). New: fail-open - a blob at two paths is judged under its first path only, so a waiver for one path waives the other. Also: invalid-allowlist ABORT lacks the AGENT block."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "daf918b6-49bc-44f5-b56e-1cb3900027dd",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T16:04:12.638Z",
+      "author": "worker (ARCH-023/BUG-272 fixing r7)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "f055304b8b9f15aaa242741ee9f3c53b44e4a5965e7ba25b27afe6bb0446f436",
+      "verify_mode": "mixed-state",
+      "note": "r7b shared-blob fix held. THIRD break of clean-push: path-name waivers judged by tree-entry BASENAME, so a dir name under an in:docs/** waiver is refused; same flaw is fail-open (root-scoped in: waives same basename elsewhere). STOP."
+    },
+    {
+      "provider": "anthropic",
+      "model": "opus",
+      "run_id": "5b292939-552e-491e-9c05-ba14bef3c416",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T23:05:03.795Z",
+      "author": "adjudicator (r8)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "e5826044f42198f45cfa1da1082bc24eeec0a11a135dde8c2ca9f64dc4a646e0",
+      "verify_mode": "mixed-state",
+      "note": "r8 full-path waiver keys held (dir/nested/unicode/same-basename/gitlink/symlink/tag-tree); crafted tree entry names docs/evil and .. fail open. Fixed r8b: fsck-invalid entry names refused, never waived."
+    },
+    {
+      "provider": "anthropic",
+      "model": "opus",
+      "run_id": "f3951c84-1ce0-40ac-9770-dce5d8f06624",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T23:11:32.806Z",
+      "author": "adjudicator (r8)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "6e39936ac2c1cc29a0f472dd9f0971eae18721d29bcb77032b58280d7a1c1470",
+      "verify_mode": "mixed-state",
+      "note": "r8b malformed-name refusal held; crafted non-canonical dir mode 40755 aliased a tree at src/ unwalked (fail-open). r8c: non-canonical modes join the fsck-invalid refusal class."
+    },
+    {
+      "provider": "anthropic",
+      "model": "opus",
+      "run_id": "3edf5437-cd67-44ad-8531-3f199c851370",
+      "verdict": "broken",
+      "verdict_on": "2026-11-19",
+      "recorded_at": "2026-11-19T23:43:24.629Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "aafb0ccb827ea357765bd4a8f35f7b523cbbaf0a88024e17d582cb33b8592276",
+      "verify_mode": "mixed-state",
+      "note": "final IV under careless-agent threat model, in scope: enumeratePushRange walk() skips already-published subtrees, so a waived docs/sub renamed or copied to an unwaived path pushes its names unjudged (PASS). Ordinary git, no crafted objects."
+    }
+  ],
   "verification_class": "arch",
   "body_slots": {
     "Diagnosis": false,
@@ -291,3 +446,87 @@ worth its risk.
 - **Independent plan review (fresh-context Anthropic, skeptic) verdict: REVISE.** A viable "outgoing set against a NON-FORGEABLE host-computed baseline" exists but needs real infrastructure, each a blocker: (1) the grant binding stores a lossy normalized `networkKey`, NOT a fetchable URL — needs a new raw-URL field recorded at grant time + migration/re-grant; (2) make-or-break: a host `ls-remote` is config-forgeable via the repo's own `.git/config` (`insteadOf`/`sshCommand`/`http.proxy`/`credential.helper`/`url.*`) even with a scrubbed ENV — it must run OUTSIDE the repo with `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null` + protocol allowlist, consulting zero agent-controlled config, else B's hole reopens; (3) baseline must target the SPECIFIC authorized push destination (grants can bind >1), not "the" remote; (4) scope must be an all-refs superset (never let argv narrow — ARCH-021) plus a gate↔push ref-repoint TOCTOU binding the existing BUG-249 fingerprint does NOT cover (it checks index+worktree, not the commit graph/ref targets); the pushed-object-reachable-from-no-ref dangling-object case stays an accepted residual only A/C see. (5) baseline-uncomputable → fail-closed REFUSE ("refuse-only-new" is incoherent without a baseline); surfaces a credential/offline caveat for private remotes (host needs creds to `ls-remote`, else pushes get brittle). `ls-remote` (unlike a push dry-run) runs NO repo pre-push hook, so the LFS objection to B does not apply to a plain ls-remote.
 - **RECOMMENDATION — reopen this decision.** The recorded choice A should be revisited with the new self-block evidence. Candidate replacement: "scan the OUTGOING set (identity + message + diff/bytes) against a host-computed, config-neutralized, per-destination baseline; fail-closed refuse when the baseline can't be computed" — strictly better than A for real repos, but it reverses a recorded decision AND adds grant-binding infrastructure + a credential story, so it is a user/orchestrator-owned decision, not a round-1 build. A reviewer-proposed hybrid (scan-all per A, but apply the non-waivable identity rule only to the OUTGOING delta) was examined and does NOT escape blocker #2: its downgrade step still needs a non-forgeable "already-published" proof, so a forged-larger baseline could still hide a new identity leak.
 - **NOT fixed this round.** No code changed for this ticket. Every path is disqualified for an immediate build: A self-blocks Orchard, naive B is forgeable, the viable path reverses a settled decision and needs new infrastructure. Held for the reopened decision.
+
+### 2026-10-15 — verify lane
+- **Verification recorded:** dispatch anthropic/claude-opus-4-8 run 28747194-7da6-4378-be49-4d0a0d05ca15 — VERDICT: BROKEN — mixed-state candidate b6eb3f30c162 — Over-refusal only: clean multi-ref push whose tips carry different .leakgate-allow versions aborts (exit 2). No leak or bypass found.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-10-15 — worker (ARCH-023 fixing r1)
+- **Note:** BUILT (option C, forced pre-push hook; A was measured unworkable: it refuses every Orchard push on non-waivable already-published history hits). leak-gate.mjs --push-range reads pre-push stdin and scans <advertised remote tip>..<local tip> per ref (full history for a new ref; tags included): every blob incl. binary/image bytes, tree-entry path names, commit/tag messages and identities; blobs deduped by rev-list, per-line match memoized; allowlist read from the pushed tip; replace refs/grafts ignored. Chokepoint: .githooks/pre-push (installed to .git/hooks via scripts/install-hooks.mjs, npm prepare); checkPrePushHook makes the dashboard push (git.ts), the release push (release.mjs) and the agent push gate (runLeakGateForRepo[Async]) REFUSE without it; agent --no-verify / core.hooksPath / send-pack / http-push refused (git-grant.mjs); npm run gate fails in Orchard's checkout if the hook is missing. Suite: scripts/verify-arch-023-push-range.mjs 46/46 confined (must-FAIL baselines for add-then-remove, path name, png, message, identity, no-hook new branch/tag, HEAD release.mjs). Real history: 7-commit range 2.2s PASS; full 67-commit history 6.8s (working-tree scan 7.8s) FAILS on 17 old published hits (home path/username/emails in docs/bugs and 2 commit messages) -> any NEW-BRANCH push of Orchard is refused until the user decides. Regressions: FEAT-164 release + FEAT-190 fixtures now install the hook (164 release 116/0); remaining failures (190-matrix 57, r10 3, FEAT-156 1, BUG-231 1, FEAT-106 1, FEAT-049 5) are identical on a HEAD export. IV: openai run 01a13f4b INVALID (provider content filter) after finding a refs/replace bypass -> fixed (P1e/P1f). Opus run 28747194 BROKEN: over-refusal only - a clean multi-ref push whose tips carry different .leakgate-allow versions aborts. HANDOFF: judge each ref with its own tip's allowlist instead of aborting, then re-verify; decide the new-branch full-history policy for Orchard.
+
+### 2026-10-15 — verify lane
+- **Verification recorded:** dispatch openai run 01a13f58-9caf-7152-917c-f7946adddcb5 — VERDICT: BROKEN — mixed-state candidate 1bb9259132a0 — Leak: an identity line whose timestamp fails IDENT_RE (e.g. -1) is skipped; personal email publishes.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-10-15 — worker (ARCH-023 fixing r2)
+- **Note:** r2 (coordinator-authorized): scan scope = pushed tip --not refs/remotes/<remote>/* (+ advertised tip); the hook passes $1 as --push-remote; a first push with no tracking refs scans full history. Each ref is judged by the .leakgate-allow at its own tip (refs grouped by allowlist blob, one child scan per group, worst exit wins); an unreadable/non-regular allowlist fails closed. Hook marker v2 (installer upgrades v1; check refuses v1). Replacement-object fix kept. Suite 52/52 confined (new: P3c published base passes, P3d one new secret refused, P3e first push full scan, P6c IV-28747194 multi-ref passes, P6d per-ref waiver, P6e fail-closed). Real repo: new-branch push of HEAD with origin subtracted = 0 commits, 0.2s PASS; first-push full history 7.0s. FEAT-164 release 116/0; npm run gate PASS. Accepted residual: a forged remote-tracking ref narrows the range. Final IV openai run 01a13f58 BROKEN: leak-gate.mjs IDENT_RE requires a well-formed "<digits> +hhmm" timestamp, so an author line with timestamp -1 is silently skipped and its personal email publishes. HANDOFF (fix rounds exhausted): match identity on /^(author|committer|tagger) (.*?) ?<([^>]*)>/ ignoring the timestamp, treat any author/committer/tagger header that still fails to parse as a hit (fail closed), add a negative-timestamp case to the suite, re-verify.
+
+### 2026-10-15 — verify lane
+- **Verification recorded:** dispatch anthropic/claude-opus-4-8 run 8476464b-f83d-41dc-90c6-249d6b60e0fa — VERDICT: BROKEN — mixed-state candidate a8b4ece30610 — Narrow identity re-check: -1 fixed; mergetag-embedded tagger and personal-email-in-name with noreply email still publish.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-10-15 — worker (ARCH-023 fixing r3)
+- **Note:** r3 (coordinator-authorized, identity parsing): author/committer/tagger header lines are selected by KEYWORD; name+email extracted from the <...> part whatever the timestamp; any line not fully parsing as `name <email> <epoch> <+|-hhmm>` is a hit naming the COMMIT/TAG (fail closed). Suite 61/61 confined: new P5b must-FAIL/pass cases for timestamp -1 (personal email), missing timestamp, garbage timezone, a tagger line, plus a normal-line control. npm run gate PASS; real history has 0 unparseable identity lines. Narrow re-check: openai INVALID (provider content filter); Claude Opus run 8476464b BROKEN with two NEW findings (the -1 case holds): (1) a `mergetag` header embeds a tag whose space-prefixed `tagger` line is not matched (keyword must be at column 0), so its email publishes; (2) a personal email placed in the NAME field next to a noreply email passes, because scanIdentity (leak-tokens.mjs) returns [] for a noreply address without scanning the name - pre-existing, also affects the commit-time --identity check. HANDOFF (round spent): scan every header line that is not tree/parent/encoding/gpgsig-continuation with scanLine (covers mergetag and future headers), strip the continuation space before identity matching, and make scanIdentity scan the name even when the email is noreply; add both cases to the suite; re-verify.
+
+### 2026-10-15 — verify lane
+- **Verification recorded:** dispatch anthropic/claude-opus-4-8 run da8368d5-a148-4b48-8ec2-3e1c80476f53 — VERDICT: BROKEN — mixed-state candidate 4091b51c6555 — Raw-object scan holds except: the noreply-handle exception strips a credential-shaped handle (AWS key id) unscanned.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-10-15 — worker (ARCH-023 fixing r4)
+- **Note:** r4 REDESIGN (coordinator ruling after three identity breaks): the identity field parser is DELETED. Every pushed commit and tag object's full raw text (all headers incl. mergetag/gpgsig/encoding/extra headers, plus the message) is scanned line by line with the blob detector (scanLine). Single exception: the exact `<id+handle@users.noreply.github.com>` token, plus a name directly before it equal to that token's handle (needed: the owner's every commit has name = handle, which the detector flags; without it every real push is refused). Deviation noted: the detector's existing email allowances (noreply@anthropic.com in Co-Authored-By trailers, RFC-2606 reserved fixture domains) are kept, since they are the same detector the blobs use and a literal "only noreply" rule would refuse every attributed commit. Suite 68/68 confined: must-FAIL/pass for mergetag-embedded tagger email, personal email in the name next to noreply, timestamp -1 / missing / garbage tz with a personal email, an unknown extra header, a -1 tagger, plus noreply controls. Real repo: unpublished range (origin/main..HEAD, 0 commits) PASS 0.2s; HEAD~7..HEAD 7 commits PASS 2.2s; first-push full history 7.0s, refused on 17 old published hits. npm run gate PASS. Final narrow Opus run da8368d5 BROKEN: the noreply exception's handle class [A-Za-z0-9-]+ also matches credential shapes, so `author AKIA…(16) <1+AKIA…@users.noreply.github.com>` strips an AWS key id and publishes it. CLOSED per coordinator (done whatever the result). RESIDUALS (unfixed): (1) noreply-handle exception can hide a credential-shaped handle; fix = scan the stripped name/handle with the credential shapes (scanSecrets) and only waive the PROJECT/identity token kinds; (2) a forged refs/remotes/<remote>/* ref narrows the scanned range (accepted by coordinator); (3) GIT_CONFIG_* env set in the agent's own process can redirect core.hooksPath unseen by the shim; (4) the user's own push from a repo whose hook was deleted runs unscanned (gate + entry points warn/refuse); (5) the commit-time --identity check (scanIdentity) still waives the name when the email is noreply. Symptom of a deeper design flaw? yes - ARCH-023 itself: identity scanning was a field parser; replaced by raw-object content scanning.
+
+### 2026-11-19 — worker (BUG-272/ARCH-023 fixing r5)
+- **fix + intent:** fixing r5 (2026-11-19) — noreply-handle credential leak + intent reconciliation.
+  FIX: (1) scripts/leak-gate.mjs push-range raw commit/tag scan: the noreply exception no longer strips the handle unscanned. Each noreply token (plus a preceding name equal to the handle) is removed for the identity scan, then rescanned, and every non-identity hit (credential, email, project, client) is reported; only identity-kind hits stay waived. (2) scripts/lib/leak-tokens.mjs scanIdentity: a noreply email no longer returns [] — non-identity hits in the email and in the committer name are reported. (3) scripts/verify-arch-023-push-range.mjs: new P5c adversarial block (AWS key id as handle with name==handle, under an ordinary name, a hyphenated Slack bot token as handle, AWS key id handle on a committer line).
+  MUST-FAIL: suite before the fix 68 passed / 4 failed (exactly the 4 P5c cases); after the fix 72/0, exit 0. Adversarial scanIdentity: name=handle=AWS key id now reports aws access key id twice, and a personal email in the name beside a noreply address now reports personal email; both were [] before. REAL HISTORY controls (this repo): push-range HEAD~7..HEAD PASS (7 commits, 0.9s), HEAD~30..HEAD PASS (30 commits, 2.0s) — the owner's real noreply identity is still waived; scanIdentity on the real HEAD committer = 0 hits.
+  ANTI-REGRESSIONS: feat-130 173/0, feat-156 73/0, bug-268 leak-check 19/0, leak-check-client 43/0, secret-value 44/0, bug-272 43/0, bug-272-r3 27/27. Pre-existing (not this change; swapping the snapshot baseline back in shows the same failures): bug-236 FAIL lines, feat-164-identity 56/2. npm run gate exit 0.
+  INTENT: the ticket is agent-filed (FEAT-169 handoff). User's verbatim words 2026-10-06T22:36: "...is this somsething to fix? kinda blocking agent from autonomously working"; 22:39: "ok pls plan and implement this change effecttive imediately"; then "do what u reccomend" / "my message applies and will contiue to apply: do what u reccomend pls stop asking unless its something breaking". User's threat model (2026-10-08): "my main point of denying git is because I do not want the models autonomously create commits and pushes unless I decide I want it for a project ... it can push work that actually breaks main branch or commit things that I did not intend." So the success criteria, SC4 included, are agent-authored; the user's model is a careless agent, not an adversarial one.
+  DECISION RECONCILIATION (the agent's decision, NOT the user's): the closed card records A as chosen_by agent (worker BUG-259, 2026-10-14); C was then built by coordinator-authorized lanes (r1 log: A measured unworkable — it refuses every Orchard push on non-waivable published identity hits). Shipped design = C, chosen by agents under the user's standing "do what u reccomend". board-tool decide refused (not a hard stop) and own refused (no open decision), so it is recorded here.
+  SC4 RESIDUALS: (2) a forged tracking ref under refs/remotes and (3) an exported GIT_CONFIG_* hooksPath each need a deliberate evasion step, which is outside the user's careless-agent threat model; SC4 is agent-added, so they are accepted residuals. No git-shim / agent-git-policy edit (avoids colliding with FEAT-191/FEAT-201).
+
+### 2026-11-19 — worker (BUG-272/ARCH-023 fixing r5)
+- **Verification recorded:** dispatch openai run 01a1f45f-6aa6-7b60-b889-b47b45c5b915 — VERDICT: BROKEN — mixed-state candidate cdf35c82b6fd — Noreply exception regex is case-sensitive: an uppercase noreply domain identity is falsely refused (over-block, not a leak).. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-19 — worker (BUG-272/ARCH-023 fixing r6)
+- **r6 case-insensitive noreply:** fixing r6 (2026-11-19) — IV run 01a1f45f (openai) BROKEN: the noreply token regex in the push-range raw scan was case-sensitive (pre-existing: the baseline stripNoreply regex was case-sensitive too), so an uppercase noreply domain on the owner's handle was falsely refused (over-block, not a leak; scanIdentity already used /i). Different property from the r5 leak, so this is not a two-break.
+  FIX: scripts/leak-gate.mjs NOREPLY_TOKEN_RE /g -> /gi. Suite: new controls (owner handle as noreply name+handle; owner handle under an UPPERCASE domain on author+committer; fixture under an uppercase domain) and a P5c refusal (AWS key id handle under an uppercase domain).
+  MUST-FAIL: before the regex change, 75 passed / 1 failed (exactly the uppercase owner-handle control); after, 76/0 exit 0. Real history: push-range HEAD~7..HEAD PASS (7 commits), HEAD~30..HEAD PASS (30 commits). Regressions unchanged from r5 (feat-130 173/0, feat-156 73/0, bug-268 x3 19/43/44, bug-272 43/0, bug-272-r3 27/27; bug-236 and feat-164 pre-existing failures as before). npm run gate exit 0.
+
+### 2026-11-19 — worker (BUG-272/ARCH-023 fixing r6)
+- **Verification recorded:** dispatch openai run 01a1f466-b787-7e62-b5fc-012fa580f86d — VERDICT: BROKEN — mixed-state candidate 34073bcb4414 — r6 noreply fixes held; new over-block: a clean annotated tag targeting a blob aborts (allowlistBlobAt ls-tree on a non-tree tip). Two-break STOP.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-19 — worker (BUG-272/ARCH-023 fixing r6)
+- **two-break stop:** TWO-BREAK STOP (2026-11-19, fixing r6). IV runs on this lane's candidates:
+  - 01a1f45f (openai, VALID) BROKEN: case-sensitive noreply regex falsely refused an uppercase-domain owner identity — fixed in r6 (/gi), must-FAIL 75/1 -> 76/0.
+  - (r6 first re-run, openai) contract INVALID — the verifier changed the fixer command; its finding (allowlist does not waive commit-message hits) is the documented r4 design boundary (the allowlist is path-scoped, as for the commit-msg hook), not a break of this round. Not recorded as a verdict.
+  - 01a1f466-b787 (openai, VALID) BROKEN: the r6 noreply fixes held; NEW over-block — a clean annotated tag whose target is a BLOB aborts the push, because allowlistBlobAt runs git ls-tree on the pushed tip unconditionally (fail-closed, so not a leak).
+  The property "a clean push is allowed" has now broken twice by different paths (uppercase noreply domain; blob-targeting tag) -> STOP per charter; the blob-tag over-block is NOT fixed in this lane. The leak side (no secret publishes) held in both runs. Next step for the orchestrator: a fresh round to make allowlistBlobAt (and any other tip-is-a-tree assumption) peel/skip non-commit tag targets, then re-verify.
+
+### 2026-11-19 — worker (ARCH-023/BUG-272 fixing r7, plan+review)
+- **two-break design review r7:** §N TWO-BREAK DESIGN REVIEW (r7, non-author reviewer+builder). Property: "a clean push is never refused" broke twice by different doors: an uppercase noreply domain (r6, a second case-sensitive copy of the noreply shape) and an annotated tag pointing at a blob (allowlistBlobAt ran ls-tree on the raw tip). Leak side held both times.
+    CHOICE: REDESIGN. (1) The tip->waivers step is ONE chokepoint total over git's four object types: allowlistBlobAt peels <tip>^{}; commit/tree -> allowlist read from <tip>^{tree}; blob -> no waivers (it has no tree); a non-regular .leakgate-allow waives nothing (note) instead of aborting - waiving nothing can only refuse more, so the abort bought no safety (P6e updated; P6e2 proves a symlinked waiver still waives nothing). (2) The noreply exception is one rule read from one declaration (leak-tokens.mjs NOREPLY_ADDRESS_SOURCE, case-insensitive, shared with scanIdentity): an identity-kind hit is waived only if its text lies inside the handle of a noreply address on the same line; no name-adjacency parsing. Also stops refusing a name that merely CONTAINS the handle, which the commit gate already accepts.
+    WHY NOT: RESCOPE loses - tags to blobs/trees and mixed-case domains are valid git the user can produce, and the identity over-block is NON-waivable, so no allowlist escape exists. KEEP PATCHING loses - r5/r6 were exactly that (each object-type/spelling special-cased); a bounded budget would still wait for the next type to be found.
+    DEMO: scripts/verify-arch-023-bug-272-r7.mjs 45/45 confined (lightweight+annotated tags to commit/tree/blob/tag clean->pass; same shapes with a secret->refused; tree tag judged by its own allowlist; blob tag has no waivers; delete-only, delete+clean, delete+secret, deleting/force-moving a remote blob tag; mixed-case noreply, handle-containing name pass; handle with non-noreply / someone else's noreply / home path beside own noreply / no address -> refused). Must-FAIL vs the pre-r7 snapshot gate: 35/10 (A3b blob tag ABORT exit 2). verify-arch-023-push-range 77/0. Real history push-range HEAD~7 and HEAD~30 PASS (1.0s/1.9s).
+
+### 2026-11-19 — worker (ARCH-023/BUG-272 fixing r7)
+- **Verification recorded:** dispatch anthropic run f8a6960f-3e12-40b9-a787-e88f387d233d — VERDICT: BROKEN — mixed-state candidate ccd007b610a9 — r7 clean-push redesign held (tags to commit/tree/blob/tag, deletes, mixed case). New: fail-open - a blob at two paths is judged under its first path only, so a waiver for one path waives the other. Also: invalid-allowlist ABORT lacks the AGENT block.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-19 — worker (ARCH-023/BUG-272 fixing r7)
+- **Verification recorded:** dispatch anthropic run daf918b6-49bc-44f5-b56e-1cb3900027dd — VERDICT: BROKEN — mixed-state candidate f055304b8b9f — r7b shared-blob fix held. THIRD break of clean-push: path-name waivers judged by tree-entry BASENAME, so a dir name under an in:docs/** waiver is refused; same flaw is fail-open (root-scoped in: waives same basename elsewhere). STOP.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-19 — worker (ARCH-023/BUG-272 fixing r7, plan+review)
+- **third-break stop:** THIRD-BREAK STOP (r7). IV run f8a6960f (anthropic; openai aborted) BROKEN: the r7 clean-push redesign held, but found a pre-existing fail-open (a blob at two paths was judged under its first path only, so one path's waiver waived the other) + invalid-allowlist ABORT lacked the AGENT block. Both fixed (r7b): enumeratePushRange walks every pushed tree and judges each blob at EVERY path it occupies; suite A3e-g + B6b, 49/0; push-range 77/0; real history HEAD~30 PASS 1.8s. Re-verify IV run daf918b6 (anthropic; openai quota-limited, so author and verifier share a provider) BROKEN: the shared-blob fix held, but "a clean push is never refused" broke a THIRD time by a new door: path-NAME hits are checked against .leakgate-allow by the tree-entry BASENAME, not the full path. So a dir name holding a waivable project token under an in:docs/** waiver is refused. The same flaw is fail-open: a root-scoped in: waiver also waives the same basename in another directory. NOT fixed, per charter. Likely shape of the fix (for the adjudicator, not built): the path-name scan should iterate the full paths the tree walk now produces (blobPaths + tree prefixes) instead of bare entry names, so waivers see real paths. Two doors are now in the waiver-scoping layer (first-path blob, basename name); adjudicate whether waiver evaluation itself needs one (path, object) chokepoint.
+
+### 2026-11-19 — adjudicator (r8)
+- **Verification recorded:** dispatch anthropic/opus run 5b292939-552e-491e-9c05-ba14bef3c416 — VERDICT: BROKEN — mixed-state candidate e5826044f421 — r8 full-path waiver keys held (dir/nested/unicode/same-basename/gitlink/symlink/tag-tree); crafted tree entry names docs/evil and .. fail open. Fixed r8b: fsck-invalid entry names refused, never waived.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-19 — adjudicator (r8)
+- **Verification recorded:** dispatch anthropic/opus run f3951c84-1ce0-40ac-9770-dce5d8f06624 — VERDICT: BROKEN — mixed-state candidate 6e39936ac2c1 — r8b malformed-name refusal held; crafted non-canonical dir mode 40755 aliased a tree at src/ unwalked (fail-open). r8c: non-canonical modes join the fsck-invalid refusal class.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-19 — adjudicator (r8, §N)
+- **§N adjudication r8:** §N ADJUDICATION after the third break (non-author). User intent (session 516451c9, 2026-10-06): "is this somsething to fix? kinda blocking agent from autonomously working" / "ok pls plan and implement this change effecttive imediately"; threat model 2026-10-08 = a careless agent, not an adversarial one. DECISION: STRUCTURAL FIX + RESCOPE at one chokepoint. (1) Path-name waivers are keyed by the FULL repo-relative path built by the one tree walk (push.names: full path -> name). The bare name is scanned, the full path is the waiver key and the printed location. (2) Rescope: any tree entry that git object validation rejects (empty, ., .., .git, a name containing /, a non-canonical mode) is a non-waivable hit, so crafted objects are refused rather than modelled. Budget: one re-verify round per ticket, now spent. IV 5b292939 BROKEN (crafted docs/evil and ..) -> r8b. IV f3951c84 BROKEN (crafted mode 40755 alias) -> r8c. Both are crafted, invalid objects (hash-object --literally), outside the careless-agent model. r8c closes the mode door with the same rule. Demo scripts/verify-arch-023-bug-272-r8.mjs 39/0 confined; must-FAIL vs pre-r8 9/28; r7 49/0, push-range 77/0, feat-130 173/0, feat-156 73/0, bug-268 19/43/44, feat-169 20/0, bug-261 32/0, bug-249 25/0 (bug-236 failures pre-existing). STATE: not VERIFIED, no HOLDS on r8c. Next: one fresh IV on the r8c candidate; if crafted objects break it again, close that class as an accepted residual (outside the threat model), not another patch.
+
+### 2026-11-19 — orchestrator (recorded by verify lane r1)
+- **Threat model:** THREAT MODEL (decided by the orchestrator; recorded by the verify lane because the ticket has no open decision card for board-tool own). Reason: the user-stated intent for the git and leak guards is to stop a CARELESS agent from committing or pushing leaks and noise, not to defend against a malicious agent hand-crafting invalid git objects. Consequence: tree entries that git fsck/object validation rejects (empty, ., .., .git, a name containing /, non-canonical modes) are refused by the gate as non-waivable hits; attacks that depend on such hand-crafted objects are out of scope (accepted residual, no further patch). Final independent verify runs under this model.
+
+### 2026-11-19 — worker (verify r1)
+- **Note:** Snapshots /tmp/adjud-r8-snap persisted (tmp is wiped on reboot) to ~/.local/state/claude-station/scratch/adjud-r8-snap/ (diff -r clean): ARCH-023 and BUG-272 tickets, leak-gate.mjs, refusal-format.mjs.
+
+### 2026-11-19 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic/opus run 3edf5437-cd67-44ad-8531-3f199c851370 — VERDICT: BROKEN — mixed-state candidate aafb0ccb827e — final IV under careless-agent threat model, in scope: enumeratePushRange walk() skips already-published subtrees, so a waived docs/sub renamed or copied to an unwaived path pushes its names unjudged (PASS). Ordinary git, no crafted objects.. Typed entry in the record's verification[]; this line is an echo, not proof.

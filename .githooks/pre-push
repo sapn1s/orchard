@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# orchard-pre-push-leak-gate v2 (ARCH-023)
+#
+# Runs the leak gate over exactly what this push transmits: for each updated ref,
+# every commit, tree-entry name, blob and tag in <remote tip>..<local tip> (the full
+# history for a new ref), read from git's own pre-push stdin. Fail-closed: a hit, or
+# any inability to run the gate, refuses the push. Installed by
+# scripts/install-hooks.mjs; Orchard's server, shim and release push refuse when it
+# is missing. Do not edit by hand (the installer rewrites it).
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$ROOT" ]; then
+  echo "pre-push: no work tree — the leak gate cannot run; refusing the push (fail-closed)." >&2
+  exit 1
+fi
+GATE="$ROOT/scripts/leak-gate.mjs"
+if [ ! -f "$GATE" ]; then
+  echo "pre-push: leak gate not found at $GATE — refusing to push unscanned (fail-closed)." >&2
+  exit 1
+fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-push: node not found on PATH — cannot run the leak gate; refusing (fail-closed)." >&2
+  exit 1
+fi
+cd "$ROOT"
+# $1 = the remote name: commits already on its tracking refs are published and subtracted.
+exec node "$GATE" --summary --push-range --push-remote="$1"

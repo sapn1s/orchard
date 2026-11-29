@@ -64,14 +64,22 @@ try {
   check('I4 a linked worktree of A is covered (same repository)', RI.grantCoversTarget(bound, WT));
   check('I5 a non-repo dir is covered only by a grant for exactly that dir', RI.grantCoversTarget(RI.repoIdentityOf(PLAIN), PLAIN) && !RI.grantCoversTarget(RI.repoIdentityOf(PLAIN), path.join(RUN)) && !RI.grantCoversTarget(null, A));
 
-  /* ═══ P — the identity cache: no spawn storm on hot paths, and never stale ═══ */
-  console.log('\n[P] repoIdentityOf cache (FEAT-175 e2e regression: uncached git spawns starved the server)');
+  /* ═══ P — no spawn storm on hot paths, and never stale ═══
+     BUG-297 r6 REMOVED repoIdentityOf's result cache: the cache was a signature over git's own inputs,
+     and ordinary git ops (config/commit/branch -u) kept flipping that signature, so the grant identity
+     FLAPPED (r4/r5). The fix was not a better cache but a cache-FREE, pure-filesystem identity
+     (`fsRepoIdentityOf`) that the hot path (the container grant plan) uses — it NEVER spawns git, so the
+     original "uncached git spawns starved the server" regression cannot recur. So the invariant here is
+     now "the hot-path resolver spawns zero git", not "repoIdentityOf caches". `repoIdentityOf` (git
+     spawn) survives only for off-tick, non-grant callers (release / policy display) and is uncached by
+     design. See docs/bugs/BUG-297 fixing round 6 and verify-bug-297-liveness.mjs (T4b, 3,000 repos). */
+  console.log('\n[P] fs identity on hot paths: zero git spawn, never stale (BUG-297 r6 cache-free redesign)');
   const COUNT = path.join(RUN, 'git-count');
   const GITW = path.join(RUN, 'gitw'); fs.writeFileSync(GITW, `#!/bin/sh\necho x >> ${JSON.stringify(COUNT)}\nexec git "$@"\n`, { mode: 0o755 });
   const spawns = () => { try { return fs.readFileSync(COUNT, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
   RI._clearRepoIdentityCache?.();
-  const s0 = spawns(); for (let i = 0; i < 50; i++) RI.repoIdentityOf(A, { git: GITW });
-  check('P1 50 identity reads of an unchanged repo spawn git once (2 rev-parse), not 100 times', spawns() - s0 === 2, { spawns: spawns() - s0 });
+  const s0 = spawns(); let fsIdA; for (let i = 0; i < 50; i++) fsIdA = RI.fsRepoIdentityOf(A);
+  check('P1 the hot-path grant identity resolver (fsRepoIdentityOf) spawns ZERO git over 50 reads and still resolves A', spawns() - s0 === 0 && fsIdA?.commonDir === bound.commonDir, { spawns: spawns() - s0, commonDir: fsIdA?.commonDir });
   const SUBD = path.join(A, 'later'); fs.mkdirSync(SUBD);
   const before = RI.repoIdentityOf(SUBD, { git: GITW });
   git(SUBD, 'init', '-q');
@@ -83,10 +91,11 @@ try {
   fs.writeFileSync(path.join(GF, '.git'), `gitdir: ${path.join(N, '.git')}\n`);
   const gf2 = RI.repoIdentityOf(GF, { git: GITW });
   check('P3 a rewritten gitfile (.git → another gitdir) re-resolves to the new repository', gf1?.commonDir !== gf2?.commonDir && gf2?.commonDir === fs.realpathSync(path.join(N, '.git')), { gf1, gf2 });
-  const s1 = spawns(); for (let i = 0; i < 100; i++) for (const d of [A, N, DEEP, SUB, WT]) RI.grantCoversTarget(bound, d, { git: GITW });
-  const warm = spawns() - s1;
-  const s2 = spawns(); for (let i = 0; i < 100; i++) for (const d of [A, N, DEEP, SUB, WT]) RI.grantCoversTarget(bound, d, { git: GITW });
-  check('P4 the hot path (grantCoversTarget over 5 repos ×100) spawns nothing once warm', spawns() - s2 === 0 && warm <= 10, { warm, after: spawns() - s2 });
+  // The container hot path resolves each repo's identity with fsRepoIdentityOf (no spawn) and passes the
+  // IDENTITY OBJECT to grantCoversTarget (container-manager.ts repoWriteGranted call site, BUG-297 r6).
+  // Passing a resolved identity never spawns git — the per-tick guard pass carries zero `git` subprocesses.
+  const s1 = spawns(); for (let i = 0; i < 100; i++) for (const d of [A, N, DEEP, SUB, WT]) RI.grantCoversTarget(bound, RI.fsRepoIdentityOf(d));
+  check('P4 the container hot path (grantCoversTarget over fsRepoIdentityOf of 5 repos ×100) spawns ZERO git', spawns() - s1 === 0, { spawns: spawns() - s1 });
 
   /* ═══ S — the shim-decide guard ═══ */
   console.log('\n[S] decideByTarget (the /api/git-shim/decide guard)');
@@ -333,12 +342,20 @@ try {
   const hitsPure = rg(PREFIX, pure);
   check('G1 repo-identity / release / seal / store: no path-prefix match at all', hitsPure.length === 0, hitsPure);
   const hitsPol = rg(PREFIX, ['scripts/lib/agent-git-policy.mjs']).filter((l) => !/const insideOrEqual = /.test(l));
-  check('G2 agent-git-policy: the ONLY prefix use is the fixture-root classification of UNREGISTERED scratch space (never a project grant)', hitsPol.length >= 1 && hitsPol.every((l) => /const inFixture = .*fixtureRoots\.some\(\(r\) => insideOrEqual\(r, p\)\)/.test(l)), hitsPol);
+  // The invariant is: no repo GRANT/ownership is decided by path prefix (identity only). Two prefix
+  // uses are sanctioned because neither decides a grant: (1) fixture-root classification of
+  // UNREGISTERED scratch space (inFixture); (2) FEAT-191 branch-mode WRITE-PATH containment for the
+  // Edit/Write guard (a file path has no repo identity — marked G2-OK in agent-git-policy.mjs).
+  check('G2 agent-git-policy: the only prefix uses are fixture-root classification + FEAT-191 write-path containment (never a project grant)', hitsPol.length >= 1 && hitsPol.every((l) => /const inFixture = .*fixtureRoots\.some\(\(r\) => insideOrEqual\(r, p\)\)/.test(l) || /G2-OK write-path containment/.test(l)), hitsPol);
   const cmSrc = fs.readFileSync(path.join(ROOT, 'src/server/container-manager.ts'), 'utf8');
   const fnBody = (name) => { const i = cmSrc.indexOf(`function ${name}(`); const j = cmSrc.indexOf('\n}\n', i); return i < 0 ? '' : cmSrc.slice(i, j); };
   const decisionFns = ['repoWriteGranted', 'gitGuardOn', 'standingGitWriteOpen', 'containerGrantBinding'];
   const bad = decisionFns.filter((f) => !fnBody(f) || /startsWith\(|isInsideDir\(|insideOrEqual\(/.test(fnBody(f)));
-  check('G3 container plan: the grant decision functions use no prefix match (isInsideDir only places overlays inside a bind)', bad.length === 0 && /grantCoversTarget\(containerGrantBinding\(project\)/.test(fnBody('repoWriteGranted')), bad);
+  // BUG-297 r6 (C2) HOISTED containerGrantBinding(project) OUT of the per-git-dir loop, so repoWriteGranted
+  // now takes `bound` as a parameter and the binding is read once per pass in gitGuardBinds. The identity-only
+  // decision is unchanged: repoWriteGranted still decides via grantCoversTarget(bound, …) (never a prefix),
+  // and the binding still comes from containerGrantBinding(project) (see the hoisted `const bound = …`).
+  check('G3 container plan: the grant decision functions use no prefix match (identity via grantCoversTarget; binding hoisted from containerGrantBinding)', bad.length === 0 && /grantCoversTarget\(bound\b/.test(fnBody('repoWriteGranted')) && /const bound = containerGrantBinding\(project\)/.test(cmSrc), bad);
 } catch (e) {
   check(`suite threw: ${e.stack?.split('\n').slice(0, 4).join(' | ')}`, false);
 } finally {

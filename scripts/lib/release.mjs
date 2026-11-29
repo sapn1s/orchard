@@ -39,6 +39,9 @@ import { normalizeGitWrite, NEVER_RELEASES_PREFIX, decidePush, describeRegistere
 import { verifiedGitWrite } from './git-write-seal.mjs';
 import { grantCoversTarget, repoIdentityOf, sameRepository } from './repo-identity.mjs';
 import { mkdtempScratch } from './scratch.mjs';
+import { checkPrePushHook } from './pre-push-hook.mjs';
+import { readTicketFlow } from './ticket-flow.mjs';
+import { resolveBoardDir } from './board-path.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const RELEASE_TRAILER = 'Orchard-Release';
@@ -168,6 +171,7 @@ export async function planRelease({ repo, policy = null, now = Date.now() }) {
   const pol = policy ?? normalizeGitWrite(null);
   CS.reconcileCommitted(repo);
   const info = CS.repoInfo(repo);
+  const boardDir = resolveBoardDir(info.top) || path.join(info.top, 'docs', 'bugs');
   const rows = [];
   for (const st of CS.allTicketStates(info.store)) {
     if (!st.open) continue;
@@ -175,6 +179,13 @@ export async function planRelease({ repo, policy = null, now = Date.now() }) {
     try { C = CS.loadCandidate(info.store, st.open); }
     catch (e) { rows.push({ ticket: st.id, hash: st.open, C: null, reasons: [`candidate unreadable: ${e.message}`] }); continue; }
     if (C.ticket !== st.id) continue;
+    // FEAT-191 — a branch-flow ticket is landed off its own ticket branch, never
+    // through the candidate store; exclude it explicitly (it normally has no open
+    // candidate at all, but a stale candidate from before it became branch-flow
+    // must not slip into a release).
+    let flow = null;
+    try { flow = readTicketFlow(boardDir, st.id); } catch { flow = null; }
+    if (flow === 'branch') { rows.push({ ticket: st.id, hash: st.open, C, reasons: [`${st.id} is a branch-flow ticket — not release-eligible via the candidate store; land it on its ticket branch`] }); continue; }
     const reasons = [];
     const status = CS.candidateStatus(repo, C.hash);
     for (const f of status.files) {
@@ -507,8 +518,13 @@ function pushRelease(info, rel, clock = Date.now, env = process.env) {
     const d = decidePush({ source: { cwd: info.top, toplevel: info.top }, url: u, projects: guard.projects, sessionProjectId: guard.projectId, release: true });
     if (d.refusal) return done({ ok: false, refused: true, remote, ref: merge, reason: d.refusal });
   }
+  // ARCH-023 — a release push is scanned by the pre-push hook over exactly the pushed range (the
+  // release commit + its tag). No hook = REFUSED, never "pushed unscanned"; git is pinned to the
+  // hooks dir just checked so an inherited core.hooksPath cannot swap it.
+  const hook = checkPrePushHook(info.top);
+  if (!hook.ok || !hook.path) return done({ ok: false, refused: true, remote, ref: merge, reason: `push refused — ${hook.reason} (ARCH-023: a release is never pushed without the pre-push leak gate)` });
   for (const u of urls) {
-    const r = git(info.top, ['push', '--atomic', '--porcelain', u, `${rel.commit}:${merge}`, `${rel.tag}:${rel.tag}`], { allowFail: true });
+    const r = git(info.top, ['-c', `core.hooksPath=${path.dirname(hook.path)}`, 'push', '--atomic', '--porcelain', u, `${rel.commit}:${merge}`, `${rel.tag}:${rel.tag}`], { allowFail: true });
     if ((r.status ?? 1) !== 0) return done({ ok: false, remote, ref: merge, reason: String(r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ') });
   }
   return done({ ok: true, remote, ref: merge, urls, reason: null });

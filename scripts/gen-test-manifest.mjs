@@ -21,11 +21,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const OUT = path.join(HERE, 'test-manifest.json');
+// Run the generation/write only when executed directly; when IMPORTED (the metrics suite imports
+// classify/discoverSuites/discoveredTierFor) the exported functions load with NO side effects.
+const IS_MAIN = import.meta.url === pathToFileURL(process.argv[1] || '').href;
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
@@ -69,6 +72,18 @@ const TIMEOUTS = {
   'verify:bug-123': 600,
 };
 
+/**
+ * FEAT-191 Phase 5 — SAFETY overrides for DISCOVERED files whose regex inference under-classifies
+ * (the audit flagged these as not provably pure). They are written into the committed disposition
+ * snapshot at a SAFE non-default tier, so they are excluded from the default plan. Most-restrictive
+ * still wins if a real signal is stronger.
+ */
+const SAFETY_OVERRIDES = {
+  // header says it exercises a RUNNING container, but no docker-sandbox signal fires — exclude from
+  // the default plan rather than let it run destructively as 'pure' (audit flagged "confirm").
+  'verify:auto:feat-151-container': { tier: 'host-live', why: 'exercises a running container; no static docker signal — excluded from default plan for safety' },
+};
+
 /** Extract the script file referenced by an npm command, and whether it is a playwright spec. */
 function parse(cmd) {
   const playwright = /\bplaywright test\b/.test(cmd);
@@ -104,11 +119,11 @@ const SIG = {
 };
 const any = (re, s) => re.some((r) => r.test(s));
 
-function classify(name, cmd) {
+export function classify(name, cmd, root = ROOT) {
   const ov = OVERRIDES[name];
   if (ov?.skip) return null;
   const { playwright, file } = parse(cmd);
-  const abs = file ? path.join(ROOT, file) : null;
+  const abs = file ? path.join(root, file) : null;
   const src = abs && fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
   const needsGit = src ? any(SIG.gitWrite, src) : false;
   const tag = (tier, why) => ({ tier, file, why, ...(needsGit ? { needsGit: true } : {}) });
@@ -123,6 +138,70 @@ function classify(name, cmd) {
   return tag('pure', 'no server/browser/docker/network signal');
 }
 
+/* ─────────────────────────── FEAT-191 Phase 5 — SAFE, DETERMINISTIC glob discovery ───────────────────────────
+ *
+ * Phase 2's glob discovery pulled 189 previously-unregistered verify-* files into the plan, each
+ * tiered by REGEX INFERENCE — a mis-inferred destructive/live suite could silently run in the default
+ * (pure/scratch-server) plan. Phase 5 makes discovery deterministic without dropping any registered
+ * suite:
+ *   · a committed DISPOSITION file (scripts/discovered-test-disposition.json) PINS each known
+ *     discovered file's reviewed tier. The pin is combined with inference by MOST-RESTRICTIVE, so a
+ *     pin can only EXCLUDE further — a file with a real docker/host-live signal can never be demoted
+ *     to pure by a wrong pin;
+ *   · an UNPINNED discovered file that would infer to a default-eligible tier (pure/scratch-server)
+ *     is QUARANTINED to the `discovered` tier, which the default plan does NOT run — so a brand-new
+ *     verify-* file can never silently join the gate until a human pins it.
+ * Non-default inferred tiers (browser/docker-sandbox/host-live) are already excluded from the default
+ * plan, so they are kept as inferred whether pinned or not.
+ */
+const TIER_RANK = { pure: 0, 'scratch-server': 1, discovered: 2, browser: 3, 'docker-sandbox': 4, 'host-live': 5, broken: 6 };
+export function mostRestrictive(a, b) {
+  const ra = TIER_RANK[a] ?? 0; const rb = TIER_RANK[b] ?? 0;
+  return ra >= rb ? a : b;
+}
+/** The reviewed tier for a discovered suite given its inferred tier and an optional pin. */
+export function discoveredTierFor({ inferredTier, pinnedTier }) {
+  if (pinnedTier) return mostRestrictive(inferredTier, pinnedTier);
+  if (inferredTier === 'pure' || inferredTier === 'scratch-server') return 'discovered';
+  return inferredTier; // browser / docker-sandbox / host-live / broken — already non-default, keep
+}
+export function loadDisposition(file = path.join(HERE, 'discovered-test-disposition.json')) {
+  try { const o = JSON.parse(fs.readFileSync(file, 'utf8')); return (o && typeof o.suites === 'object' && o.suites) || {}; } catch { return {}; }
+}
+export function syntheticKeyFor(ent) { return `verify:auto:${ent.replace(/^verify-/, '').replace(/\.(mjs|mts)$/, '')}`; }
+
+/**
+ * Discover unregistered verify-* files under `scriptsDir`, classify + pin + quarantine each. Pure of
+ * the module globals except `classify` (which reads file bodies under `root`). Returns the suites map.
+ */
+export function discoverSuites({ scriptsDir, root = ROOT, referenced = new Set(), existingNames = new Set(), disposition = loadDisposition() }) {
+  const out = {};
+  for (const ent of fs.readdirSync(scriptsDir).sort()) {
+    if (!/^verify-.*\.(mjs|mts)$/.test(ent)) continue;
+    const rel = `scripts/${ent}`;
+    if (referenced.has(rel)) continue; // already covered by an npm script — leave it as-is
+    const synthetic = syntheticKeyFor(ent);
+    if (existingNames.has(synthetic)) continue;
+    const c = classify(synthetic, `node ${rel}`, root);
+    if (!c) continue;
+    c.discovered = true;
+    const inferred = c.tier;
+    const pin = disposition[synthetic] || disposition[ent] || null;
+    const tier = discoveredTierFor({ inferredTier: inferred, pinnedTier: pin && pin.tier });
+    if (tier !== inferred) {
+      c.tier = tier;
+      c.why = tier === 'discovered'
+        ? `unpinned discovered (${inferred} by inference) — quarantined from the default plan; add to scripts/discovered-test-disposition.json to promote`
+        : `${c.why}; pinned ${pin.tier}${pin && pin.why ? ` (${pin.why})` : ''}`;
+    } else if (pin) {
+      c.why = `${c.why}; reviewed/pinned ${pin.tier}`;
+    }
+    out[synthetic] = c;
+  }
+  return out;
+}
+
+if (IS_MAIN) {
 const suites = {};
 for (const [name, cmd] of Object.entries(pkg.scripts)) {
   if (!/^verify([:-]|$)/.test(name)) continue;
@@ -131,6 +210,36 @@ for (const [name, cmd] of Object.entries(pkg.scripts)) {
   if (TIMEOUTS[name]) c.timeoutSec = TIMEOUTS[name];
   suites[name] = c;
 }
+
+const referenced = new Set(Object.values(suites).map((s) => s.file).filter(Boolean));
+const scriptsDir = path.join(ROOT, 'scripts');
+
+// `--emit-disposition` — write the current inference of the 189 discovered files as the committed
+// disposition snapshot (the reviewed baseline). Run once when the discovered set changes; commit it.
+if (process.argv.includes('--emit-disposition')) {
+  const snap = {};
+  const existing = new Set(Object.keys(suites));
+  for (const ent of fs.readdirSync(scriptsDir).sort()) {
+    if (!/^verify-.*\.(mjs|mts)$/.test(ent)) continue;
+    const rel = `scripts/${ent}`;
+    if (referenced.has(rel)) continue;
+    const synthetic = syntheticKeyFor(ent);
+    if (existing.has(synthetic)) continue;
+    const c = classify(synthetic, `node ${rel}`);
+    if (!c) continue;
+    snap[synthetic] = { tier: SAFETY_OVERRIDES[synthetic]?.tier || c.tier, why: SAFETY_OVERRIDES[synthetic]?.why || c.why };
+  }
+  const outFile = path.join(HERE, 'discovered-test-disposition.json');
+  fs.writeFileSync(outFile, JSON.stringify({
+    _comment: 'FEAT-191 Phase 5 — committed, reviewed tier for each glob-discovered verify-* file. The generator PINS these (most-restrictive wins); an unpinned discovered file is quarantined to the `discovered` tier (never in the default plan). Regenerate with `node scripts/gen-test-manifest.mjs --emit-disposition` when the discovered set changes, review, and commit.',
+    generatedAt: new Date().toISOString().slice(0, 10),
+    suites: Object.fromEntries(Object.keys(snap).sort().map((k) => [k, snap[k]])),
+  }, null, 2) + '\n');
+  console.log(`wrote ${Object.keys(snap).length} discovered-file dispositions → ${outFile}`);
+  process.exit(0);
+}
+
+Object.assign(suites, discoverSuites({ scriptsDir, root: ROOT, referenced, existingNames: new Set(Object.keys(suites)) }));
 
 const manifest = {
   _comment: 'GENERATED by scripts/gen-test-manifest.mjs — do not hand-edit tiers; edit OVERRIDES there and regenerate. The runner (npm test) reads this; it never re-derives.',
@@ -141,6 +250,7 @@ const manifest = {
     browser: 'Playwright spec; needs a browser (system Brave)',
     'docker-sandbox': 'creates/sweeps Docker objects; serialized in the standing sandbox',
     'host-live': 'needs live service / real CLI / network / provider key — never run by default',
+    discovered: 'FEAT-191 — an unpinned glob-discovered verify-* file (pure/scratch-server by inference but not yet reviewed in discovered-test-disposition.json); quarantined from the default plan, opt-in via --tier discovered',
     broken: 'target file missing',
   },
   suites,
@@ -165,3 +275,4 @@ if (process.argv.includes('--check')) {
 fs.writeFileSync(OUT, JSON.stringify(manifest, null, 2) + '\n');
 console.log(`Wrote ${OUT}: ${Object.keys(suites).length} suites`);
 for (const [t, n] of Object.entries(counts).sort((a, b) => b[1] - a[1])) console.log(`  ${t.padEnd(16)} ${n}`);
+} // end IS_MAIN

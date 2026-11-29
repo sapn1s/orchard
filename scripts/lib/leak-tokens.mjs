@@ -143,7 +143,11 @@ const STRUCTURAL_PLACEHOLDER = /<[^>]*>|\$\{|\{\{|`|%[A-Za-z0-9_]+%|xxxx+|\.\.\.
  * high-entropy chunk (see below): `your-key-here`, `not-a-real-token`, `sample`.
  */
 const PLACEHOLDER_WORD_ANY =
-  /not[-_ ]?a[-_ ]?real|not[-_ ]?real|example|placeholder|redacted|dummy|sample|changeme|foobar|\bfake\b|\byour\b|xxx+|\bhere\b|\bTODO\b|goes[-_ ]?here|test[-_ ]?(?:token|key|secret|value)|dummy|replace[-_ ]?me/i;
+  // BUG-268 — `\byour\b` MISSED `YOUR_API_KEY` (the `_` is a word char, so `\b`
+  // never fires after `YOUR`). `\byour(?:[-_ ]|\b)` catches the snake/kebab/space
+  // placeholder (`YOUR_API_KEY`, `your-key`, `your key`) without matching a real
+  // word like `yourself` (no `[-_ ]` and no boundary after `your`).
+  /not[-_ ]?a[-_ ]?real|not[-_ ]?real|example|placeholder|redacted|dummy|sample|changeme|foobar|\bfake\b|\byour(?:[-_ ]|\b)|xxx+|\bhere\b|\bTODO\b|goes[-_ ]?here|test[-_ ]?(?:token|key|secret|value)|dummy|replace[-_ ]?me/i;
 /**
  * FEAT-130 round 4 — the placeholder decision is made PER-TOKEN, entropy FIRST.
  *
@@ -219,8 +223,15 @@ export const ALLOWED_EMAIL_DOMAIN_EXACT = [
 // union of the two lists above; new code should use the split lists).
 export const ALLOWED_EMAIL_DOMAINS = [...ALLOWED_EMAIL_SUFFIX, ...ALLOWED_EMAIL_DOMAIN_EXACT];
 const ALLOWED_EMAIL_EXACT = ['noreply@github.com', 'noreply@anthropic.com', 'git@github.com'];
-/** The ONE sanctioned committer identity for a public repo: the GitHub noreply. */
-export const NOREPLY_IDENTITY_RE = /^\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$/i;
+/**
+ * The ONE sanctioned committer identity for a public repo: the GitHub noreply address
+ * (numeric id + handle). ARCH-023 r7 — declared ONCE here, as a source with one capture group
+ * (the handle); the commit-time identity check below and the push-range raw-object scan
+ * (leak-gate.mjs) both build their matcher from it, case-insensitively, so the two can no longer
+ * disagree on its spelling (the r6 over-block was a second, case-sensitive copy).
+ */
+export const NOREPLY_ADDRESS_SOURCE = String.raw`\d+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com`;
+export const NOREPLY_IDENTITY_RE = new RegExp(`^${NOREPLY_ADDRESS_SOURCE}$`, 'i');
 
 export function emailAllowed(addr) {
   const a = String(addr ?? '').toLowerCase();
@@ -402,6 +413,40 @@ function looksSecretish(v) {
 function isHighSignalSecretValue(v) {
   return isSecretValue(v) && looksSecretish(v);
 }
+/**
+ * BUG-268 — the high-signal value predicate, split by SYNTAX form (the form knows
+ * whether the value is a quoted literal, a bare token, or a dotenv RHS) and by
+ * FILE CONTEXT (code vs config). All three still require `isSecretValue` (no
+ * placeholder / code-ref / prose / numeric / empty) first.
+ *
+ * An INTERPOLATION / variable reference (`${X}`, `$(cmd)`, `\$VAR`, `process.env.X`)
+ * is NEVER a literal in ANY file, so it is vetoed everywhere. The member-access /
+ * leading-operator / printf vetoes, by contrast, are CODE-ONLY: in a config/.env/
+ * shell/YAML file a real literal secret may legitimately contain a dot
+ * (`SMTP_PASSWORD=Abc.def9xyQ`), lead with `!` (`ADMIN_PASSWORD=!Kx9vQ2pLm`), or
+ * carry a `%` — applying those vetoes there MISSED real credentials (independent
+ * verify r2, run 9262cc6e, findings 1–3: a credential leak). So:
+ *
+ *  - QUOTED (`"key": "val"`, template, triple): a genuine string literal. Lenient:
+ *    only an interpolation/var is rejected; keeps `looksSecretish`.
+ *  - BARE (`key: val`): unquoted. In a CODE file it is a reference, so a code
+ *    expression (member/operator/printf) is rejected AND the value must be an opaque
+ *    token. In a config/text file it IS a literal → only the `looksSecretish` floor.
+ *  - DOTENV (`KEY=val`): like BARE, but in config/text keeps its original loosest
+ *    floor (a `.env`/shell RHS is always a literal: `DB_PASSWORD=MySuperSecretPass`
+ *    must stay caught); in a CODE file still code-expr-vetoed + opaque-token.
+ */
+function isQuotedSecretValue(v) {
+  return isSecretValue(v) && !isInterpolationOrVar(v) && looksSecretish(v);
+}
+function isBareSecretValue(v, codeContext) {
+  if (!isSecretValue(v) || isInterpolationOrVar(v)) return false;
+  return codeContext ? (!looksLikeCodeExpr(v) && looksLikeOpaqueToken(v)) : looksSecretish(v);
+}
+function isDotenvSecretValue(v, codeContext) {
+  if (!isSecretValue(v) || isInterpolationOrVar(v)) return false;
+  return codeContext ? (!looksLikeCodeExpr(v) && looksLikeOpaqueToken(v)) : true;
+}
 
 /* ────────────────────────────────────────────────────────────────────────
  * FEAT-130 round 6 — GENERIC assignment-key detection, behind a VALUE-SHAPE FLOOR.
@@ -452,6 +497,94 @@ function looksHighEntropySecret(v) {
   if (classes < 3) return false;                   // random secrets mix all three; identifiers/words/paths/hex do not
   if (shannonBits(s) < 3.2) return false;          // a long-but-repetitive 3-class value is not a secret
   return true;
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+ * BUG-268 — the VALUE must be a LITERAL secret, not CODE.
+ *
+ * A real user ran the gate on a Next.js app and got ~20 false positives, every
+ * one a `secret assignment` on ordinary code: `password: formData.password`,
+ * `hasPassword: !!img.imagePassword`, `const apiKey = req.headers.get('x-api-key')`,
+ * `password: imagePasswordInput`, a `-H "x-api-key: YOUR_API_KEY"` curl example, a
+ * `printf 'API_KEY=%s\n…'` format string. The key NAME matched; the VALUE test was
+ * too weak — `isSecretValue && looksSecretish` (≥2 char classes OR length≥16) is
+ * trivially cleared by a camelCase identifier, a member expression, a call, a
+ * placeholder, or a shell var, so any normal web app floods the gate.
+ *
+ * The fix judges the VALUE structurally. Two kinds of signal:
+ *   1. CODE EXPRESSION (member access `a.b`, a leading logical/comparison operator,
+ *      a shell/`${}`/`$()` interpolation, a printf conversion) — these can NEVER be
+ *      a hard-coded literal, in ANY file, so they are vetoed for the UNQUOTED forms
+ *      (dotenv / bare). A QUOTED string literal is NOT vetoed on operator/member/
+ *      printf grounds (a password may legitimately be `"!Ax9…"` or contain a dot);
+ *      only an INTERPOLATION inside quotes (`"${X}"`, `"\$VAR"`) is vetoed there.
+ *   2. IDENTIFIER-vs-LITERAL ambiguity. `password: hashedPassword` (a variable ref
+ *      in CODE) and `password: MyPassword` (a literal in a YAML/.env config) are
+ *      STRUCTURALLY IDENTICAL — a bare camelCase word. The only honest discriminator
+ *      is the FILE: in a source-code file an unquoted bare value is a reference, so
+ *      it must look like an opaque token (a digit+letter mix, or a long single-case
+ *      passphrase) to be a literal; in a config/text file an unquoted bare value IS
+ *      a literal, so the looser `looksSecretish` floor applies (keeps the real
+ *      `password: MyPassword` in YAML — a false negative there would leak).
+ * The high-confidence provider KEY_SHAPES (sk-/ghp_/AIza/PEM/…) are unchanged.
+ * ──────────────────────────────────────────────────────────────────────── */
+// Member access `foo.bar` (identifier DOT identifier). base64/hex tokens carry no
+// dot; a bare JWT is already a KEY_SHAPE. UNQUOTED forms only.
+const VALUE_MEMBER_ACCESS = /[A-Za-z_$][\w$]*\s*\.\s*[A-Za-z_$]/;
+// A value that LEADS with a logical/comparison operator (`!!img…`, `=== x`). Note
+// `+ - * / %` are DELIBERATELY excluded — base64/token bodies use them — except the
+// printf test below handles `%conv`. UNQUOTED forms only.
+const VALUE_OPERATOR_LED = /^(?:!|~|&&|\|\||===?|!==?|<|>|\?)/;
+// printf/format conversion (`%s`, `%02x`, `%d`). UNQUOTED forms only.
+const VALUE_PRINTF = /%[-+ 0-9.#]*[sdiouxXeEfgGc]/;
+/** A value that is a shell/template INTERPOLATION or variable reference — never a
+ *  literal, in quoted OR unquoted context. Reuses isCodeRef (process.env/${}/$X/…)
+ *  after stripping a leading backslash, so an escaped `\$VAR` (seen inside a JS
+ *  template literal rendered to a shell script) is caught too. */
+function isInterpolationOrVar(v) {
+  const s = String(v ?? '').replace(/^\\+/, '');
+  return isCodeRef(s) || /\$\{|\$\(/.test(String(v ?? ''));
+}
+/** A value that is CODE, not a hard-coded literal (for the UNQUOTED forms). */
+function looksLikeCodeExpr(v) {
+  const s = String(v ?? '');
+  return VALUE_MEMBER_ACCESS.test(s) || VALUE_OPERATOR_LED.test(s) || VALUE_PRINTF.test(s) || isInterpolationOrVar(s);
+}
+/**
+ * An UNQUOTED value in a CODE file that is a plausible opaque credential literal
+ * rather than a variable/identifier reference: a digit+letter mix (nearly every
+ * generated secret), or a single-case letter run of passphrase length. A bare
+ * camelCase / snake identifier (`hashedPassword`, `apiKey`, `YOUR_API_KEY`) has no
+ * digit and is not single-case, so it is correctly rejected as a reference.
+ */
+function looksLikeOpaqueToken(v) {
+  const s = String(v ?? '');
+  if (/[0-9]/.test(s) && /[A-Za-z]/.test(s)) return true;                 // digit+letter mix
+  if ((/^[a-z]+$/.test(s) || /^[A-Z]+$/.test(s)) && s.length >= SINGLE_CLASS_MIN_LEN) return true; // single-case passphrase
+  return false;
+}
+// Source-code file extensions. In these, an UNQUOTED bare value is a code
+// expression / variable reference (not a literal), so the bare/dotenv forms apply
+// the opaque-token floor. Anything NOT in this set (.env/.yaml/.yml/.json/.ini/
+// .toml/.properties/.txt/.md, no extension, unknown) is treated as config/text,
+// where an unquoted bare value IS a literal and the looser floor applies (err
+// toward catching — a missed literal there leaks).
+// NOTE — SHELL files (.sh/.bash/.zsh/.ksh/.fish) are DELIBERATELY NOT here: a bare
+// `KEY=val` in a shell script is a LITERAL (a variable reference needs a `$`), so
+// treating them as code-context missed real shell credentials (independent verify r2,
+// finding 1). They get config/text handling, where an unquoted bare value is a literal.
+const CODE_FILE_EXT = new Set([
+  'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'go', 'py', 'rb', 'php',
+  'java', 'kt', 'kts', 'scala', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'rs',
+  'swift', 'm', 'mm', 'dart', 'vue', 'svelte', 'pl', 'pm', 'lua', 'groovy', 'gradle',
+]);
+/** True when `path`'s extension is a source-code file (see CODE_FILE_EXT). */
+export function isCodeContextPath(path) {
+  const p = String(path ?? '');
+  const base = p.slice(p.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return false;                      // no extension / dotfile → config/text
+  return CODE_FILE_EXT.has(base.slice(dot + 1).toLowerCase());
 }
 /**
  * FEAT-156 round 3 — EVERY distinct match of `re` in `s`, never just the first.
@@ -534,9 +667,16 @@ function valueMatchesKnownShape(v) {
  * Shared by the commit-time gate and the ticket-write guard so the two can never
  * disagree — exactly as the literal TOKENS list is shared.
  */
-export function scanSecrets(line) {
+export function scanSecrets(line, opts = {}) {
   const out = [];
   const s = String(line ?? '');
+  // BUG-268 — whether this line is from a source-CODE file (so an unquoted bare
+  // value is a reference, not a literal). The gate threads the file path; a direct
+  // caller (ticket-write guard) passes none → config/text context (lenient, err
+  // toward catching). A boolean override (`codeContext`) wins if given.
+  const codeContext = typeof opts.codeContext === 'boolean'
+    ? opts.codeContext
+    : isCodeContextPath(opts.path);
   for (const k of KEY_SHAPES) {
     for (const m of scanAll(k.re, s, (x) => !k.guard || k.guard(x[0]))) out.push({ token: k.name, match: m[0] });
   }
@@ -549,18 +689,20 @@ export function scanSecrets(line) {
     seenAssign.add(label);
     out.push({ token: 'secret assignment', match: label });
   };
-  for (const a of scanAll(ASSIGN_DOTENV, s, (x) => isSecretValue(x[2]))) pushAssign(`${a[1]}=…`);
-  for (const a of scanAll(ASSIGN_QUOTED, s, (x) => isHighSignalSecretValue(x[2]))) {
+  for (const a of scanAll(ASSIGN_DOTENV, s, (x) => isDotenvSecretValue(x[2], codeContext))) pushAssign(`${a[1]}=…`);
+  for (const a of scanAll(ASSIGN_QUOTED, s, (x) => isQuotedSecretValue(x[2]))) {
     pushAssign(`${a[0].split(/[:=]/)[0].replace(/["']/g, '').trim()}=…`);
   }
-  for (const a of scanAll(ASSIGN_BARE, s, (x) => isHighSignalSecretValue(x[1]))) {
+  for (const a of scanAll(ASSIGN_BARE, s, (x) => isBareSecretValue(x[1], codeContext))) {
     pushAssign(`${a[0].split(/[:=]/)[0].replace(/["']/g, '').trim()}=…`);
   }
   // FEAT-130 round 6 — GENERIC key synonyms, gated by the strict value-shape floor
   // (length ≥ 18, all three char classes, entropy ≥ 3.2), and NOT re-reporting a
-  // value already caught as a known provider KEY_SHAPE.
-  for (const a of scanAll(ASSIGN_GENERIC_BARE, s, (x) => looksHighEntropySecret(x[2]) && !valueMatchesKnownShape(x[2]))) pushAssign(`${a[1]}=…`);
-  for (const a of scanAll(ASSIGN_GENERIC_QUOTED, s, (x) => looksHighEntropySecret(x[3]) && !valueMatchesKnownShape(x[3]))) pushAssign(`${a[1]}=…`);
+  // value already caught as a known provider KEY_SHAPE. BUG-268 — veto an interpolation
+  // everywhere, and a member/operator/printf code expression ONLY in a CODE file (in
+  // config a dotted literal that cleared the strict floor is a real secret).
+  for (const a of scanAll(ASSIGN_GENERIC_BARE, s, (x) => looksHighEntropySecret(x[2]) && !isInterpolationOrVar(x[2]) && (!codeContext || !looksLikeCodeExpr(x[2])) && !valueMatchesKnownShape(x[2]))) pushAssign(`${a[1]}=…`);
+  for (const a of scanAll(ASSIGN_GENERIC_QUOTED, s, (x) => looksHighEntropySecret(x[3]) && !isInterpolationOrVar(x[3]) && !valueMatchesKnownShape(x[3]))) pushAssign(`${a[1]}=…`);
   for (const c of scanAll(CONN_STRING, s, (x) => !CONN_PLACEHOLDER.test(x[1]) && !isPlaceholder(x[1]) && !isCodeRef(x[1]))) {
     out.push({ token: 'connection string password', match: c[0].replace(c[1], '…') });
   }
@@ -568,8 +710,8 @@ export function scanSecrets(line) {
   // BUG-236 — the ADDITIVE literal forms, strictly after every HEAD form above: they
   // only push labels HEAD did not already report, so HEAD's output is a prefix of this.
   const extraLabel = (m) => `${m[0].split(/[:=]/)[0].replace(/["'`]/g, '').trim()}=…`;
-  for (const a of scanAll(ASSIGN_TEMPLATE, s, (x) => !isInterpolated(x[1]) && isHighSignalSecretValue(x[1]))) pushAssign(extraLabel(a));
-  for (const a of scanAll(ASSIGN_TRIPLE, s, (x) => isHighSignalSecretValue(x[2]))) pushAssign(extraLabel(a));
+  for (const a of scanAll(ASSIGN_TEMPLATE, s, (x) => !isInterpolated(x[1]) && isQuotedSecretValue(x[1]))) pushAssign(extraLabel(a));
+  for (const a of scanAll(ASSIGN_TRIPLE, s, (x) => isQuotedSecretValue(x[2]))) pushAssign(extraLabel(a));
   for (const a of scanAll(ASSIGN_GENERIC_TEMPLATE, s, (x) => !isInterpolated(x[2]) && looksHighEntropySecret(x[2]) && !valueMatchesKnownShape(x[2]))) pushAssign(`${a[1]}=…`);
   for (const a of scanAll(ASSIGN_GENERIC_TRIPLE, s, (x) => looksHighEntropySecret(x[3]) && !valueMatchesKnownShape(x[3]))) pushAssign(`${a[1]}=…`);
   return out;
@@ -603,7 +745,7 @@ export function scanKeyShapes(text) {
  * floods on binary noise (that was the reason binary got the narrow scan). A
  * blob's chunks are deduped so the same embedded key is reported once.
  */
-export function scanBinary(text) {
+export function scanBinary(text, opts = {}) {
   const s = String(text ?? '');
   const out = [];
   const seen = new Set();
@@ -613,7 +755,7 @@ export function scanBinary(text) {
   };
   for (const { token, match } of scanKeyShapes(s)) push(token, match);
   for (const chunk of s.split(/[\r\n\x00]+/)) {
-    for (const h of scanSecrets(chunk)) {
+    for (const h of scanSecrets(chunk, opts)) {
       if (h.token === 'personal email') continue; // floods on binary noise
       push(h.token, h.match);
     }
@@ -626,7 +768,7 @@ export function scanBinary(text) {
  * shapes. Returns `[{ token, match }]`. This is THE matcher the commit-time gate
  * iterates and the ticket-write guard builds on.
  */
-export function scanLine(line) {
+export function scanLine(line, opts = {}) {
   const out = [];
   const s = String(line ?? '');
   // Every distinct occurrence of every token is its OWN hit (FEAT-156 round 3):
@@ -634,7 +776,9 @@ export function scanLine(line) {
   for (const t of TOKENS) {
     for (const m of scanAll(t.re, s)) out.push({ token: t.name, match: m[0] });
   }
-  out.push(...scanSecrets(s));
+  // BUG-268 — thread the file context (opts.path / opts.codeContext) so the
+  // assignment detector knows whether an unquoted bare value is code or a literal.
+  out.push(...scanSecrets(s, opts));
   return out;
 }
 
@@ -647,8 +791,15 @@ export function scanLine(line) {
  */
 export function scanIdentity(name, email) {
   const e = String(email ?? '').trim();
-  if (NOREPLY_IDENTITY_RE.test(e)) return [];
   const out = [];
+  if (NOREPLY_IDENTITY_RE.test(e)) {
+    // ARCH-023 r5 — the noreply form waives only the IDENTITY-kind token its handle is (the
+    // owner's handle, as name and inside the address). A credential-shaped handle, or a personal
+    // email / credential / project / client token in the NAME, is still reported.
+    for (const hit of scanLine(e)) if (tokenKindOf(hit.token) !== 'identity') out.push({ token: `${hit.token} (committer identity)`, match: hit.match });
+    for (const hit of scanLine(String(name ?? ''))) if (tokenKindOf(hit.token) !== 'identity') out.push({ token: `${hit.token} (committer name)`, match: hit.match });
+    return out;
+  }
   if (e && !emailAllowed(e)) out.push({ token: 'personal email (committer identity)', match: e });
   for (const hit of scanLine(e)) out.push({ token: `${hit.token} (committer identity)`, match: hit.match });
   for (const hit of scanLine(String(name ?? ''))) out.push({ token: `${hit.token} (committer name)`, match: hit.match });

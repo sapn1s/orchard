@@ -20,6 +20,7 @@ import {
 import { repoIdentityOf, resolvedRemotesOf, grantBindingOf } from '../scripts/lib/repo-identity.mjs';
 import { resolveWriteTarget } from '../scripts/lib/git-target.mjs';
 import { recordCrossRepoReach, crossRepoReachOf, crossRepoReachFor, setCrossRepoReachSink, loadCrossRepoReach, _resetGitGrantsForTest } from '../scripts/lib/git-grant-store.mjs';
+import { installPrePushHook } from './lib/pre-push-hook.mjs';
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; } else { fail++; console.error(`  FAIL: ${m}`); } };
@@ -29,6 +30,7 @@ const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8
 function mkrepo(dir, { bareRemote = null } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
+  installPrePushHook(dir); // ARCH-023: a pushing project has the pre-push leak-gate hook
   git(dir, 'config', 'user.email', 't@t'); git(dir, 'config', 'user.name', 't');
   fs.writeFileSync(path.join(dir, 'f.txt'), 'hi\n');
   git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'init');

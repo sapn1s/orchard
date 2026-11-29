@@ -36,6 +36,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { installPrePushHook } from './lib/pre-push-hook.mjs';
 
 // Drop the session's git PATH shim so `git` is the real binary (see ENVIRONMENT note).
 process.env.PATH = String(process.env.PATH || '').split(':').filter((p) => !/orchard-git-shim/.test(p)).join(':');
@@ -56,6 +57,7 @@ function mkrepo(name, { remote = true } = {}) {
   const d = path.join(BASE, name);
   fs.mkdirSync(d, { recursive: true });
   git(d, 'init', '-q', '-b', 'main');
+  installPrePushHook(d); // ARCH-023: a pushing project has the pre-push leak-gate hook
   git(d, 'config', 'user.email', 't@t'); git(d, 'config', 'user.name', 't');
   fs.writeFileSync(path.join(d, 'f.txt'), 'hi\n');
   git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
@@ -389,7 +391,7 @@ try {
   {
     const NEST = path.join(OWN, 'vendored'); // a repo nested inside OWN's work tree, its OWN .git
     fs.mkdirSync(NEST, { recursive: true });
-    git(NEST, 'init', '-q', '-b', 'main'); git(NEST, 'config', 'user.email', 't@t'); git(NEST, 'config', 'user.name', 't');
+    git(NEST, 'init', '-q', '-b', 'main'); installPrePushHook(NEST); git(NEST, 'config', 'user.email', 't@t'); git(NEST, 'config', 'user.name', 't');
     fs.writeFileSync(path.join(NEST, 'n.txt'), 'n\n'); git(NEST, 'add', '-A'); git(NEST, 'commit', '-q', '-m', 'n');
     git(NEST, 'remote', 'add', 'origin', remoteUrl('nested'));
     const NEST_ID = idOf(NEST);

@@ -94,6 +94,7 @@ import * as P from './lib/agent-git-policy.mjs';
 import * as SEAL from './lib/git-write-seal.mjs';
 import { grantBindingOf, repoIdentityOf } from './lib/repo-identity.mjs';
 import { installGitShim } from './lib/git-shim.mjs';
+import { installPrePushHook } from './lib/pre-push-hook.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Pinned fixtures import siblings as `./x.mjs`; they resolve to the current scripts/lib, except
@@ -169,6 +170,8 @@ function fixture(name) {
   for (const f of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) w(dir, `src/${f}.mjs`, `export const ${f} = 0;\n`);
   w(dir, 'test/t.test.mjs', "console.log('PASS t');\n");
   w(dir, '.githooks/pre-commit', '#!/bin/sh\ngit diff --cached --name-only > "$(git rev-parse --git-common-dir)/hook-saw.txt"\n[ -f "$(git rev-parse --git-common-dir)/hook-refuse" ] && exit 1\nexit 0\n', 0o755);
+  // ARCH-023 — a release push is refused without the pre-push leak-gate hook; a real project has it.
+  { const h = installPrePushHook(dir); if (!h.ok) throw new Error(`fixture pre-push hook: ${h.reason}`); }
   w(dir, 'docs/bugs/.keep', '');
   gitf(dir, 'add', '-A');
   gitf(dir, 'commit', '-qm', 'base');

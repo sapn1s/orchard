@@ -142,6 +142,8 @@ export declare function loadCrossRepoReach(rec: (Partial<CrossRepoReachEntry> & 
 export declare function recordCrossRepoReach(sourceProjectKey: string, opts: { targetCommonDir: string; targetToplevel?: string | null; resolved?: { network?: string[]; local?: Array<{ commonDir?: string | null }> } | null }, now?: number): CrossRepoReachEntry | null;
 export declare function crossRepoReachOf(sourceProjectKey: string, targetCommonDir: string): CrossRepoReachEntry | null;
 export declare function crossRepoReachFor(sourceProjectKey: string): CrossRepoReachEntry[];
+export declare function isFixtureReach(e?: { targetCommonDir?: string | null; targetToplevel?: string | null }): boolean;
+export declare function _setReachFixtureRootsForTest(roots: string[] | null): void;
 /** BUG-184 — the executor reports the observed git exit; moves a 'permitted' record
  * to 'executed' (status 0) / 'failed'. Round 3: requires the single-use capability
  * `token` + owner `projectKey`; a wrong/absent capability, foreign owner, unknown

@@ -1,0 +1,762 @@
+{
+  "_comment": "FEAT-191 Phase 5 — committed, reviewed tier for each glob-discovered verify-* file. The generator PINS these (most-restrictive wins); an unpinned discovered file is quarantined to the `discovered` tier (never in the default plan). Regenerate with `node scripts/gen-test-manifest.mjs --emit-disposition` when the discovered set changes, review, and commit.",
+  "generatedAt": "2026-10-15",
+  "suites": {
+    "verify:auto:arch-003-growth-bound": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-003-open-tool-calls": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-003-owner-lifetime": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-003-per-row-owner-sweep": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-004-broken-state-visible": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:arch-006-boundary-normalise": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-006-ingest-points": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:arch-011-retry-routing": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:arch-017-drain": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-017-mutation": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:arch-017-rail": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:arch-017-vacuity": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-020-builder-isolation": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:arch-021-confined-userns": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:arch-022-authority": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:ask-subject-gate": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:bug-090-needs-fork": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-091-host-spawn": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-096-bg-child-lane-no-fabricated-death": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-099-attach-wa-coherent": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-100-footer-label": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-104-chose-roundtrip": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-105-foreground-subagent-of-live-owner": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-106-crossproject-strip": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-107-image-staleness": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:bug-108-playwright-pin": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-142-busy-flag": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-142-loadmore-race": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-146-conventions-inject": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-150-adversarial": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-150-load-window-queue": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-152-browser-degrades": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-154-socket-consent-wording": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-156-publish-branch": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-157-container-close-live-work": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:bug-157-container-scripted-kill": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:bug-157-proc-classify": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-157-woken-turn-and-revival": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-162-git-sync-stuck": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-162-netgit-orphan": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-164-user-newlines": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-166-decision-composer": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-168-briefing-user-words": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-173-grant-aware-shim": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-174-denial-wording": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-175": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-176-devnull-redirect": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-177-hook-errors": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-180-selection-no-reorder": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-183-css-tokens": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-184-ledger-truthful-outcome": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-186-diff-strip": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-189-sandbox-preflight": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-190-host-admission": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-190-reader-siblings": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-192-stop-hook-race-and-length": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-193-list-fold": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-194-palette-project-select": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-195-new-session-nav": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-196-matrix": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:bug-196-provider-lock": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:bug-202-store-dataloss": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-203-open-continuation": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-203-toggle-race": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-203-writepath-race": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-214-218-base-lifecycle": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:bug-215-r2-container-fork-codex-misclassify": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-215-r3-memory-carryover": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-216-sweep-ownership": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:bug-217-queued-message-strand": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-227-self-target-refusal": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-230-fifo-special-file": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-230-nested-shim-ownership": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-231-one-decision": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-234-reading-view-full-text": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-234-single-authority": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-236-code-value-precision": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-237-revived-agent-session-visual": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-242-restart-secret-rebake": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-245-incremental-count": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-245-r3-fold": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-246-dock-controls": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-248-tag-fold": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-249-gate-nonblocking": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-251-table-after-leadin": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-252-deeplink-live-session": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-254-container-heal": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:bug-254-cred-atomicity": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-254-r7": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-254-r9": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-254-reconciler-unknown": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-256-hard-stop-decider": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-257-answer-note-travels": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-259-browser": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:bug-259-decide-gate-own": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-261-gate-failed-refusal": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:bug-263-withdraw": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:bug-forkbar-direction": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-070-seat-ranking": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-070-user-brief-window": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-090-followup": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-091-renderer": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-096-codex-bypass": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-101-slide-panels": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-102-dispatch-broker": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-102-entitlement": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-102-static": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-106-board-path": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-106-cleanup-safety": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-106-layout-independence": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-106-onboard-orchard-layout": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-106-readers": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-110-authoring-guard": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-111-harvest": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-112-services": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-113-system-prompt-stable": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-116-provider-usage": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:feat-118-global-defaults": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-118-marks": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-118-ui": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-126-e2e": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-126-requests-store": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-129-file-lock": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-132-session-config": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-132-ui": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-135-active-e2e": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-135-codex-active-e2e": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-135-git-shim": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-137-138-enforcement": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-139-http": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-139-scopes": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-144-claude-mirror": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-146-settings-content": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-146-settings-polish": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-146-settings-rows": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-146-settings-shell": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-151-container": {
+      "tier": "host-live",
+      "why": "exercises a running container; no static docker signal — excluded from default plan for safety"
+    },
+    "verify:auto:feat-151-http": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-151-runtime-update": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-153-board-grid": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-155-container-ui": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-155-dockerfile": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-155-dockerfile-ui": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-155-image-env-policy": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-155-prebuilt-lockdown": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-155-workspace-root": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:feat-156-leak-gate-own-project": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-157-base-recreate-under-live": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-157-lifecycle": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-157-policy": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:feat-157-server": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-158-docker-sandbox": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:feat-159-settings-controls": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-164-identity": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-164-self-grant": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:feat-164-single-authority": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-166-answer-binding": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-166-board-tool-decide": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-166-decide-card-browser": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-166-fenced-answer-warn": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-166-typed-answer": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-166-typed-answer-browser": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-168-close-session": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-169-outgoing-scope": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-171-mobile": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-175-grant-rebuild-unit": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-184-delegation": {
+      "tier": "host-live",
+      "why": "live service / CLI / network / systemctl / :4317"
+    },
+    "verify:auto:feat-189": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-190": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-190-matrix": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-190-r10": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-190-r11": {
+      "tier": "scratch-server",
+      "why": "boots an isolated scratch server"
+    },
+    "verify:auto:feat-190-r13": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-190-r14": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-190-registry": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:feat-190-ui": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:feat-gpu-env-mem": {
+      "tier": "docker-sandbox",
+      "why": "creates/sweeps Docker objects"
+    },
+    "verify:auto:git-branch-switch": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:gitview-async-token": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:gitview-guard-retention": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:last-user-message-at": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:leak-write-guard": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:msg-timestamp-hover": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:openai-model-inheritance": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:session-recency": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:session-reorder-durable": {
+      "tier": "browser",
+      "why": "launches a real browser (CDP/Brave/chromium)"
+    },
+    "verify:auto:session-reorder-usermsg": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:store-io": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    },
+    "verify:auto:verification-scoping-reach": {
+      "tier": "pure",
+      "why": "no server/browser/docker/network signal"
+    }
+  }
+}

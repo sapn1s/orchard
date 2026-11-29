@@ -1635,6 +1635,38 @@
       "verify_mode": "mixed-state",
       "same_provider": true,
       "fallback_reason": "same-provider-requested"
+    },
+    {
+      "id": "FEAT-126",
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "ee1d0ee5-63ad-44fd-be63-ad5c192db4da",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:49:29.563Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "d2aca88bb14362a3df8b89b9767757ecec4fd35c8cf190435c50b5c4f9aee5f8",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
+    },
+    {
+      "id": "FEAT-126",
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "a1c529cd-2118-4ad7-8b37-33adf2722860",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:55:28.875Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "6b4b113b49d0f172e2ee3b017133b30d8910d887fab6cbb39b9afc039e9bad0b",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
     }
   ]
 }

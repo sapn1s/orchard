@@ -148,6 +148,12 @@ export interface OutboxRow {
    */
   uuid?: string;
   /**
+   * BUG-302 r3 — identities this row USED to carry before the user edited it (see `uuid`). A later request under one
+   * of them (a replay of the pre-edit send under a fresh nonce: another tab, a requeue) is this row — the user replaced
+   * those words — never a second row that would send the words the user edited away.
+   */
+  retiredUuids?: string[];
+  /**
    * FEAT-218 — the SERVER composed this row's text (a decision-answer relay, an access request): made with no
    * sender. Kept through an edit (which re-stamps `from`), so such a row never enters the chat ledger as typed.
    */
@@ -777,7 +783,7 @@ export function createOutboxRow(sid: string, req: CreateRequest): { row: OutboxR
   const msgUuid = validMessageUuid(req.uuid) ? req.uuid.toLowerCase() : undefined;
   if (msgUuid && !req.discard) {
     for (const r of box.rows.values()) {
-      if (!r.duplicateOf && r.uuid === msgUuid) return { row: r, created: false, view: view(box) };
+      if (!r.duplicateOf && (r.uuid === msgUuid || r.retiredUuids?.includes(msgUuid))) return { row: r, created: false, view: view(box) };
     }
   }
   const now = Date.now();
@@ -844,8 +850,10 @@ export function editOutboxRow(sid: string, id: string, text: unknown, from?: Sen
   const box = boxOf(sid);
   const row = mutable(box, id, 'edit', ['queued', 'uncertain', 'failed']);
   // BUG-302 — edited words are a NEW message: the old identity (which may already be in the session) goes with them.
-  const { from: _was, uuid: _id, ...rest } = row;
-  append(box, [{ ...rest, text, ...(from ? { from } : {}), updatedAt: Date.now() }]);
+  // r3: …but is remembered as RETIRED, so a replay of the pre-edit send folds into this row instead of re-creating it.
+  const { from: _was, uuid: _id, retiredUuids: _old, ...rest } = row;
+  const retired = [...(row.retiredUuids ?? []), ...(row.uuid ? [row.uuid] : [])];
+  append(box, [{ ...rest, text, ...(from ? { from } : {}), ...(retired.length ? { retiredUuids: retired } : {}), updatedAt: Date.now() }]);
   crashPoint('edited');
   return view(box);
 }

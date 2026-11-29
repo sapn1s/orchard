@@ -5,15 +5,15 @@
   "title": "Verify a frozen copy of each ticket and commit exactly that",
   "summary": "Lanes share one uncommitted tree, so a verifier sees every ticket's edits and a later lane can revert a finished fix before it is verified. Freeze each ticket's files into a hashed candidate, verify it, bind the verdict to the hash, and commit exactly the frozen bytes; any later change invalidates the verdict.",
   "impact_if_we_wait": "Verifiers keep hand-building isolated copies (86 of 211 verify lanes in 30 days), a whole-file restore can again turn a finished fix into a false BROKEN (BUG-224 cost about an hour), and commits keep mixing verified and broken tickets because nobody can split a shared file.",
-  "current_need": "Shadow-repo pilot REMOVED by user decision (2026-10-13); candidate tools kept. Next: the user deletes the leftover ~/.local/state/claude-station/shadow/ (listed in the body) and an independent verify of the removal.",
+  "current_need": "Decision answered by the user (A, 2026-10-11; shadow pilot removed 2026-10-13). Remaining: an independent verify of the removal (agent). Optional user chore: delete the 15G leftover ~/.local/state/claude-station/shadow/ (listed in the body).",
   "severity": "high",
   "area": "lane process and commit workflow",
   "reported": "2026-10-07",
   "reported_by": "agent",
-  "owner": "you",
+  "owner": "agent",
   "work_state": "in_verification",
-  "human_action": "decide",
-  "updated": "2026-10-14",
+  "human_action": "none",
+  "updated": "2026-11-29",
   "decision": {
     "id": "102eac2d-bfd1-4624-9fff-df3e4329d40c",
     "mode": "single",
@@ -1170,3 +1170,6 @@ The core tools keep their recorded verdicts and accepted residuals (see the Acti
 
 ### 2026-10-14 — worker (BUG-259 fixing r1)
 - **Note:** Correction: the Owner cell is back on 👤. board:check requires 👤 while the record still says human_action decide, and settling that record is outside BUG-259. The earlier note's 'stale drift' stands as an observation only; nothing else changed.
+
+### 2026-11-29 — worker (decision-triage lane, 2026-11-29)
+- **Note:** Decision triage: the card was answered by the user (A, 2026-10-11) but human_action stayed decide, so it kept showing as awaiting the user. Open items: independent verify of the shadow removal (agent work), and the leftover 15G shadow dir, which stays a user chore because deleting it is irreversible and it holds iv-B-* run logs; it blocks nothing. human_action decide->none, owner agent.

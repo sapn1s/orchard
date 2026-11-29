@@ -5,41 +5,71 @@
   "title": "Browser automation tooling was downloaded fresh at every session start",
   "summary": "Starting a session with browser automation enabled pulled its helper program from the public package registry over the network, resolving a moving version tag each time. That program is now a fixed version installed once and run from disk, so session start fetches nothing and works offline. Whether the container image should carry a browser is still open.",
   "impact_if_we_wait": "Every opted-in session start trusts whatever the registry serves that moment, and sessions cannot start offline. Bounded: only browser automation is affected, no stored project data is at risk, and the equivalent work for the code-navigation tool already shipped.",
-  "current_need": "Decide how a container session gets a browser. The code fix is committed and confirmed working on the live machine; only the decision remains.",
+  "current_need": "No build. If a container session is ever reported unable to navigate, reopen and bake a browser (A)",
   "severity": "high",
   "area": "Session tool provisioning",
   "reported": "2026-08-18",
   "reported_by": "agent",
-  "owner": "agent",
+  "owner": "unassigned",
   "work_state": "open",
-  "human_action": "decide",
-  "updated": "2026-08-20",
-  "decision": {
-    "mode": "single",
-    "question": "Should the container image carry a browser, or must a container session be pointed at an existing one?",
-    "options": [
-      {
-        "key": "A",
-        "label": "Bake a browser into the image",
-        "what_changes": "The container image ships a browser, so navigation works in a container with no extra setup.",
-        "benefit": "A container session can drive a real page immediately, with nothing to configure.",
-        "cost": "The image grows substantially, and a browser choice must be made and then maintained.",
-        "why_not_obvious": "A browser inside the image becomes one more thing to keep current, and a stale one fails in ways nobody attributes to the image."
+  "human_action": "none",
+  "updated": "2026-11-29",
+  "decision": null,
+  "decision_history": [
+    {
+      "id": "04dc80dd-4625-4bcf-a9e3-b0511240a2c5",
+      "asked_on": "2026-08-20",
+      "question": "Should the container image carry a browser, or must a container session be pointed at an existing one?",
+      "mode": "single",
+      "options_keys": [
+        "A",
+        "B"
+      ],
+      "chosen": "B",
+      "chosen_on": "2026-11-29",
+      "chosen_by": "agent",
+      "note": "Decided by the agent (worker (decision-triage lane, 2026-11-29)), not by you — judgement: Engineering option, no hard stop: the fix is committed and live; B is the status quo (no image growth, no browser to maintain), reversible, and the card itself says the setup burden only matters if container sessions navigate, which no one has reported needing",
+      "owned": {
+        "by": "worker (decision-triage lane, 2026-11-29)",
+        "basis": "judgement",
+        "ref": null,
+        "why": "Engineering option, no hard stop: the fix is committed and live; B is the status quo (no image growth, no browser to maintain), reversible, and the card itself says the setup burden only matters if container sessions navigate, which no one has reported needing",
+        "on": "2026-11-29",
+        "next": "No build. If a container session is ever reported unable to navigate, reopen and bake a browser (A)",
+        "handoff": null,
+        "prior": {
+          "human_action": "decide",
+          "work_state": "open",
+          "current_need": "Decide how a container session gets a browser. The code fix is committed and confirmed working on the live machine; only the decision remains."
+        }
       },
-      {
-        "key": "B",
-        "label": "Point sessions at an existing browser",
-        "what_changes": "A container session names a browser already available through two settings, and nothing is added to the image.",
-        "benefit": "The image stays small and no browser has to be tracked or updated.",
-        "cost": "Every container user must set this up before navigation works at all.",
-        "why_not_obvious": "The failure appears only on first navigation, long after the setup step was skipped."
+      "snapshot": {
+        "mode": "single",
+        "question": "Should the container image carry a browser, or must a container session be pointed at an existing one?",
+        "options": [
+          {
+            "key": "A",
+            "label": "Bake a browser into the image",
+            "what_changes": "The container image ships a browser, so navigation works in a container with no extra setup.",
+            "benefit": "A container session can drive a real page immediately, with nothing to configure.",
+            "cost": "The image grows substantially, and a browser choice must be made and then maintained.",
+            "why_not_obvious": "A browser inside the image becomes one more thing to keep current, and a stale one fails in ways nobody attributes to the image."
+          },
+          {
+            "key": "B",
+            "label": "Point sessions at an existing browser",
+            "what_changes": "A container session names a browser already available through two settings, and nothing is added to the image.",
+            "benefit": "The image stays small and no browser has to be tracked or updated.",
+            "cost": "Every container user must set this up before navigation works at all.",
+            "why_not_obvious": "The failure appears only on first navigation, long after the setup step was skipped."
+          }
+        ],
+        "recommendation": null,
+        "recommendation_reason": null,
+        "prerequisite": "Establish how often container sessions actually navigate rather than only listing available actions. If navigation is rare, the setup burden falls on almost nobody."
       }
-    ],
-    "recommendation": null,
-    "recommendation_reason": null,
-    "prerequisite": "Establish how often container sessions actually navigate rather than only listing available actions. If navigation is rare, the setup burden falls on almost nobody."
-  },
-  "decision_history": [],
+    }
+  ],
   "success_criteria": [
     "Session start launches a program already on disk and reaches no network",
     "The launched version matches the recorded pin exactly",
@@ -416,3 +446,6 @@ tool to render, and handoff item 3 (`provision-tools.mjs --install` on the live 
 
 Scope of this pass: read-only checks plus this ticket's own text. No code touched, no scratch server,
 no container, `:4317` and the service untouched.
+
+### 2026-11-29 — worker (decision-triage lane, 2026-11-29)
+- **Decided by agent (own):** Decided by the agent, not by you. Basis: judgement. Chose: B. Why: Engineering option, no hard stop: the fix is committed and live; B is the status quo (no image growth, no browser to maintain), reversible, and the card itself says the setup burden only matters if container sessions navigate, which no one has reported needing. Next: No build. If a container session is ever reported unable to navigate, reopen and bake a browser (A). You can reopen this decision from the ticket view.

@@ -5,15 +5,15 @@
   "title": "Git-write guard refuses writes in throwaway scratch repos",
   "summary": "The agent git-write guard (FEAT-108 hook + FEAT-135 shim) decides by verb only and never resolves which repository a write targets, so commits in scratch and fixture repos that verify scripts build are refused, despite the CONVENTIONS exception.",
   "impact_if_we_wait": "Every verification needing a scratch repo breaks or gets contorted: verify:wa-selfmaintain fails 12/43 (T7/T8), FEAT-170 had to run in the Docker sandbox, a clean-room fixture could not be built.",
-  "current_need": "Decide whether agent lanes keep direct Docker access (host root): A keep + runner, B confine sandbox projects, C confine all. The confined runner is built.",
+  "current_need": "Decision answered by the user (A, 2026-10-08). Remaining is agent work: an independent verify of the confined runner and refusal copy on committed bytes.",
   "severity": "high",
   "area": "agent git-write enforcement / scratch repos",
   "reported": "2026-10-07",
   "reported_by": "agent",
-  "owner": "you",
+  "owner": "agent",
   "work_state": "in_verification",
-  "human_action": "decide",
-  "updated": "2026-10-14",
+  "human_action": "none",
+  "updated": "2026-11-29",
   "decision": {
     "id": "a3850757-b019-48cc-bb0a-edabf9406acc",
     "mode": "single",
@@ -486,3 +486,6 @@ Additive. A new module plus one branch in `resolveGitShim`, behind fail-closed r
 - **Verified:** `node scripts/verify-feat-108-git-write-block.mjs` PASS 240/0/1 (was 237; +1 new assertion `refusal points scratch/throwaway git at the confined runner`, checking `npm run confined` + `confined-run.mjs` + `scratch`; the 3 prior refusal assertions still hold since lines were only added). Confirmed the live message contains the confined lines via a direct import. `npm run gate` exit 0 (leak-gate + typecheck, read unpiped).
 - **Files (unstaged):** scripts/lib/git-write-policy.mjs, scripts/verify-feat-108-git-write-block.mjs, docs/bugs/BUG-240-git-write-guard-refuses-writes-in-throwaway-scra.md.
 - **Open:** nothing for this follow-up. Ticket's decision state unchanged (no code/decision axis touched beyond the refusal copy). Symptom of a deeper design flaw? no — documentation/discoverability gap in one message string.
+
+### 2026-11-29 — worker (decision-triage lane, 2026-11-29)
+- **Note:** Decision triage: the card was answered by the user on 2026-10-08 (A, keep Docker access, document the residual) but human_action stayed decide, so it kept showing as awaiting the user. Nothing here is the user's any more; the open item is verification owed (agent). human_action decide->none, owner agent.

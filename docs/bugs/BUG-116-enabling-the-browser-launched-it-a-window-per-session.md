@@ -5,49 +5,80 @@
   "title": "Enabling the stealth browser opened a window for every session",
   "summary": "Sessions with the stealth browser enabled now launch Chrome only when a browser tool is actually called. Previously a headful window appeared on the first message of every session and lingered until an idle timeout. A repro suite drove the pre-fix wiring, saw the browser appear, and passes against the fix. Container projects were deliberately left eager.",
   "impact_if_we_wait": "Container-isolated projects keep opening an unused logged-in browser per project, costing memory and leaving a visible window. Bounded: sessions that use the browser work correctly either way, no user data is lost, and the daemon's idle timeout still reclaims it.",
-  "current_need": "Decide whether to make container isolation lazy through an adapter change or a host-side proxy, or close the ticket with container left eager.",
+  "current_need": "Verification owed under ARCH-007 (independent clean-room verify of the lazy browser lifecycle), then close BUG-116 with it",
   "severity": "medium",
   "area": "Stealth browser startup",
   "reported": "2026-08-19",
   "reported_by": "user",
-  "owner": "you",
+  "owner": "unassigned",
   "work_state": "in_progress",
-  "human_action": "decide",
-  "updated": "2026-08-19",
-  "decision": {
-    "mode": "single",
-    "question": "Should container isolation also become lazy, or stay eager as it is today?",
-    "options": [
-      {
-        "key": "A",
-        "label": "Add a lazy mode to the adapter",
-        "what_changes": "The adapter stops opening the browser when its daemon starts and opens it on the first tool call instead.",
-        "benefit": "Both isolation modes stop opening an unwanted browser, from one small change.",
-        "cost": "The change lands in a separate repository and needs its own proof before this ticket can close.",
-        "why_not_obvious": "Every project using that adapter inherits the new startup order, including ones nobody here tests."
+  "human_action": "none",
+  "updated": "2026-11-29",
+  "decision": null,
+  "decision_history": [
+    {
+      "id": "8de87bcb-77f0-4937-b97f-98aa01a2fbfe",
+      "asked_on": "2026-08-19",
+      "question": "Should container isolation also become lazy, or stay eager as it is today?",
+      "mode": "single",
+      "options_keys": [
+        "A",
+        "B",
+        "C"
+      ],
+      "chosen": "A",
+      "chosen_on": "2026-11-29",
+      "chosen_by": "agent",
+      "note": "Decided by the agent (worker (decision-triage lane, 2026-11-29)), not by you — settled: Already decided and built: ARCH-007 chose A (laziness moved into the adapter, user choice 2026-08-25) and covers container sessions; this card predates that and was never retired",
+      "owned": {
+        "by": "worker (decision-triage lane, 2026-11-29)",
+        "basis": "settled",
+        "ref": "ARCH-007",
+        "why": "Already decided and built: ARCH-007 chose A (laziness moved into the adapter, user choice 2026-08-25) and covers container sessions; this card predates that and was never retired",
+        "on": "2026-11-29",
+        "next": "Verification owed under ARCH-007 (independent clean-room verify of the lazy browser lifecycle), then close BUG-116 with it",
+        "handoff": null,
+        "prior": {
+          "human_action": "decide",
+          "work_state": "in_progress",
+          "current_need": "Decide whether to make container isolation lazy through an adapter change or a host-side proxy, or close the ticket with container left eager."
+        }
       },
-      {
-        "key": "B",
-        "label": "Add a host-side activation proxy",
-        "what_changes": "The station keeps a stand-in listener in place and starts the real daemon only when a container first connects.",
-        "benefit": "It stays entirely inside this project, so nothing external has to be released.",
-        "cost": "It adds a long-lived helper process on a path that already has fragile mount and permission rules.",
-        "why_not_obvious": "A stand-in that answers before the real service is ready can hand a container a connection that then dies."
-      },
-      {
-        "key": "C",
-        "label": "Leave container isolation eager",
-        "what_changes": "Nothing further is built, and container projects keep opening the browser at session start.",
-        "benefit": "No further work, and the mode people use most is already fixed.",
-        "cost": "A logged-in browser keeps opening for container sessions that never ask for one.",
-        "why_not_obvious": "Three cheaper shortcuts were already tried and rejected, so the cost does not shrink on its own."
+      "snapshot": {
+        "mode": "single",
+        "question": "Should container isolation also become lazy, or stay eager as it is today?",
+        "options": [
+          {
+            "key": "A",
+            "label": "Add a lazy mode to the adapter",
+            "what_changes": "The adapter stops opening the browser when its daemon starts and opens it on the first tool call instead.",
+            "benefit": "Both isolation modes stop opening an unwanted browser, from one small change.",
+            "cost": "The change lands in a separate repository and needs its own proof before this ticket can close.",
+            "why_not_obvious": "Every project using that adapter inherits the new startup order, including ones nobody here tests."
+          },
+          {
+            "key": "B",
+            "label": "Add a host-side activation proxy",
+            "what_changes": "The station keeps a stand-in listener in place and starts the real daemon only when a container first connects.",
+            "benefit": "It stays entirely inside this project, so nothing external has to be released.",
+            "cost": "It adds a long-lived helper process on a path that already has fragile mount and permission rules.",
+            "why_not_obvious": "A stand-in that answers before the real service is ready can hand a container a connection that then dies."
+          },
+          {
+            "key": "C",
+            "label": "Leave container isolation eager",
+            "what_changes": "Nothing further is built, and container projects keep opening the browser at session start.",
+            "benefit": "No further work, and the mode people use most is already fixed.",
+            "cost": "A logged-in browser keeps opening for container sessions that never ask for one.",
+            "why_not_obvious": "Three cheaper shortcuts were already tried and rejected, so the cost does not shrink on its own."
+          }
+        ],
+        "recommendation": "A",
+        "recommendation_reason": "It removes the cause rather than working around it, and is small enough to revert on its own if the new startup order misbehaves.",
+        "prerequisite": "Establish whether the adapter can be changed and released from here. If it cannot, the choice is only between the proxy and leaving it alone."
       }
-    ],
-    "recommendation": "A",
-    "recommendation_reason": "It removes the cause rather than working around it, and is small enough to revert on its own if the new startup order misbehaves.",
-    "prerequisite": "Establish whether the adapter can be changed and released from here. If it cannot, the choice is only between the proxy and leaving it alone."
-  },
-  "decision_history": [],
+    }
+  ],
   "success_criteria": [
     "A session that calls no browser tool starts no browser processes",
     "Listing the available tools starts nothing",
@@ -966,3 +997,6 @@ platform where the exclusion set's reasoning is wrong.
 
 ### 2026-08-25 — build lane
 - **ARCH-007 follow-up:** Its verifier is retired. ARCH-007 landed option A: laziness moved into the adapter, so the 648-line station relay this ticket built is deleted and scripts/verify-bug-116-lazy-browser.mjs went with it — roughly 40 of its 56 checks policed relay framing, correlation and signal handling for code that no longer exists. The behaviour this ticket actually cared about is now proven by scripts/verify-arch-007-lazy-browser.mjs (83/83), which carries forward its two load-bearing sections: the real-server end-to-end direct session that opens no window, and a live must-fail control. Both are stronger there — the control now runs the pre-change daemon out of the adapter's own git history, and the end-to-end is repeated for CONTAINER isolation, which is the shape this ticket's fix never covered and where the user kept seeing the window. regressed-from: BUG-116 (its fix was correct for direct and left container eager).
+
+### 2026-11-29 — worker (decision-triage lane, 2026-11-29)
+- **Decided by agent (own):** Decided by the agent, not by you. Basis: settled (ARCH-007). Chose: A. Why: Already decided and built: ARCH-007 chose A (laziness moved into the adapter, user choice 2026-08-25) and covers container sessions; this card predates that and was never retired. Next: Verification owed under ARCH-007 (independent clean-room verify of the lazy browser lifecycle), then close BUG-116 with it. You can reopen this decision from the ticket view.

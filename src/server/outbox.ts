@@ -106,6 +106,8 @@ export interface OutboxRow {
   attachments?: AttachmentRef[];
   /** FEAT-197 — the device that queued it (display only; never in composeOutboxPrompt). */
   from?: SenderTag;
+  /** BUG-313 r11 — a start row minted by the USER's WS start (caller provenance); Send again may then seal the birth record. */
+  userCaller?: true;
   /** `queued`: typed while Claude was working. `direct`: a typed send the session could not take at once. */
   origin: 'queued' | 'direct';
   state: OutboxState;
@@ -981,6 +983,8 @@ export interface StartRowRequest {
   templateIds: string[] | null;
   /** FEAT-197 r3 — who sent it (the connection's server-derived sender), so Send again keeps its caption. */
   from?: SenderTag;
+  /** BUG-313 r11 — the server's caller-provenance verdict at the start (never a client field). */
+  userCaller?: boolean;
 }
 
 /**
@@ -1002,6 +1006,7 @@ export function mintStartRow(req: StartRowRequest, { watched = false }: { watche
     text: req.text,
     ...(req.attachments && req.attachments.length ? { attachments: req.attachments } : {}),
     ...(req.from ? { from: req.from } : {}), // FEAT-197 r3
+    ...(req.userCaller === true ? { userCaller: true as const } : {}), // BUG-313 r11
     origin: 'direct',
     state: 'sending',
     reason: null,
@@ -1080,11 +1085,11 @@ export interface StartsView {
 }
 
 /** The one live row of a start box (the pump's Send again needs its id and attempt to settle a late init). */
-export function startRowOf(sid: string): { id: string; attempt: number; from?: SenderTag } | null {
+export function startRowOf(sid: string): { id: string; attempt: number; from?: SenderTag; userCaller?: true } | null {
   const box = boxes.get(sid);
   if (!box || !isStartBox(sid)) return null;
   const r = [...box.rows.values()].find((x) => !x.duplicateOf);
-  return r ? { id: r.id, attempt: r.attempt ?? 1, ...(r.from ? { from: r.from } : {}) } : null;
+  return r ? { id: r.id, attempt: r.attempt ?? 1, ...(r.from ? { from: r.from } : {}), ...(r.userCaller === true ? { userCaller: true as const } : {}) } : null;
 }
 
 /** Every first message of this project the user must act on or watch (dock), and the ones that just finished. */

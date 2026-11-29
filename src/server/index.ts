@@ -43,7 +43,7 @@ import * as gitcli from './git.ts';
 // only (see git-grant-store.mjs): the ONLY mutator is these user-driven routes,
 // so an agent cannot plant a grant by writing config or exporting an env var.
 import { grantGitWrite, revokeGitWrite, grantView, listGitWrites, setGitWriteAuditSink, confirmGitWrite, setPermanentGrantSource, permanentGrantOf, timedGrantView, recordCrossRepoReach, crossRepoReachFor, setCrossRepoReachSink, loadCrossRepoReach, isFixtureReach } from '../../scripts/lib/git-grant-store.mjs';
-import { requireUserCaller } from './caller-provenance.ts';
+import { isUserCaller, requireUserCaller } from './caller-provenance.ts';
 import { enrollPairing, listPairings, revokePairing } from './device-pairing.ts';
 import { handleDelegationRoute } from './delegations.ts'; // FEAT-184
 import { grantBindingOf, bindingHolds, resolvedRemotesOf } from '../../scripts/lib/repo-identity.mjs';
@@ -7051,6 +7051,7 @@ function runNewSessionStart(a: {
   attachments?: AttachmentRef[]; // FEAT-177 — first-turn attachments
   firstUuid?: string; // BUG-278 — the first turn's client identity uuid
   firstFrom?: SenderTag; // FEAT-197 r3 — the first turn's sender; the session records it at init
+  birthRecordAllowed?: boolean; // BUG-313 r11 — only a USER's start seals the birth settings record
   instructions?: { templateId: string; enabled: boolean }[];
   overrides?: Parameters<typeof startSession>[0]['overrides'];
   /** BUG-255 r4 — the new session's account pick, its initial binding (never an override). */
@@ -7090,6 +7091,7 @@ function runNewSessionStart(a: {
     firstAttachments: a.attachments, // FEAT-177
     firstUuid: a.firstUuid, // BUG-278
     ...(a.firstFrom ? { firstFrom: a.firstFrom } : {}), // FEAT-197 r3
+    birthRecordAllowed: a.birthRecordAllowed === true, // BUG-313 r11
     instructions: a.instructions,
     overrides: a.overrides,
     ...(a.initialBinding ? { initialBinding: a.initialBinding } : {}),
@@ -7245,7 +7247,7 @@ const outboxWiring: OutboxWiring = {
       // detach only when it was the last): a client that joined meanwhile keeps its stream.
       const handSink: EventSink = () => {};
       // FEAT-197 r3 — Send again keeps the first message's sender (stored on its start row).
-      const run = runNewSessionStart({ project, prompt, attachments, instructions, overrides: split.overrides, initialBinding: split.initialBinding, onEvent: handSink, startRow: row ? { box: sid, id: row.id, attempt: row.attempt } : null, ...(row?.from ? { firstFrom: row.from } : {}), settle: false });
+      const run = runNewSessionStart({ project, prompt, attachments, instructions, overrides: split.overrides, initialBinding: split.initialBinding, onEvent: handSink, startRow: row ? { box: sid, id: row.id, attempt: row.attempt } : null, ...(row?.from ? { firstFrom: row.from } : {}), birthRecordAllowed: row?.userCaller === true /* BUG-313 r11 */, settle: false });
       let startedUuid: string | undefined;
       try { const sess = await run.session; startedUuid = sess.firstUuid ?? undefined; sess.detachSink(handSink); } catch { /* the outcome says what happened */ }
       const out = await run.outcome;
@@ -8248,6 +8250,10 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             handoffMode = 'replay-text';
             if (sourceProvider) continuation = { sessionId: srcId, provider: sourceProvider };
           }
+          // BUG-313 r11 (IV mx1fjj3f) — WHO launched it, by caller provenance (never a client field).
+          // A WS start has no requireUserCaller (an agent may launch a session), but only the
+          // user's launch may seal its explicit permissionMode into the per-session record.
+          const userStart = isUserCaller(req, { allowPaired: true });
           let startRow: { box: string; id: string; attempt: number } | null = null;
           if (!cmd.resumeSessionId && ((typeof cmd.prompt === 'string' && cmd.prompt.trim()) || startAttachments.length)) {
             try {
@@ -8259,6 +8265,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
                 overrides: rawWithPick && typeof rawWithPick === 'object' && !Array.isArray(rawWithPick) ? rawWithPick as Record<string, unknown> : null,
                 templateIds: Array.isArray(cmd.templateIds) ? cmd.templateIds.filter((x): x is string => typeof x === 'string') : null,
                 from: sender, // FEAT-197 r3 — Send again keeps the caption
+                userCaller: userStart, // BUG-313 r11 — the server's caller verdict, for Send again
               }, { watched: true });
               startBoxes.push(startRow.box);
             } catch (err) {
@@ -8275,6 +8282,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               ...(continuation ? { continuedFrom: continuation, handoffMode } : {}), // FEAT-120
               firstUuid: startUuid, // BUG-278
               firstFrom: sender, // FEAT-197 r3 — tagged by the session at init, when its id exists
+              birthRecordAllowed: userStart, // BUG-313 r11
               // FEAT-175: a start waiting for a git-grant container rebuild is dropped before admission if this socket closes.
               abandoned: () => closedEarly,
               startRow, settle: true,
@@ -8289,6 +8297,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               resumeSessionId: cmd.resumeSessionId,
               fork: cmd.fork,
               resumeEncodedDir: cmd.resumeEncodedDir,
+              birthRecordAllowed: userStart, // BUG-313 r11 (a fork is a fresh launch)
               instructions,
               overrides,
               ...(initialBinding ? { initialBinding } : {}),

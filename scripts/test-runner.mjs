@@ -96,7 +96,7 @@ const timeoutSec = Math.max(1, Number(val('timeout', '240')));
 let plan = Object.entries(manifest.suites)
   .filter(([, v]) => tiers.includes(v.tier))
   .filter(([name]) => !only || name.includes(only))
-  .map(([name, v]) => ({ name, tier: v.tier, timeoutSec: v.timeoutSec }));
+  .map(([name, v]) => ({ name, tier: v.tier, timeoutSec: v.timeoutSec, discovered: !!v.discovered, file: v.file }));
 
 if (plan.some((p) => p.tier === 'broken')) {
   // broken suites are reported but not executed
@@ -126,7 +126,12 @@ function runOne(suite) {
     const started = Date.now();
     const logPath = path.join(LOGS, `${suite.name.replace(/[:/]/g, '_')}.log`);
     const out = fs.createWriteStream(logPath);
-    const child = spawn('npm', ['run', '-s', suite.name], {
+    // FEAT-191 — a glob-discovered suite (no package.json line) runs by `node <file>`; a registered
+    // one runs through its npm script exactly as before.
+    const [cmd, cmdArgs] = suite.discovered && suite.file
+      ? ['node', [path.join(ROOT, suite.file)]]
+      : ['npm', ['run', '-s', suite.name]];
+    const child = spawn(cmd, cmdArgs, {
       cwd: ROOT, env: process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.pipe(out);

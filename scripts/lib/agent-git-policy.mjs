@@ -39,6 +39,8 @@ import { parseGlobals } from './git-target.mjs';
 import { scratchRoot } from './scratch.mjs';
 import { repoIdentityOf, resolvedRemotesOf, sameRepository } from './repo-identity.mjs';
 import { parseRemote } from './remote-url.mjs';
+import { hooksPathOverrideOffender, hooksPathRefusalText } from './hooks-path-guard.mjs';
+import { refAccountingDir } from './ref-accounting.mjs';
 
 let hostBuiltins; // undefined = not computed; null = unavailable
 /** git's builtins on the HOST (`git --list-cmds=builtins`), cached; null when git cannot say. */
@@ -124,13 +126,52 @@ export function normalizeRelease(raw) {
   };
 }
 
+/* ───────────────────────── FEAT-191 — branch mode (the pilot grant) ─────────────────────────
+ * `settings.gitWrite.branchMode = { enabled, providers, agentLand, pilot }`. DEFAULT OFF, written
+ * ONLY through the sealed, revision-gated user route (the git-page panel); agents cannot write it
+ * (the existing FEAT-164 self-grant protections guarantee that). It is an OVERLAY on the base grant
+ * (mode none/scoped/release). For the Orchard pilot the base grant is `none`: branch mode is the
+ * only thing letting a Claude lane write git, and only ever on its own ticket branch + worktree.
+ *
+ * `agentLand` is its OWN user-written field (plan review #8): agent-triggered landing onto local
+ * main is an explicit grant. `providers` scopes which runtimes get a worktree (claude only in the
+ * pilot). `pilot` marks it as the time-boxed pilot. Branch mode and release.opt_in are MUTUALLY
+ * EXCLUSIVE — refused at the write path (validatePolicyInput) and disabled on read (fail closed)
+ * when a stored record somehow carries both. */
+export const BRANCH_PROVIDERS_MAX = 10;
+export function normalizeBranchMode(raw) {
+  const off = Object.freeze({ enabled: false, providers: ['claude'], agentLand: false, pilot: false });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...off };
+  const providers = Array.isArray(raw.providers)
+    ? raw.providers.filter((p) => typeof p === 'string' && /^[a-z0-9_-]{1,32}$/.test(p)).slice(0, BRANCH_PROVIDERS_MAX)
+    : null;
+  return {
+    enabled: raw.enabled === true,
+    providers: providers && providers.length ? [...new Set(providers)] : ['claude'],
+    agentLand: raw.agentLand === true,
+    pilot: raw.pilot === true,
+  };
+}
+
+/** TRUE iff branch mode is active on this normalized policy (the single reader, ARCH-010). */
+export function branchModeActive(policy) {
+  return !!(policy && typeof policy === 'object' && policy.branchMode && policy.branchMode.enabled === true);
+}
+
+/** TRUE iff `provider` (a runtime id, e.g. 'claude') gets a ticket worktree under this policy. */
+export function branchModeCoversProvider(policy, provider) {
+  if (!branchModeActive(policy)) return false;
+  const list = policy.branchMode.providers || [];
+  return typeof provider === 'string' && list.includes(provider);
+}
+
 /**
  * THE normaliser. Any stored value (absent, null, legacy, torn) → a full policy:
- *   { mode, commit, push, scope, release, grantedAt, grantedVia, legacy }
+ *   { mode, commit, push, scope, release, branchMode, grantedAt, grantedVia, legacy }
  * Fail closed: anything that is not an explicit commit grant is mode 'none'.
  */
 export function normalizeGitWrite(raw) {
-  const none = { mode: 'none', commit: false, push: false, scope: null, release: normalizeRelease(null), repoOverrides: {}, grantedAt: null, grantedVia: null, legacy: false };
+  const none = { mode: 'none', commit: false, push: false, scope: null, release: normalizeRelease(null), branchMode: normalizeBranchMode(null), repoOverrides: {}, grantedAt: null, grantedVia: null, legacy: false };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return none;
   const legacy = raw.permanent === true && raw.commit === undefined;
   const commit = legacy || raw.commit === true;
@@ -154,6 +195,11 @@ export function normalizeGitWrite(raw) {
   const releaseMode = commit && hasExplicitOptIn && release.opt_in === true;
   // Keep the normalized release.opt_in consistent with the derived mode for downstream readers.
   release.opt_in = releaseMode;
+  // FEAT-191 — branch mode is an OVERLAY read off the stored record. It is mutually exclusive
+  // with release mode: if a stored record somehow carries both (the write path refuses it), branch
+  // mode is disabled on read (fail closed) so release semantics win and nothing is ambiguous.
+  const branchMode = normalizeBranchMode(raw.branchMode);
+  if (releaseMode && branchMode.enabled) branchMode.enabled = false;
   const base = {
     commit,
     // Push derivation UNCHANGED from FEAT-164 (migration safety): an existing commit grant
@@ -162,6 +208,7 @@ export function normalizeGitWrite(raw) {
     push: commit && (legacy || raw.push === true),
     scope,
     release,
+    branchMode,
     repoOverrides: normalizeRepoOverrides(raw.repoOverrides),
     grantedAt: typeof raw.grantedAt === 'string' ? raw.grantedAt : null,
     grantedVia: typeof raw.grantedVia === 'string' ? raw.grantedVia : null,
@@ -208,7 +255,7 @@ export function repoOverrideKey(target) {
  */
 export function validatePolicyInput(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'body must be an object' };
-  const allowed = new Set(['commit', 'push', 'scope', 'release', 'repoOverrides']);
+  const allowed = new Set(['commit', 'push', 'scope', 'release', 'repoOverrides', 'branchMode']);
   for (const k of Object.keys(body)) if (!allowed.has(k)) return { error: `unknown key "${k}"` };
   if (typeof body.commit !== 'boolean') return { error: 'commit must be true or false' };
   if (body.push !== undefined && typeof body.push !== 'boolean') return { error: 'push must be true or false' };
@@ -243,11 +290,24 @@ export function validatePolicyInput(body) {
     repoOverrides = normalizeRepoOverrides(body.repoOverrides);
   }
   const scope = typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : null;
+  // FEAT-191 — branchMode: the pilot overlay, written ONLY here (the sealed, revision-gated user
+  // route). Validated loosely, normalised, and REFUSED together with release opt-in (mutually
+  // exclusive: a project cannot both soft-release AND land ticket branches on main).
+  let branchMode;
+  if (body.branchMode !== undefined && body.branchMode !== null) {
+    if (typeof body.branchMode !== 'object' || Array.isArray(body.branchMode)) return { error: 'branchMode must be an object' };
+    const bk = new Set(['enabled', 'providers', 'agentLand', 'pilot']);
+    for (const k of Object.keys(body.branchMode)) if (!bk.has(k)) return { error: `unknown branchMode key "${k}"` };
+    for (const k of ['enabled', 'agentLand', 'pilot']) if (body.branchMode[k] !== undefined && typeof body.branchMode[k] !== 'boolean') return { error: `branchMode.${k} must be true or false` };
+    if (body.branchMode.providers !== undefined && (!Array.isArray(body.branchMode.providers) || body.branchMode.providers.some((p) => typeof p !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(p)))) return { error: 'branchMode.providers must be a list of short runtime ids' };
+    branchMode = normalizeBranchMode(body.branchMode);
+  }
+  if (branchMode && branchMode.enabled && release.opt_in === true) return { error: 'branchMode and release opt-in are mutually exclusive — a project cannot both soft-release and land ticket branches on main' };
   // FEAT-190 — DEFAULT-ON: when commits are granted and push is OMITTED, push defaults TRUE
   // ("if i grant, then i have granted … default should allow"). An explicit push:false is
   // honoured (the per-grant opt-OUT). push is always stored as an explicit boolean.
   const push = body.commit && (body.push === undefined ? true : body.push === true);
-  return { value: { commit: body.commit, push, scope, release, ...(repoOverrides ? { repoOverrides } : {}) } };
+  return { value: { commit: body.commit, push, scope, release, ...(repoOverrides ? { repoOverrides } : {}), ...(branchMode ? { branchMode } : {}) } };
 }
 
 /* ───────────── E2: the target-repo guard (decideByTarget, below) and its helpers */
@@ -434,12 +494,19 @@ function ownersOfNetworkKey(key, projects) {
  *                       with push granted MAY push (that is what release mode is for); the
  *                       standing push toggle still binds.
  */
-export function effectiveGitPermission({ policy, live = false, override = null, dstOverride = null, verb = 'commit', releasePush = false, scratch = false } = {}) {
+export function effectiveGitPermission({ policy, live = false, override = null, dstOverride = null, verb = 'commit', releasePush = false, scratch = false, branchMode = false } = {}) {
   const pol = policy && typeof policy === 'object' ? policy : { mode: 'none', push: false };
   const ov = override && typeof override === 'object' ? override : null;
   const dov = dstOverride && typeof dstOverride === 'object' ? dstOverride : null;
   const isPush = PUSH_VERBS.has(verb);
   const deny = (reason) => ({ commit: false, push: false, reason });
+  // FEAT-191 — mode `branch` is resolved HERE and ONLY here (ARCH-010 single mode authority). A
+  // branch-mode session's write is NEVER authorised by this grant derivation: it is governed
+  // entirely by the per-command/per-ref ticket-write policy (decideTicketWrite), which its three
+  // enforcement layers consult BEFORE this function is ever reached. If any path reaches this
+  // function with branchMode active, FAIL CLOSED with reason 'branch' — the plain grant lends a
+  // branch-mode session no commit/push of its own.
+  if (branchMode) return deny('branch');
   // FEAT-190 r13 — the per-repo opt-outs on BOTH the SOURCE and (for a push) the DESTINATION repo,
   // and the scratch/fixture status, are now ALL inputs to this ONE derivation (the two doors r12
   // found — a push INTO a session-opted-out destination, and a commit in a session-opted-out
@@ -640,6 +707,188 @@ function targetToplevelOf(t, tgt) {
   return null;
 }
 
+/* ═══════════════════════ FEAT-191 — decideTicketWrite: the ONE branch-mode rule ═══════════════════════
+ * ONE pure decision function, read by ALL THREE enforcement layers (ARCH-008/010 single definition):
+ *   1. the Bash hook + /api/git-shim/decide branch arm  (verb + resolved toplevel);
+ *   2. the reference-transaction git hook                (per-ref-update allow-list);
+ *   3. the pre-commit hook                               (HEAD + main-worktree + board-state paths);
+ *   plus the Edit/Write + Bash main-path guard           (a write PATH vs the worktree).
+ * Each layer passes the form it has; the function never does I/O (so it is unit-testable) — the
+ * caller resolves filesystem facts (realpaths, the active sequencer's head-name) and passes them in.
+ *
+ * `session` is the HOST-RECORDED binding (never the agent's claim):
+ *   { ticket, worktree (realpath), gitDir (realpath of this worktree's git dir),
+ *     commonDir (realpath of the main repo's git common dir), mainWorktree (realpath of main checkout) }
+ * Returns { allow, refusal: string|null, reason: 'branch-mode'|'branch-mode-push'|'branch-mode-ref'|null }.
+ * Fails CLOSED: an incomplete binding or an unrecognised form refuses. */
+
+/** The write verbs an agent MAY run in its own ticket worktree (positive allow-list, review #4). */
+export const BRANCH_WRITE_ALLOW = new Set(['add', 'rm', 'mv', 'restore', 'commit', 'reset', 'revert', 'cherry-pick', 'rebase', 'merge']);
+/** Per-worktree pseudo-refs an agent's own git legitimately updates during commit/rebase/merge/cherry-pick. */
+export const BRANCH_PSEUDO_REFS = new Set(['ORIG_HEAD', 'MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'AUTO_MERGE']);
+
+/** The ticket branch ref for a ticket id. */
+export function ticketBranchRef(ticket) { return `refs/heads/ticket/${ticket}`; }
+
+/**
+ * TRUE for a MUTABLE board-STATE path (ticket records, INDEX, .arch/, assets/) — host/board-tool
+ * state that is never branch content and is refused in a ticket commit (pre-commit) and re-checked
+ * in the squash at land. Versioned board DOCS (README, TEMPLATE*, schema) are ordinary branch
+ * content and are NOT matched. `p` is a repo-root-relative path. (review #6)
+ */
+export function isBoardStatePath(p) {
+  if (typeof p !== 'string' || !p) return false;
+  const rel = p.replace(/\\/g, '/').replace(/^\.?\//, '');
+  if (!rel.startsWith('docs/bugs/')) return false;
+  const sub = rel.slice('docs/bugs/'.length);
+  if (sub === 'INDEX.md') return true;
+  if (sub.startsWith('.arch/') || sub.startsWith('assets/')) return true;
+  if (/^(?:BUG|FEAT|ARCH|DEPLOY)-\d+[^/]*\.md$/.test(sub)) return true; // a ticket record
+  return false;
+}
+
+const realpathOrResolve = (p) => { try { return fs.realpathSync(p); } catch { try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch { return path.resolve(p); } } };
+
+function branchModeRefusal(headline, session, detail) {
+  return [
+    `orchard: ${headline} refused — this is a per-ticket branch-mode session for ${session.ticket} (FEAT-191).`,
+    detail || null,
+    'You may write ONLY your own ticket branch and its worktree:',
+    `  worktree: ${session.worktree}`,
+    `  branch:   ${ticketBranchRef(session.ticket)}`,
+    'Main, other tickets\' branches, remotes and the common .git are the host\'s; land with `node <orchard>/scripts/ticket-branch.mjs land --id ' + session.ticket + '`.',
+  ].filter((l) => l != null).join('\n');
+}
+function branchModePushRefusal(verb, session) {
+  return [
+    `orchard: \`git ${verb}\` refused — a branch-mode session never pushes (FEAT-191). Ticket branches are local;`,
+    `the user pushes local main through the ARCH-023 pre-push gate. Leave the push to the user.`,
+  ].join('\n');
+}
+
+/* ─────────────────────────── FEAT-191 Phase 5 — RESUME fail-closed backstop ───────────────────────────
+ *
+ * A branch-mode session that has LOST its host binding (a resume with no Dispatch line, or a restart
+ * before the durable store was re-established) reaches decideByTarget/decidePush with
+ * `s.branchBinding == null`. The binding store re-establishes it from the durable file first; but if
+ * that fails too, a write whose TARGET is a LINKED WORKTREE of this project's repo (same commonDir, a
+ * toplevel that is NOT the main worktree) is a ticket-worktree write with no host authority — it MUST
+ * fail closed, never fall through to the plain grant / scratch classification (which would let a
+ * scoped grant commit the worktree, or classify a worktree push as 'scratch'). A legacy-flow lane
+ * (Codex/container) writes the MAIN tree (top === tree) or a genuine scratch repo (different
+ * commonDir), so it is NOT caught — only a ticket worktree is.
+ */
+function targetsLinkedWorktree({ common, top, mainTree, mainCommon }) {
+  if (!common || !mainCommon || !top || !mainTree) return false;
+  const rp = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  return rp(common) === rp(mainCommon) && rp(top) !== rp(mainTree);
+}
+function branchModeNoBindingRefusal(verb, session) {
+  return [
+    `orchard: \`git ${verb || 'write'}\` refused — this is a per-ticket branch-mode project and the write targets a ticket worktree, but the host has NO recorded branch binding for this session (FEAT-191 resume safety).`,
+    'A resumed or restart-orphaned branch-mode session is re-established from the host store; this one could not be. Fail closed rather than fall through to the plain grant.',
+    `Re-dispatch the lane for its ticket, or have the user land/abandon the branch: node <orchard>/scripts/ticket-branch.mjs ${session && session.id ? 'list-idle' : 'land --id <ID>'}.`,
+  ].join('\n');
+}
+
+/** Non-flag operands after the verb (used to restrict rebase/merge to `main`/control flags). */
+function operandsAfterVerb(argv, verb) {
+  const a = Array.isArray(argv) ? argv.filter((x) => typeof x === 'string') : [];
+  const parsed = parseGlobals(a);
+  const rest = parsed && parsed.sub === verb ? parsed.rest : (() => { const i = a.indexOf(verb); return i >= 0 ? a.slice(i + 1) : []; })();
+  // Drop options; a value for --onto etc. is conservatively treated as an operand (→ refuse), which
+  // is safe (the reference-transaction hook is the authoritative ref backstop).
+  return rest.filter((x) => !x.startsWith('-'));
+}
+
+export function decideTicketWrite(input = {}) {
+  const session = input.session && typeof input.session === 'object' ? input.session : null;
+  const allow = { allow: true, refusal: null, reason: null };
+  const refuse = (reason, refusal) => ({ allow: false, refusal, reason });
+  // Fail closed on an incomplete binding.
+  if (!session || typeof session.ticket !== 'string' || !session.ticket || typeof session.worktree !== 'string' || !session.worktree) {
+    return refuse('branch-mode', 'orchard: git write refused — branch-mode session binding is incomplete (no ticket/worktree recorded by the host); fail closed (FEAT-191).');
+  }
+  const wt = realpathOrResolve(session.worktree);
+  const ticketRef = ticketBranchRef(session.ticket);
+
+  // ── Form 1: reference-transaction (per-ref-update allow-list) ──
+  if (Array.isArray(input.refUpdates)) {
+    const seq = typeof input.sequencerHeadName === 'string' && input.sequencerHeadName ? input.sequencerHeadName : null;
+    const refused = [];
+    for (const u of input.refUpdates) {
+      const ref = u && typeof u.ref === 'string' ? u.ref : '';
+      const nv = u && typeof u.newValue === 'string' ? u.newValue : '';
+      if (ref === ticketRef) continue;                         // the ticket branch
+      if (BRANCH_PSEUDO_REFS.has(ref)) continue;               // this worktree's pseudo-refs
+      if (ref === 'HEAD') {
+        if (nv.startsWith('ref:')) { if (nv.slice(4).trim() === ticketRef) continue; }   // symref → ticket branch
+        else if (seq === ticketRef) continue;                  // detached, but a sequencer on OUR branch is active
+        refused.push(ref); continue;
+      }
+      if (ref.startsWith('refs/rewritten/')) { if (seq === ticketRef) continue; refused.push(ref); continue; }
+      refused.push(ref);
+    }
+    if (refused.length) return refuse('branch-mode-ref', branchModeRefusal(`updating ${refused.join(', ')}`, session, `A branch-mode session may update only ${ticketRef}, HEAD (on that branch), and its own in-progress rebase/merge/cherry-pick refs.`));
+    return allow;
+  }
+
+  // ── Form 2: a write PATH (Edit/Write tool, or a Bash main-path write) ──
+  // NOTE on insideOrEqual below: FEAT-164's G2 invariant forbids deciding a repo GRANT/ownership by
+  // path prefix (that must use repo IDENTITY — a nested repo is a different repository). These three
+  // uses are NOT grant decisions: they are filesystem WRITE-PATH containment for the Edit/Write
+  // guard — "is this file path inside the session's own worktree (allow) / the main checkout or the
+  // common .git (refuse)". A not-yet-existing write path has no repo identity, so containment is the
+  // only correct primitive here; paths are realpath'd first and the worktree is checked before main.
+  // (verify-feat-164-identity G2 sanctions exactly this second category — see the G2-OK markers.)
+  if (typeof input.writePath === 'string' && input.writePath) {
+    const wp = realpathOrResolve(input.writePath);
+    if (insideOrEqual(wt, wp)) return allow;                   // G2-OK write-path containment: under the worktree → fine
+    // FEAT-191 actor=user — the HOST-OWNED ref-accounting dir (sealed user journal + its key) is never
+    // an agent's to write: a forged line there would account an agent's ref move as the user's.
+    const acc = realpathOrResolve(typeof session.accountingDir === 'string' && session.accountingDir ? session.accountingDir : refAccountingDir(process.env));
+    if (insideOrEqual(acc, wp)) return refuse('branch-mode', branchModeRefusal(`a write to ${wp}`, session, 'That is the host-owned ref-accounting journal (FEAT-191). Only the host\'s git hook writes it.')); // G2-OK write-path containment
+    const main = typeof session.mainWorktree === 'string' && session.mainWorktree ? realpathOrResolve(session.mainWorktree) : null;
+    const common = typeof session.commonDir === 'string' && session.commonDir ? realpathOrResolve(session.commonDir) : null;
+    if (common && insideOrEqual(common, wp)) return refuse('branch-mode', branchModeRefusal(`a write to ${wp}`, session, 'That is under the common .git directory. Agents never write the git store directly.')); // G2-OK write-path containment
+    if (main && insideOrEqual(main, wp)) {                     // G2-OK write-path containment
+      const rel = path.relative(main, wp);
+      const suggest = rel && !rel.startsWith('..') ? path.join(wt, rel) : null;
+      return refuse('branch-mode', branchModeRefusal(`a write to ${wp}`, session, `That path is in the MAIN checkout. Write the worktree copy instead${suggest ? `:\n  ${suggest}` : ''}.`));
+    }
+    return allow;                                              // elsewhere (scratch, unrelated) — not this guard's concern
+  }
+
+  // ── Form 3: pre-commit (HEAD on the ticket branch, not the main worktree, no board-STATE paths) ──
+  if (input.preCommit === true) {
+    const headRef = typeof input.headRef === 'string' && input.headRef ? input.headRef : null;
+    const seq = typeof input.sequencerHeadName === 'string' && input.sequencerHeadName ? input.sequencerHeadName : null;
+    if (input.isMainWorktree === true) return refuse('branch-mode', branchModeRefusal('this commit', session, 'A branch-mode commit is refused from the MAIN worktree. Commit on your ticket worktree.'));
+    const headOk = headRef === ticketRef || (headRef === null && seq === ticketRef);
+    if (!headOk) return refuse('branch-mode', branchModeRefusal('this commit', session, `HEAD must be ${ticketRef} (or a rebase/cherry-pick on it in progress); it is ${headRef ? headRef : 'detached with no matching sequencer'}.`));
+    const bad = (Array.isArray(input.changedPaths) ? input.changedPaths : []).filter(isBoardStatePath);
+    if (bad.length) return refuse('branch-mode', branchModeRefusal('this commit', session, `It changes board-STATE paths that are never branch content: ${bad.slice(0, 8).join(', ')}${bad.length > 8 ? ` (+${bad.length - 8} more)` : ''}. Those are committed by the user's board-tool, not a ticket branch.`));
+    return allow;
+  }
+
+  // ── Form 4: a git command (verb + resolved toplevel) ──
+  if (typeof input.verb === 'string' && input.verb) {
+    const verb = input.verb;
+    if (PUSH_VERBS.has(verb)) return refuse('branch-mode-push', branchModePushRefusal(verb, session));
+    if (!BRANCH_WRITE_ALLOW.has(verb)) return refuse('branch-mode', branchModeRefusal(`\`git ${verb}\``, session, `\`${verb}\` is not in the branch-mode allow-list (add, rm, mv, restore, commit, reset, revert, cherry-pick, rebase main, merge main).`));
+    if (verb === 'rebase' || verb === 'merge') {
+      const ops = operandsAfterVerb(input.argv, verb);
+      if (!ops.every((o) => o === 'main')) return refuse('branch-mode', branchModeRefusal(`\`git ${verb} ${ops.join(' ')}\``, session, `Only \`git ${verb} main\` (and ${verb === 'rebase' ? '--continue/--abort/--skip' : '--continue/--abort'}) is allowed in a branch-mode session.`));
+    }
+    const top = typeof input.toplevel === 'string' && input.toplevel ? realpathOrResolve(input.toplevel) : null;
+    if (!top) return refuse('branch-mode', branchModeRefusal(`\`git ${verb}\``, session, 'Its target work tree could not be resolved; fail closed.'));
+    if (top !== wt) return refuse('branch-mode', branchModeRefusal(`\`git ${verb}\` in ${top}`, session, 'A branch-mode session may run git writes ONLY inside its own ticket worktree.'));
+    return allow;
+  }
+
+  return refuse('branch-mode', 'orchard: git write refused — unrecognised branch-mode decision form; fail closed (FEAT-191).');
+}
+
 /**
  * THE PUSH AUTHORITY (FEAT-164; FEAT-190 r7 redesign). The ONLY place a push is decided. The shim
  * (decideByTarget) and the release CLI (release.mjs pushRelease) both call it, once per resolved
@@ -681,6 +930,21 @@ export function decidePush({ source, url, projects, sessionProjectId, verb = 'pu
   // early outcome (allow a scratch dest / refuse a non-repo) is DEFERRED to after the invariant so
   // a bare/redirected FIXTURE source pushing to a NON-scratch destination is still caught.
   const session = Array.isArray(projects) ? (projects.find((q) => q.id === sessionProjectId) ?? null) : null;
+  // FEAT-191 — the BRANCH-MODE arm runs BEFORE the scratch/fixture exemption here too (review #5):
+  // decidePush classifies a worktree-under-the-scratch-root pushing to a scratch destination as
+  // 'scratch' and would allow it. Under branch mode EVERY agent push/send-pack is refused, including
+  // scratch→scratch, before any remote is parsed.
+  if (session && branchModeActive(session.policy) && session.branchBinding) {
+    const d = decideTicketWrite({ session: session.branchBinding, verb });
+    return out(d.refusal, sessionProjectId);
+  }
+  // FEAT-191 Phase 5 — resume fail-closed: branch mode on, binding GONE, SOURCE is a ticket worktree
+  // (same commonDir as the project, a toplevel that is not the main tree). Never let a lost-binding
+  // worktree push fall through to the scratch/grant push path.
+  if (session && branchModeActive(session.policy) && !session.branchBinding
+      && targetsLinkedWorktree({ common: srcCommon, top: srcTop, mainTree: session.tree, mainCommon: session.commonDir })) {
+    return out(branchModeNoBindingRefusal(verb, session), sessionProjectId);
+  }
   const pr = parseRemote(url, { base: cwd ?? undefined });                   // THE remote parser
   if (!pr) return out(`orchard: \`git ${verb}\` refused — its destination ${JSON.stringify(String(url).slice(0, 120))} cannot be parsed as a git remote (FEAT-164, fail closed).`, sessionProjectId);
   let tid = null; let where;
@@ -775,6 +1039,35 @@ export function decideByTarget({ argv, target, sessionProjectId, projects, commo
     if (!builtins || !builtins.has(fromArgv)) return { refusal: `orchard: \`git ${fromArgv}\` refused — not a git builtin, and the command was not resolved (possible alias) by the invocation shim; treated as a potential push (FEAT-164, fail closed).`, key: sessionProjectId };
   }
   const verb = t && PUSH_VERBS.has(t.verb) ? t.verb : t && t.resolvedVerb === true && typeof t.verb === 'string' ? t.verb : fromArgv;
+  // FEAT-191 — the BRANCH-MODE arm runs BEFORE every scratch/fixture exemption (review #5): a
+  // ticket worktree lives under the scratch root, so without this it would be classified 'scratch'
+  // and allowed. For a branch-mode session with a host-recorded binding, decideTicketWrite is the
+  // sole authority: a push is refused (branch-mode-push), every other write is allowed only inside
+  // the session's own ticket worktree. The gate scans the worktree being written.
+  {
+    const s = Array.isArray(projects) ? (projects.find((q) => q.id === sessionProjectId) ?? null) : null;
+    if (s && branchModeActive(s.policy) && s.branchBinding) {
+      const binding = s.branchBinding;
+      // FEAT-191 IV r1 finding 1 — a hooks-path override in the argv skips the branch ref hooks: refuse
+      // it on the decide route too (the shim also checks the real env; this is the argv half).
+      const hp = hooksPathOverrideOffender({ argv });
+      if (hp) return { refusal: hooksPathRefusalText(hp, binding.ticket), key: sessionProjectId };
+      if (PUSH_VERBS.has(verb)) { const d = decideTicketWrite({ session: binding, verb }); return { refusal: d.refusal, key: sessionProjectId }; }
+      const toplevel = t && typeof t.toplevel === 'string' && t.toplevel ? t.toplevel : (t && typeof t.cwd === 'string' && t.cwd ? t.cwd : null);
+      const d = decideTicketWrite({ session: binding, verb, argv, toplevel });
+      if (!d.allow) return { refusal: d.refusal, key: sessionProjectId };
+      const gateRepo = binding.worktree || toplevel || null;
+      return { refusal: null, key: sessionProjectId, ...(gateRepo ? { gateRepo } : {}) };
+    }
+    // FEAT-191 Phase 5 — resume fail-closed: branch mode on, binding GONE, target is a ticket worktree.
+    if (s && branchModeActive(s.policy) && !s.branchBinding) {
+      const top = t && typeof t.toplevel === 'string' && t.toplevel ? t.toplevel : (t && typeof t.cwd === 'string' && t.cwd ? t.cwd : null);
+      const common = t && typeof t.commonDir === 'string' && t.commonDir ? t.commonDir : null;
+      if (targetsLinkedWorktree({ common, top, mainTree: s.tree, mainCommon: s.commonDir })) {
+        return { refusal: branchModeNoBindingRefusal(verb, s), key: sessionProjectId };
+      }
+    }
+  }
   if (PUSH_VERBS.has(verb)) {
     const urls = Array.isArray(t?.push?.urls) ? t.push.urls.filter((u) => typeof u === 'string' && u) : [];
     if (!urls.length) return { refusal: `orchard: \`git ${verb}\` refused — its destination could not be determined (FEAT-164, fail closed).`, key: sessionProjectId };
@@ -865,6 +1158,18 @@ export function _clearCommonDirCache() { commonDirCache.clear(); repoDescCache.c
  * none, so a project without a grant gets byte-identical prompts to before.
  */
 export function agentGitPolicyNote(policy, { orchardDir = '<orchard>', projectId = '<project>' } = {}) {
+  // FEAT-191 — branch mode is an overlay the base `mode` does not carry (Orchard's base mode is
+  // `none`), so it is reported first and regardless of the base mode.
+  if (branchModeActive(policy)) {
+    return [
+      '## Git policy for this project — PER-TICKET BRANCH MODE (set by the user — FEAT-191)',
+      'This session runs on its OWN ticket branch and worktree. You may commit freely there:',
+      '- commit/amend/reset/revert/cherry-pick, and `git rebase main` / `git merge main` (resolve conflicts) — all INSIDE your worktree;',
+      '- you CANNOT push, switch/checkout branches, touch main or other tickets\' branches, or write the main checkout. Those are refused.',
+      `- the user (or${policy.branchMode.agentLand ? ' an agent under this grant, with a HOLDS,' : ' only the user'}) lands your verified branch onto local main as one squash commit: \`node ${orchardDir}/scripts/ticket-branch.mjs land --id <ID>\`.`,
+      'Board STATE (ticket records, INDEX, .arch, assets) is written by the host\'s board-tool, not your branch.',
+    ].join('\n');
+  }
   if (!policy || policy.mode === 'none') return null;
   // A migrated (unsaved legacy) grant keeps EXACTLY its old behaviour, prompts included:
   // no note until the user saves the setting.
@@ -888,6 +1193,7 @@ export function agentGitPolicyNote(policy, { orchardDir = '<orchard>', projectId
 
 /** One-line summary for UIs and CLIs. */
 export function policySummary(policy) {
+  if (branchModeActive(policy)) return `Per-ticket branch mode (pilot): agents commit on their own ticket branch, ${policy.branchMode.agentLand ? 'agent or user' : 'user'} lands to local main`;
   if (!policy || policy.mode === 'none') return 'No agent commits (default)';
   if (policy.mode === 'scoped') return `Agents commit${policy.push ? ' and push' : ' (no push)'} — here and in other repos this session works in`;
   return `Soft releases: verified work batched into versioned release commits${policy.push ? ', pushed' : ''}`;

@@ -112,7 +112,7 @@ try {
       const p = document.querySelector('.gt-gw-panel');
       const t = (s) => p.querySelector(s);
       const rows = [...p.querySelectorAll('.gt-gw-row')].map((r) => r.querySelector('span')?.textContent ?? '');
-      return { present: !!p, commitRow: rows.some((x) => /commit/i.test(x)), pushRow: rows.some((x) => /push/i.test(x)), scope: !!t('.gt-gw-scope'), releaseRow: rows.some((x) => /soft releases/i.test(x)), save: !!t('.gt-gw-save'), foot: /leak gate/.test(p.textContent) };
+      return { present: !!p, commitRow: rows.some((x) => /commit/i.test(x)), pushRow: rows.some((x) => /push/i.test(x)), scope: !!t('.gt-gw-scope'), releaseRow: !!p.querySelector('.gt-gw-mode .gt-gw-opt[data-value="release"]') && /soft releases/i.test(p.querySelector('.gt-gw-mode')?.textContent ?? ''), save: !!t('.gt-gw-save'), foot: /leak gate/.test(p.textContent) };
     });
     check('the git-page panel carries the commit control', panel.present && panel.commitRow, panel);
     check('the panel carries push, scope note, release opt-in, Save', panel.pushRow && panel.scope && panel.releaseRow && panel.save, panel);
@@ -184,7 +184,7 @@ try {
     });
     check('reopening reflects the stored push:false (not silently re-enabled)', draft2.commit === 'true' && draft2.push === 'false', draft2);
     // The release copy must state plainly that it blocks direct pushes.
-    const releaseCopy = await page.evaluate(() => [...document.querySelectorAll('.gt-gw-panel .gt-gw-row span')].map((s) => s.textContent).find((t) => /soft releases/i.test(t || '')) || '');
+    const releaseCopy = await page.evaluate(() => document.querySelector('.gt-gw-panel .gt-gw-mode .gt-gw-opt[data-value="release"]')?.textContent || '');
     check('the Soft-releases copy states it blocks direct pushes', /push/i.test(releaseCopy) && /(block|never)/i.test(releaseCopy), releaseCopy);
   });
 

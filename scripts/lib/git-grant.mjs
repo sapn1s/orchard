@@ -39,6 +39,27 @@ import { claimGrant, useClaim, endClaim, recordGitWrite, callClaimState, openCal
 export const PUBLISHING_SUBCOMMANDS = new Set(['commit', 'push']);
 
 /**
+ * ARCH-023 — the push leak gate IS the repo's pre-push hook (it scans exactly the pushed range),
+ * so a push that switches hooks off cannot be granted: `--no-verify`, or any `core.hooksPath`
+ * override (`-c core.hooksPath=…`, `--config-env=core.hooksPath=…`). Returns the refusal text, or
+ * null. `src` is the shim's argv (array) or the hook's Bash command string. A command string is
+ * matched as text, so `git commit --no-verify && git push` is refused too (split the commands).
+ * Residual: a GIT_CONFIG_* env set in the agent's own process is invisible here.
+ */
+/** ARCH-023 r1 — plumbing that publishes to a remote WITHOUT running the pre-push hook. */
+export const HOOKLESS_PUSH_VERBS = new Set(['send-pack', 'http-push']);
+const hooklessPushRefusal = (verb) => `orchard: \`git ${verb}\` refused — it publishes to a remote without running the pre-push leak gate (the scan of exactly what a push publishes, ARCH-023). Use \`git push\`.`;
+
+export function pushHookBypass(src) {
+  const toks = Array.isArray(src) ? src.map(String) : null;
+  const text = toks ? toks.join(' ') : String(src ?? '');
+  const noVerify = toks ? toks.some((t) => t === '--no-verify' || t.startsWith('--no-verify=')) : /(^|[\s;&|(])--no-verify(?=$|[\s=;&|)])/.test(text);
+  const hooksPath = /core\.hookspath/i.test(text);
+  if (!noVerify && !hooksPath) return null;
+  return `orchard: \`git push\` refused — ${noVerify ? '--no-verify' : 'a core.hooksPath override'} would skip the pre-push leak gate, which is the scan of exactly what a push publishes (ARCH-023). Push without it.`;
+}
+
+/**
  * Decide one git write for a session in `projectKey`. ONE grant authority for
  * BOTH enforcement layers (BUG-173): pass either
  *   - `command` — a Bash command STRING (the FEAT-108 PreToolUse hook), or
@@ -140,7 +161,15 @@ function prepareEvaluate({
   // narrow stays false for anything that is not purely commit(s). Passed to the
   // injected runLeakGate (runLeakGateForRepo) so this module stays the one place
   // that knows what each write publishes (ARCH-010).
-  const gateScope = { narrow: needsGate && gatingSubs.every((s) => s === 'commit') };
+  // ARCH-023 — `push`: the runner also requires the repo's pre-push leak-gate hook (the scan of
+  // the pushed range itself) and refuses when it is missing.
+  const gateScope = { narrow: needsGate && gatingSubs.every((s) => s === 'commit'), push: gatingSubs.includes('push') };
+  if (gateScope.push) {
+    const bypass = pushHookBypass(Array.isArray(argv) ? argv : command);
+    if (bypass) return { done: { allow: false, offender, reason: bypass } };
+  }
+  const hookless = gatingSubs.find((s) => HOOKLESS_PUSH_VERBS.has(s));
+  if (hookless) return { done: { allow: false, offender, reason: hooklessPushRefusal(hookless) } };
 
   const win = window && window.binding && window.toolUseId && !Array.isArray(argv) ? window : null;
   // The git write invocations written out in the command, as a multiset of bare-`git`
@@ -484,7 +513,10 @@ function prepareRedeem({
   // the content is provably unchanged-or-less since (then a token-scan gate cannot newly fail).
   // FEAT-169 — same scope rule as the hook: a lone redeemed COMMIT narrows to the
   // outgoing delta; a push (or unknown verb) keeps the full-tree scan.
-  const gateScope = { narrow: sub === 'commit' };
+  const gateScope = { narrow: sub === 'commit', push: sub === 'push' };
+  // ARCH-023 — refused before any skip: a push that switches the pre-push hook off is never granted.
+  const bypass = sub === 'push' ? pushHookBypass(argv) : HOOKLESS_PUSH_VERBS.has(sub) ? hooklessPushRefusal(sub) : null;
+  if (bypass) return { done: { allow: false, offender, reason: bypass, decision: w.decision } };
 
   const finish = (gate, needsGate) => {
     if (needsGate && !gate.ok) {

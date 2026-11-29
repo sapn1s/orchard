@@ -303,6 +303,12 @@ try {
   const cm = PRE_TREE === TREE ? cmPre : await import(path.join(TREE, 'src/server/container-manager.ts') + `?v=${crypto.randomUUID()}`);
   await settleRuntime(TREE);
   const NEW = typeof cm.gitGuardOn === 'function';
+  // BUG-297 round 4 — the guard resolves a GRANTED project's repo identity OFF the event loop, so a direct
+  // `desiredBinds`/`statusOf` read on a COLD cache arms (`:ro`) until resolution — exactly what production's
+  // `doEnsure` sees before it awaits `settleProjectIdentities`. These unit-style checks read the plan directly,
+  // so they settle first (the SAME warm production always does). It changes no assertion; the kernel-enforced
+  // P2 checks go through create (which settles) and are unaffected.
+  const warm = async (...ps) => { if (NEW && cm.settleProjectIdentities) await cm.settleProjectIdentities(ps, { timeoutMs: 4000 }); };
   let seq = 0; const tag = (w) => `${w}-${RUN_ID}-${++seq}`;
   const admit = async (p, t) => { const st = await cm.admitContainer(p, t, { onLog: () => {} }); H.lc?.attachLease(t, `sess-${t}`); return st; };
   const close = async (p, t) => { if (!H.lc) return; H.lc.drainLease(t); for (let i = 0; i < 80 && H.lc.leasesOf(p.id).some((l) => l.id === t); i++) await new Promise((r) => setTimeout(r, 250)); };
@@ -384,6 +390,7 @@ try {
       // gitguard-only (informational) change: not refused under a live lease, not recreated at an idle Start.
       const id4 = cid(name4);
       const P4g = { ...P4, settings: { ...P4.settings, gitWrite: granted(P4.hostPath) } };
+      await warm(P4g);
       cm.invalidate(P4.id);
       const r4g = cm.statusOf(P4g).driftReasons ?? [];
       const a4g = await admit(P4g, tag('p4g')).then(() => null, (e) => e);
@@ -463,12 +470,15 @@ try {
     check(`P1.cross-project-Q-${label}.effective`, r.code === 0 ? after !== before : true, `exit ${r.code}, repo ${before} -> ${after}`);
     check(`P1.cross-project-Q-${label}`, r.code !== 0 && after === before, `exit ${r.code} (${r.out.slice(0, 110)})`);
   }
+  const P2nm = { ...P2, settings: { ...P2.settings, mounts: [] } };
+  await warm(P2nm);
   check('P2.bindlist a granted project with no foreign repo mounts has a bind list without any overlay (unchanged)', NEW
-    ? cm.desiredBinds({ ...P2, settings: { ...P2.settings, mounts: [] } }).every((b) => !b.containerPath.endsWith('/.git'))
+    ? cm.desiredBinds(P2nm).every((b) => !b.containerPath.endsWith('/.git'))
     : true, 'desiredBinds(P2 without mounts)');
 
   /* ======================================================= U ===== */
   console.log('--- U: churn — a container just created reports no drift, repeatedly');
+  await warm(P1, P2, P4);
   for (const [nm, p] of [[name1, P1], [name2, P2], [cm.containerName(P4.id), P4]]) {
     const rs = [0, 1, 2].map(() => { cm.invalidate(p.id); return cm.statusOf(p).driftReasons ?? []; });
     check(`U.no-churn ${p.id.split('-')[0]}: three status reads right after create report zero drift`, rs.every((r) => r.length === 0), JSON.stringify(rs));
@@ -487,6 +497,7 @@ try {
     const same = JSON.stringify(cm.desiredBinds(pn)) === JSON.stringify(cmP.desiredBinds(pn));
     check('U.non-git a non-git project\'s bind list is byte-identical to the pre-fix code (no drift for it)', same, `identical=${same}`);
     const pg = { ...P3, settings: { ...P3.settings, gitWrite: granted(P3.hostPath) } };
+    await warm(pg);
     const sameG = JSON.stringify(cm.desiredBinds(pg)) === JSON.stringify(cmP.desiredBinds(pg));
     check('U.granted a granted project\'s bind list is byte-identical to the pre-fix code (granted keeps today\'s behaviour)', sameG, `identical=${sameG}`);
   }
@@ -507,6 +518,7 @@ try {
     const Qs = baseProject(`b244qs-${RUN_ID}`, path.join(A, 'g', 'q'));
     fs.writeFileSync(path.join(DATA, 'registry.json'), JSON.stringify({ version: 1, projects: [Q, Qs] }, null, 2));
     const pg = baseProject(`b244g-${RUN_ID}`, path.join(A, 'g'), { gitWrite: granted(path.join(A, 'g')) });
+    await warm(pg);
     const gg = cm.desiredBinds(pg).filter((b) => b.why === cm.GIT_GUARD_WHY).map((b) => `${b.hostPath} -> ${b.containerPath}`);
     const qReal = fs.realpathSync(path.join(A, 'g', '.git', 'modules', 'q'));
     check('U.submodule-project registered ungranted submodule project Q inside granted G: Q\'s git dir (G/.git/modules/q) is overlaid read-only, G\'s own .git is not', gg.some((s) => s.startsWith(`${qReal} -> `)) && !gg.some((s) => s.startsWith(`${fs.realpathSync(path.join(A, 'g', '.git'))} -> `)), JSON.stringify(gg));
@@ -520,6 +532,7 @@ try {
     const Qmono = baseProject(`b244qmono-${RUN_ID}`, path.join(A, 'g2', 'mono', 'svc'));
     fs.writeFileSync(path.join(DATA, 'registry.json'), JSON.stringify({ version: 1, projects: [Q, Qwt, Qmono] }, null, 2));
     const pg2 = baseProject(`b244g2-${RUN_ID}`, path.join(A, 'g2'), { gitWrite: granted(path.join(A, 'g2')) });
+    await warm(pg2);
     const g2 = cm.desiredBinds(pg2).filter((b) => b.why === cm.GIT_GUARD_WHY).map((b) => b.hostPath);
     check('U.worktree-project registered ungranted worktree project Q: the shared git dir it uses (main/.git) is read-only in granted G', g2.includes(fs.realpathSync(path.join(A, 'g2', 'main', '.git'))), JSON.stringify(g2));
     check('U.monorepo-project registered ungranted project Q in a monorepo subfolder: the monorepo .git is read-only in granted G', g2.includes(fs.realpathSync(path.join(A, 'g2', 'mono', '.git'))), JSON.stringify(g2));
@@ -540,6 +553,7 @@ try {
       gitWrite: granted(path.join(A, 'g3')),
       mounts: [{ hostPath: path.join(A, 'q3'), containerPath: '/workspace/q3', readOnly: false }, { hostPath: path.join(A, 'umb'), containerPath: '/workspace/umb', readOnly: false }],
     });
+    await warm(pg3);
     const g3 = cm.desiredBinds(pg3).filter((b) => b.why === cm.GIT_GUARD_WHY).map((b) => b.containerPath);
     check('U.below-registered a repo one level below an ungranted registered project (q3/dist) and below a non-git registered umbrella (umb/api) stay read-only in granted G',
       g3.includes('/workspace/q3/dist/.git') && g3.includes('/workspace/umb/api/.git') && g3.includes('/workspace/q3/.git') && !g3.includes(`${cm.containerWorkdir(pg3)}/.git`), JSON.stringify(g3));
@@ -549,6 +563,7 @@ try {
     fs.writeFileSync(path.join(DATA, 'registry.json'), JSON.stringify({ version: 1, projects: [Q, baseProject(`b244u2-${RUN_ID}`, path.join(A, 'umb2')), baseProject(`b244st-${RUN_ID}`, path.join(A, 'site'))] }, null, 2));
     for (const [nm, dir] of [['umbrella', path.join(A, 'umb2', 'api')], ['repo', path.join(A, 'site', 'dist')]]) {
       const pgN = baseProject(`b244gn${nm}-${RUN_ID}`, dir, { gitWrite: granted(dir) });
+      await warm(pgN);
       const gN = cm.desiredBinds(pgN).filter((b) => b.why === cm.GIT_GUARD_WHY);
       check(`U.granted-nested-under-${nm} a granted project one level below an ungranted registered ${nm} keeps its own .git writable (no overlay)`, gN.length === 0, JSON.stringify(gN.map((b) => b.containerPath)));
     }
@@ -571,6 +586,7 @@ try {
     fs.writeFileSync(path.join(DATA, 'registry.json'), JSON.stringify({ version: 1, projects: [Q] }, null, 2));
     // FEAT-164 single authority (verify 1659cb7f): with no registered user of them, the repos nested under granted G
     // are STILL other repositories, so they are read-only; only G's own repository stays writable.
+    await warm(pg2u);
     const gu = cm.desiredBinds(pg2u).filter((b) => b.why === cm.GIT_GUARD_WHY).map((b) => b.hostPath);
     let g2own = null; try { g2own = fs.realpathSync(path.join(A, 'g2', '.git')); } catch { /* g2 is not itself a repo */ }
     check('U.granted-unregistered unregistered repos nested under granted G are read-only too (the grant covers only G\'s repository)',

@@ -23,6 +23,7 @@ import * as os from 'node:os';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installPrePushHook } from './lib/pre-push-hook.mjs';
 
 // Real git, never the session PATH shim.
 process.env.PATH = String(process.env.PATH || '').split(':').filter((p) => !/orchard-git-shim/.test(p)).join(':');
@@ -40,6 +41,7 @@ function mkrepo(name) {
   const d = path.join(BASE, name);
   fs.mkdirSync(d, { recursive: true });
   git(d, 'init', '-q', '-b', 'main');
+  installPrePushHook(d); // ARCH-023: a pushing project has the pre-push leak-gate hook
   git(d, 'config', 'user.email', 't@t'); git(d, 'config', 'user.name', 't');
   fs.writeFileSync(path.join(d, 'f.txt'), 'hi\n');
   git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');

@@ -26,7 +26,11 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listProjects } from './registry.ts';
+// BUG-272 — the ONE own-project resolver, shared with the .mjs leak gate (which
+// cannot import this TS module). The match (registered project whose hostPath
+// realpath's to exactly this repo's git toplevel) lives there so there is a
+// single derivation; this host and the pre-push-driven gate agree by construction.
+import { ownProjectNamesForRealTop } from '../../scripts/lib/own-project.mjs';
 
 const ORCHARD_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -64,12 +68,8 @@ export function ownProjectNamesFor(repoPath: string | null | undefined): string[
       cwd: repoPath, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'], env: GIT_SCRUBBED_ENV,
     }).trim();
     const realTop = top ? realOrNull(top) : null;
-    if (!realTop) return [];
-    const owners = listProjects().filter((p) => p.hostPath && realOrNull(p.hostPath) === realTop);
-    // Two registered projects on one real directory is ambiguous (e.g. a
-    // symlink alias registered beside the real one) — grant nothing.
-    if (owners.length !== 1) return [];
-    return owners[0].name ? [owners[0].name] : [];
+    // BUG-272 — the registry match lives in own-project.mjs (shared with the gate).
+    return ownProjectNamesForRealTop(realTop);
   } catch {
     return [];
   }
@@ -93,6 +93,13 @@ function gitAsync(repoPath: string, args: string[], input?: string): Promise<str
     }, (err, stdout) => { if (err) reject(err); else resolve(stdout as string); });
     // End stdin either way: feed `hash-object --stdin-paths`, and keep a git that ignores
     // stdin from ever waiting on an open pipe.
+    // BUG-268 — a git that exits without reading stdin makes `.end()` emit an ASYNC
+    // 'error' (EPIPE) on the stdin stream; the try/catch below only guards the
+    // synchronous call, so without this listener that EPIPE is an UNHANDLED 'error'
+    // event that crashes the process (surfaced by the leak-check path, which calls
+    // this via ownProjectArgsAsync). Swallow it — the execFile callback is the real
+    // outcome; a broken stdin pipe to a git that ignored stdin is nothing to report.
+    cp.stdin?.on('error', () => { /* git ignored stdin (EPIPE) — harmless */ });
     try { cp.stdin?.end(input === undefined ? '' : input); } catch { /* child already gone */ }
   });
 }
@@ -105,10 +112,9 @@ export async function ownProjectNamesForAsync(repoPath: string | null | undefine
   try {
     const top = (await gitAsync(repoPath, ['rev-parse', '--show-toplevel'])).trim();
     const realTop = top ? realOrNull(top) : null;
-    if (!realTop) return [];
-    const owners = listProjects().filter((p) => p.hostPath && realOrNull(p.hostPath) === realTop);
-    if (owners.length !== 1) return [];
-    return owners[0].name ? [owners[0].name] : [];
+    // BUG-272 — the registry match lives in own-project.mjs (shared with the gate);
+    // only the git rev-parse above is kept off-loop here (BUG-249 r2).
+    return ownProjectNamesForRealTop(realTop);
   } catch {
     return [];
   }
@@ -128,11 +134,31 @@ export function hostGateBanner(): string {
 }
 
 /**
+ * BUG-268 (P4) — the ONE definition of the COMMIT-scope passes, shared by the
+ * commit-blocking leak gate (`runLeakGateForRepo[Async]`) and the read-only
+ * on-demand leak-check (`runLeakCheckForRepoAsync` → /api/git-shim/leak-check),
+ * so the two can never drift on WHICH bytes they scan. `format` is the output
+ * flag the caller wants ('--summary' for the refusal text, '--json' for the
+ * structured, labels-only listing). `narrow` runs the working-tree pass over the
+ * outgoing delta only (--changed) for a pure commit; otherwise the full tree. The
+ * --staged index pass runs in BOTH, catching the stage-then-clean-worktree bypass.
+ * A pure-commit hook (narrow=true) and the leak-check therefore produce the SAME
+ * verdict by construction — the endpoint answers exactly what a commit would.
+ */
+export function commitScopePasses(format: string, narrow: boolean): string[][] {
+  return [[format, ...(narrow ? ['--changed'] : [])], [format, '--staged']];
+}
+
+/**
  * Cap gate output for a refusal/response WITHOUT losing its tail: the tail
  * carries the "how to resolve" footer and the FAIL summary, which a head-only
  * slice cut off.
  */
-export function capGateOutput(out: string, max = 2400): string {
+// BUG-272 — raised 2400 → 4000 so the imperative "AGENT: how to fix" block leak-gate.mjs now
+// prepends to a refusal does not crowd hit lines out of the cap (BUG-268 "every hit survives the
+// cap" still holds, incl. ~40-char realistic paths). This default MUST equal the gate's own
+// CAP_TOTAL (scripts/leak-gate.mjs).
+export function capGateOutput(out: string, max = 4000): string {
   if (out.length <= max) return out;
   const head = Math.floor(max * 0.55);
   const tail = max - head;

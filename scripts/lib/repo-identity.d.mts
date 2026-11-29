@@ -1,5 +1,7 @@
 export interface RepoIdentity { toplevel: string; commonDir: string | null }
+export function fsRepoIdentityOf(dir: string | null | undefined): RepoIdentity | null;
 export function repoIdentityOf(dir: string | null | undefined, opts?: { git?: string }): RepoIdentity | null;
+export function _clearRepoIdentityCache(): void;
 export function sameRepoIdentity(a: unknown, b: unknown): boolean;
 export function bindingHolds(bound: unknown, hostPath: string | null | undefined, opts?: { git?: string }): boolean;
 export function sameRepository(a: unknown, b: unknown): boolean;

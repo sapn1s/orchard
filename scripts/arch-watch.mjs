@@ -652,7 +652,9 @@ function main() {
     console.error('usage: node scripts/arch-watch.mjs [--dir=<board>] [--json] [--quiet] [--all] [--persist]  (default --dir resolves docs/bugs or .orchard/bugs)');
     process.exit(2);
   }
-  const dir = a.dir === null ? resolveBoardDir(process.cwd()) : path.resolve(a.dir);
+  // FEAT-191 — honour ORCHARD_BOARD_TOOL_ROOT so a worktree lane's recurrence watch reads MAIN's
+  // board/.arch, not the throwaway worktree copy (ARCH-010). Unset → cwd as before.
+  const dir = a.dir === null ? resolveBoardDir(process.env.ORCHARD_BOARD_TOOL_ROOT || process.cwd()) : path.resolve(a.dir);
   const res = archWatch(dir, a.opts);
   const findings = archFindings(dir, a.opts);
   if (a.persist) persistArchFindings(dir, findings);

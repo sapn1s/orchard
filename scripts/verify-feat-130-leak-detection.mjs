@@ -312,9 +312,17 @@ ok('flip: single-class len-15 missed', !caught('password: "' + 'a'.repeat(15) + 
 for (const w of ['string', 'boolean', 'integer', 'number', 'required', 'optional']) {
   ok(`FP word stays closed: quoted ${w}`, !caught(`password: "${w}"`));
 }
-// Round-9 residuals stay caught (2-class → over-flagging placeholders, the safe direction).
+// Round-9 residual: a genuine 2-class quoted value stays caught (the safe direction).
 ok('residual still caught: text/plain (2-class)', caught('password: "' + 'text/plain' + '"'));
-ok('residual still caught: YOUR_CLIENT_SECRET (2-class)', caught('client_secret: "' + 'YOUR_CLIENT_SECRET' + '"'));
+// BUG-268 — `YOUR_CLIENT_SECRET` is a PLACEHOLDER ("your …"), not a real secret: the
+// round-12 suite picked it as a 2-class recall example by accident. The real user hit
+// exactly this shape (`YOUR_API_KEY`) as a false positive. The `\byour(?:[-_ ]|\b)`
+// placeholder rule now (correctly) skips it; genuine 2-class recall is covered by
+// `text/plain` above, so this flips to a MUST-NOT-FIRE.
+ok('BUG-268: YOUR_CLIENT_SECRET is a placeholder, NOT caught', !caught('client_secret: "' + 'YOUR_CLIENT_SECRET' + '"'));
+ok('BUG-268: YOUR_API_KEY placeholder NOT caught', !caught('api_key: "' + 'YOUR_API_KEY' + '"'));
+// recall preserved: a real 2-class quoted value that is NOT a "your …" placeholder.
+ok('recall kept: quoted 2-class non-placeholder caught', caught('client_secret: "' + 'Zx8/Kp2' + '"'));
 
 // ── Enforcement in a scratch git repo (git run inside node, not Bash tool) ──
 console.log('\nE. Enforcement — pre-commit / commit-msg hooks (hand git commit):');

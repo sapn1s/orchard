@@ -66,6 +66,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // Long-lived/expensive scratch never goes in the boot-wiped /tmp (CONVENTIONS, scratch.mjs).
 import { mkdtempScratch } from './scratch.mjs';
+import { readTicketFlow } from './ticket-flow.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -73,6 +74,22 @@ export class CandidateError extends Error {
   constructor(code, message, detail = []) { super(message); this.code = code; this.detail = detail; }
 }
 const fail = (code, msg, detail) => { throw new CandidateError(code, msg, detail); };
+
+/**
+ * FEAT-191 — the candidate store is the LEGACY flow. A branch-flow ticket owns
+ * its own ticket branch and is verified/landed off that branch; it must never
+ * enter the candidate store. Refuse it at every library entry point so no CLI
+ * verb can slip a branch ticket past (review #7). Reads flow through the one
+ * reader (ticket-flow.mjs); an undecided or legacy ticket is unaffected.
+ */
+function refuseIfBranchFlow(top, id, verb) {
+  if (!id) return;
+  let flow = null;
+  try { flow = readTicketFlow(path.join(top, 'docs', 'bugs'), id); } catch { flow = null; }
+  if (flow === 'branch') {
+    fail('branch-flow', `${id} is a branch-flow ticket — ${verb} is a legacy-flow operation and does not apply; verify and land it on its ticket branch (independent-verify --ticket ${id}; ticket-branch.mjs land --id ${id})`);
+  }
+}
 
 export const HASH_RE = /^[0-9a-f]{64}$/;
 export const TICKET_RE = /^(BUG|FEAT|ARCH|DEPLOY)-\d{1,5}$/;
@@ -302,6 +319,7 @@ export function claimFiles({ repo, id, files }) {
   if (!TICKET_RE.test(id)) fail('bad-id', `${id} is not a ticket id`);
   if (!files?.length) fail('missing-arg', 'claim: name the files (--files a b c)');
   const info = repoInfo(repo);
+  refuseIfBranchFlow(info.top, id, 'claim');
   const rels = [...new Set(files.map((f) => repoRel(info.top, f)))];
   return withStoreLock(info.store, () => {
     const owners = ownersByPath(info.store);
@@ -352,6 +370,8 @@ export function freezeCandidate({ repo, id, files, dependsOn = [], acceptForeign
   if (!files?.length) fail('missing-arg', 'freeze: name the ticket\'s files (--files a b c)');
   for (const d of dependsOn) if (!TICKET_RE.test(d) || d === id) fail('bad-id', `--depends-on ${d} is not another ticket id`);
   const info = repoInfo(repo);
+  refuseIfBranchFlow(info.top, id, 'freeze');
+  for (const d of dependsOn) refuseIfBranchFlow(info.top, d, 'freeze (as a dependency)');
   const own = [...new Set(files.map((f) => repoRel(info.top, f)))];
   const accept = new Set(acceptForeign.map((f) => repoRel(info.top, f)));
 
@@ -708,6 +728,7 @@ function discloseFile(info, id, rel, headBytes, frozenBytes, owners, ownState) {
 export function freezeMixed({ repo, id, files = null, why = null }) {
   if (!TICKET_RE.test(id)) fail('bad-id', `${id} is not a ticket id`);
   let info = repoInfo(repo);
+  refuseIfBranchFlow(info.top, id, 'mixed freeze');
   const rels = files?.length ? [...new Set(files.map((f) => repoRel(info.top, f)))] : ticketFilesOf(repo, id);
   if (!rels.length) fail('missing-arg', `mixed freeze ${id}: name the ticket's files (--files a b c); ${id} has no candidate or claim to take them from`);
   let room = null; let entries = null;
@@ -922,6 +943,7 @@ function exportTree(top, tree) {
 export async function integrateCandidate({ repo, ref, after = [], timeoutMs = 15 * 60_000 }) {
   const info = repoInfo(repo);
   const C = loadCandidate(info.store, resolveRefIn(info, ref));
+  refuseIfBranchFlow(info.top, C.ticket, 'integrate');
   if (!C.checks.length) fail('no-checks', `candidate ${C.hash.slice(0, 12)} recorded no checks (freeze --check "<cmd>") — there is nothing to re-run on a moved base; re-freeze with checks`);
   let onto = gitOut(info.top, ['rev-parse', `${info.head}^{tree}`]);
   for (const a of after) onto = buildTree(info.top, info.store, loadCandidate(info.store, resolveRefIn(info, a)), onto);
@@ -1071,9 +1093,10 @@ export async function commitCandidate({ repo, ref, message = null }) {
   reconcileCommitted(repo);
   const info = repoInfo(repo);
   const hash = resolveRefIn(info, ref);
+  const C = loadCandidate(info.store, hash);
+  refuseIfBranchFlow(info.top, C.ticket, 'commit'); // fail fast: a branch ticket never commits via the store
   const r = await readiness(repo, hash);
   if (!r.ready) fail('not-ready', `candidate ${hash.slice(0, 12)} (${r.members.join(' + ')}) is not ready to commit`, r.blocking);
-  const C = loadCandidate(info.store, hash);
   const head = info.head;
   // Exactly the candidate's paths. Round 4 (verify 248ad5f9 #1) deleted the ticket-file
   // ride-along: it staged the board file's LIVE bytes after the tree check, so the

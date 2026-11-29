@@ -201,7 +201,11 @@ const ALLOW = `# fixture allowlist\ntoken:${THIRD.name} in:docs/** because: the 
 stage(repoOther, '.leakgate-allow', ALLOW);
 stage(repoOther, 'docs/a.md', `Uses ${needle(THIRD)} from ${HOME_NEEDLE}\n`);
 r = runGate(repoOther, ['--staged']);
-ok('d1 same line: allowlisted word waived, home path still FAILS', r.code === 1 && has(r.out, /\[home path\]/) && has(r.out, new RegExp(`waived docs/a\\.md:1: \\[${esc(THIRD.name)}\\] \\.leakgate-allow:2`)), `exit ${r.code}`);
+// BUG-268 — in --summary FAIL the per-line waived listing is COLLAPSED to one count
+// line (the 237-waiver flood was the bug); the per-line file:line detail now lives in
+// the --json / default (unpiped) output. Assert the home path FAILS and the collapsed
+// count reports the allowlist waiver.
+ok('d1 same line: allowlisted word waived, home path still FAILS', r.code === 1 && has(r.out, /\[home path\]/) && /line\(s\) waived \(\d+ own-project, [1-9]\d* \.leakgate-allow/.test(r.out), `exit ${r.code}`);
 stage(repoOther, 'docs/a.md', `Uses ${needle(THIRD)} for uploads\n`);
 r = runGate(repoOther, ['--staged']);
 ok('d2 with only the allowlisted word: PASS, waiver reported + counted', r.code === 0 && has(r.out, /waivers — 0 own-project, 1 \.leakgate-allow/), `exit ${r.code}`);
@@ -223,7 +227,10 @@ const refuse = (label, allowText) => {
   stage(repoOther, '.leakgate-allow', allowText);
   stage(repoOther, 'k.env', `KEY_LINE ${SK}\n`);
   const x = runGate(repoOther, ['--staged']);
-  ok(label, x.code === 2 && has(x.out, /can NEVER be allowlisted|cannot be allowlisted|can never be allowlisted/), `exit ${x.code}`);
+  // (regex aligned to the current abort wording — a credential CLASS entry without a
+  // line:sha256 fingerprint is refused as "can be waived only for ONE line"; identity is
+  // "cannot be allowlisted". Pre-existing staleness, unrelated to BUG-268.)
+  ok(label, x.code === 2 && has(x.out, /can be waived only for ONE line|cannot be allowlisted|can NEVER be waived|can never be allowlisted/), `exit ${x.code}`);
 };
 refuse('e1 token:<key-shape class> refused (exit 2)', 'token:openai/anthropic api key (sk-) because: we really need this one\n');
 refuse('e2 match:<a live key> refused (exit 2)', `match:${SK} because: we really need this one\n`);
@@ -286,17 +293,23 @@ reset(repoOwn);
 stage(repoOther, '.leakgate-allow', `token:${THIRD.name} because: the docs cite that project's public API by name\n`);
 stage(repoOther, 'n.md', `${needle(THIRD)} next to ${needle(OWN)}\n`);
 r = runGate(repoOther, ['--staged']);
-ok('s4 allowlisted word next to a foreign token: foreign FAILS', r.code === 1 && has(r.out, new RegExp(`\\[${esc(OWN.name)}\\]`)) && has(r.out, /waived n\.md:1/), `exit ${r.code}`);
+// BUG-268 — the foreign OWN token still FAILS (compact hit line); the THIRD waiver is
+// reported via the collapsed --summary count (per-line detail in --json/default).
+ok('s4 allowlisted word next to a foreign token: foreign FAILS', r.code === 1 && has(r.out, new RegExp(`\\[${esc(OWN.name)}\\]`)) && /line\(s\) waived \(\d+ own-project, [1-9]\d* \.leakgate-allow/.test(r.out), `exit ${r.code}`);
 reset(repoOther);
 stage(repoOwn, '.leakgate-allow', `token:${THIRD.name} because: the docs cite that project's public API by name\n`);
 stage(repoOwn, 'm.md', `${needle(OWN)} ${needle(THIRD)} ${needle(OTHER)} ${HOME_NEEDLE} ${needle(OWN)}\n`);
 r = runGate(repoOwn, ['--staged']);
 {
   const failing = (r.out.match(/^m\.md:1: \[([^\]]+)\]/gm) ?? []).map((l) => l.replace(/^m\.md:1: \[|\]$/g, ''));
-  const waived = (r.out.match(/waived m\.md:1: \[[^\]]+\]/g) ?? []).length;
+  // BUG-268 — the per-line waived detail is collapsed in --summary; verify the own +
+  // allowlist waivers via the collapsed count (own appears twice, THIRD once).
+  const wm = r.out.match(/(\d+) own-project, (\d+) \.leakgate-allow/);
+  const ownW = wm ? Number(wm[1]) : 0;
+  const listW = wm ? Number(wm[2]) : 0;
   ok('s5 five hits on one line: exactly the foreign token + home path FAIL; own + allowlisted waived',
-    r.code === 1 && failing.includes(OTHER.name) && failing.includes('home path') && !failing.includes(OWN.name) && !failing.includes(THIRD.name) && waived >= 2,
-    `failing=${failing.length} waived=${waived}`);
+    r.code === 1 && failing.includes(OTHER.name) && failing.includes('home path') && !failing.includes(OWN.name) && !failing.includes(THIRD.name) && ownW >= 1 && listW >= 1,
+    `failing=${failing.length} ownWaived=${ownW} listWaived=${listW}`);
 }
 reset(repoOwn);
 // the same first-match pattern in the credential scanners
@@ -386,7 +399,9 @@ stage(repoOther, '.leakgate-allow', `token:${THIRD.name} in:docs/** because: the
 stage(repoOther, 'docs/rep.md', `${needle(THIRD)} and again ${needle(THIRD)}\n`);
 stage(repoOther, 'src/rep.js', `// ${needle(THIRD)} ${needle(THIRD)}\n`);
 r = runGate(repoOther, ['--staged']);
-ok('o4 repeated token: occurrences under the in: glob waived, the ones outside FAIL', r.code === 1 && has(r.out, /waived docs\/rep\.md:1/) && has(r.out, /src\/rep\.js:1:/) && !has(r.out, /^docs\/rep\.md:1:/m), `exit ${r.code}`);
+// BUG-268 — the in-glob occurrence is waived (collapsed count in --summary; per-line
+// in --json/default); the out-of-glob occurrence still FAILS as a compact hit line.
+ok('o4 repeated token: occurrences under the in: glob waived, the ones outside FAIL', r.code === 1 && /line\(s\) waived \(\d+ own-project, [1-9]\d* \.leakgate-allow/.test(r.out) && has(r.out, /src\/rep\.js:1:/) && !has(r.out, /^docs\/rep\.md:1:/m), `exit ${r.code}`);
 reset(repoOther);
 {
   const decoyRun = Array.from({ length: 3999 }, () => 'postgres' + '://u:' + 'password' + '@').join('');

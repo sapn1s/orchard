@@ -235,7 +235,7 @@ try {
     const a = await agit();
     const srv = await policy();
     check('default drawer reads "No agent commits (default)" and server mode is none', a.summary === 'No agent commits (default)' && a.mode === 'none' && srv.policy.mode === 'none', { ui: a.summary, mode: a.mode, server: srv.policy.mode });
-    check('the drawer section carries NO editable git controls (they moved to the Git page), a "Manage on the Git page" button, and the managed-on-the-Git-page note', a.hasEditableControl === false && a.hasManage && /managed on the Git page/i.test(a.note ?? ''), { editable: a.hasEditableControl, manage: a.hasManage, note: (a.note ?? '').slice(0, 90) });
+    check('the drawer section carries NO editable git controls (they moved to the Git page), a "Manage on the Git page" button, and the managed-on-the-Git-page note', a.hasEditableControl === false && a.hasManage && /on the Git page/i.test(a.note ?? ''), { editable: a.hasEditableControl, manage: a.hasManage, note: (a.note ?? '').slice(0, 90) });
     for (const theme of ['light', 'dark']) { await setTheme(theme); await shotSection(`FEAT-164-agentgit-none-${theme}.png`); }
     await setTheme('light');
     await closeDrawer();
@@ -301,7 +301,7 @@ try {
     await page.goto(`${BASE}/#/git?project=${encodeURIComponent(pid)}`);
     await page.waitForFunction(() => document.querySelector('.gt-gitwrite')?.dataset.mode === 'scoped', null, { timeout: 30_000 }).catch(() => {});
     const scoped = await page.evaluate(() => document.querySelector('.gt-gw-state').textContent);
-    check('standing scoped policy → pill reads "Agent git · scoped"', scoped === 'Agent git · scoped', scoped);
+    check('standing direct-commit policy → pill reads "Agent git on · until you turn it off" (no "scoped" jargon)', scoped === 'Agent git on · until you turn it off', scoped);
   });
 
   /* ── E — MIGRATION: an existing {permanent:true} grant keeps commit+push, shown read-only ──── */

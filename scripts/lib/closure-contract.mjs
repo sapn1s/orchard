@@ -243,7 +243,7 @@ export function locateSessionTranscripts(session, roots = transcriptRoots()) {
  * gap is fixed once in the owner, never patched here (FEAT-215 verify r2: two breaks of this
  * property through a local denylist → redesigned onto the owner).
  */
-function isTypedByUser(d) {
+export function isTypedByUser(d) {
   if (d.isMeta || d.isSidechain || d.isCompactSummary || d.isVisibleInTranscriptOnly) return false;
   if (d.toolUseResult !== undefined || d.sourceToolUseID !== undefined) return false;
   if (d.origin !== undefined && d.origin !== null && d.origin?.kind !== 'user') return false;
@@ -254,13 +254,15 @@ function isTypedByUser(d) {
 /**
  * The user's OWN typed messages in a transcript (see isTypedByUser + humanTypedText), so a quote
  * of injected background, a pasted tool output or an agent's words is not "the user's".
- * Returns [{ uuid, text }].
+ * Returns [{ uuid, text, line }].
  */
 export function userMessages(file) {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return []; }
   const out = [];
-  for (const line of raw.split('\n')) {
+  const lines = raw.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (!line.trim()) continue;
     let d; try { d = JSON.parse(line); } catch { continue; }
     if (d?.type !== 'user' || !isTypedByUser(d)) continue;
@@ -272,7 +274,7 @@ export function userMessages(file) {
       blocks = c.filter((b) => b?.type === 'text').map((b) => b.text);
     }
     const t = blocks.map((b) => humanTypedText(b)).filter((b) => b && b.trim()).join('\n');
-    if (t.trim()) out.push({ uuid: d.uuid ?? null, text: t });
+    if (t.trim()) out.push({ uuid: d.uuid ?? null, text: t, line: i + 1 }); // FEAT-218: 1-based, '\n'-split (search locate's numbering)
   }
   return out;
 }

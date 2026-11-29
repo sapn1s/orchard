@@ -33,6 +33,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { execFileSync } from 'node:child_process'; // FEAT-218 — when a decision was asked (git history)
+import { checkChatRef } from '../../scripts/lib/chat-ledger.mjs'; // FEAT-218
 import { genBoard, checkBoard } from '../../scripts/board.mjs';
 // ONE definition of the ticket format (plan §3 / §8 step 2). This file used to
 // carry its own `sectionOf`, whose comment claimed it was "the board tool's
@@ -45,8 +47,8 @@ import {
 } from '../../scripts/lib/ticket-schema.mjs';
 import {
   boardDir, ticketFile, ticketDecision, ticketAnswerState,
-  recordAnswer, StaleAnswerError, normalizeLineEndings,
-  type ReplyKind, type TicketDecision, type TicketAnswerState,
+  recordAnswer, StaleAnswerError, normalizeLineEndings, decisionKey,
+  type ReplyKind, type TicketDecision, type TicketAnswerState, type TypedAnswer,
 } from './board.ts';
 // FEAT-106 — the template fallback resolves THIS station's own board dir through
 // the resolver too, so it finds docs/bugs (legacy) or .orchard/bugs (flat)
@@ -510,6 +512,10 @@ export interface AnswerInput {
    * ticket stays answered-awaiting. Only honoured on a `decision` reply.
    */
   followup?: boolean;
+  /** FEAT-218 — set ONLY by the chat-answer route, after checkChatRef: the answer was stated in chat. */
+  chatRef?: TypedAnswer['chat_ref'] | null;
+  /** FEAT-218 — the decisionKey the chat-answer route checked against (a changed decision is refused, 409). */
+  expectDecisionKey?: string | null;
 }
 
 export interface AnswerResult extends WriteResult {
@@ -559,8 +565,9 @@ export function answerTicket(hostPath: string, id: string, input: AnswerInput, r
       question: input.question ?? null,
       chose,
       note,
-      via: 'ticket view',
+      via: input.chatRef ? 'chat' : 'ticket view', // FEAT-218
       followup,
+      ...(input.chatRef ? { chatRef: input.chatRef, expectDecisionKey: input.expectDecisionKey ?? null } : {}),
     }));
   } catch (err) {
     if (err instanceof StaleAnswerError) throw new TicketError(err.message, 409, currentRev(file));
@@ -581,6 +588,92 @@ export function answerTicket(hostPath: string, id: string, input: AnswerInput, r
   }
   const after = fs.readFileSync(file, 'utf8');
   return { id, file, rev: currentRev(file), appended: entry, board, kind, owner, answer: ticketAnswerState(after, file) };
+}
+
+/**
+ * FEAT-218 — the decision is in place by when? The commit time of the OLDEST commit in the
+ * newest unbroken run of commits whose decision has this `key` (an upper bound on when it was
+ * asked, so a check against it errs toward refusing). A decision that is not committed yet,
+ * an untracked file or no git → the file's mtime (later still: errs the same way).
+ */
+export function decisionEstablishedAt(file: string, key: string): number {
+  const mtime = fs.statSync(file).mtimeMs;
+  const cwd = path.dirname(file);
+  const base = path.basename(file);
+  const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, maxBuffer: 16 << 20 });
+  try {
+    const rel = git(['ls-files', '--full-name', '--', base]).trim();
+    if (!rel) return mtime;
+    if (git(['status', '--porcelain', '--', base]).trim() && decisionKey(git(['show', `HEAD:${rel}`])) !== key) return mtime;
+    let at: number | null = null;
+    for (const l of git(['log', '--format=%H %ct', '-n', '200', '--', base]).split('\n').filter(Boolean)) {
+      const [h, ct] = l.split(' ');
+      let md: string;
+      try { md = git(['show', `${h}:${rel}`]); } catch { break; }
+      if (decisionKey(md) !== key) break;
+      at = Number(ct) * 1000;
+    }
+    return at ?? mtime;
+  } catch { return mtime; }
+}
+
+export type ChatAnswerResult = (AnswerResult & { ok: true; chat: { rule: string; ref: NonNullable<TypedAnswer['chat_ref']> } })
+  | { ok: false; status: number; code: string; error: string };
+
+/**
+ * FEAT-218 — record a decision the user STATED IN CHAT, cited as {session, uuid, span}.
+ * NOT user-gated: an agent cites the user's message; the chat ledger (checkChatRef) is the gate,
+ * so only words the user submitted through Orchard's composer can become a user answer. Writes
+ * through answerTicket → recordAnswer (the ONE writer), `via: 'chat'` + the sealed chat_ref.
+ * Ticket decisions only: runtime decisions (git-write requests, services proposals) are another
+ * store and stay answerable by the user alone (plan critique F12).
+ */
+export function chatAnswerTicket(hostPath: string, id: string, ref: { session: unknown; uuid: unknown; span: unknown }, o: { dataDir: string; roots?: string[]; projectPath?: string }): ChatAnswerResult {
+  const refuse = (status: number, code: string, error: string): ChatAnswerResult => ({ ok: false, status, code, error });
+  const { file } = resolveTicket(hostPath, id);
+  const rev = currentRev(file);
+  const text = fs.readFileSync(file, 'utf8');
+  let record: Record<string, unknown> | null = null;
+  try { const p = parseTicket(text, { file: path.basename(file), mode: 'auto' }); record = p.format === 'block' ? (p.record as Record<string, unknown>) : null; } catch { record = null; }
+  const decision = record?.decision as Record<string, unknown> | null | undefined;
+  if (!decision || typeof decision !== 'object') return refuse(409, 'no-decision', `${id} has no open decision to answer`);
+  const st = ticketAnswerState(text, file);
+  if (st && st.kind === 'decision') return refuse(409, 'already-answered', `${id}'s current decision is already answered${st.by === 'agent-under-delegation' ? ' (adopted under a delegation)' : ''} — change it on the card`);
+  const key = decisionKey(text);
+  const r = checkChatRef({ ticketId: id, decision, session: String(ref.session ?? ''), uuid: String(ref.uuid ?? ''), span: String(ref.span ?? ''), decidedAt: decisionEstablishedAt(file, key), projectPath: o.projectPath ?? hostPath }, { dataDir: o.dataDir, ...(o.roots ? { roots: o.roots } : {}) });
+  if (!r.ok) return refuse(422, r.code, r.message);
+  if (r.bare) {
+    // "211 yes" with BUG-211 and FEAT-211 on the board: a bare number names neither (critique F6).
+    // r9 IV mx1nmkvv: judging only OPEN decisions made the answer depend on WHEN the agent
+    // asked (after the user answered or asked on FEAT-215, the same bare "215 yes" recorded
+    // BUG-215). Over-refuse, monotonically: another ticket with this number that has EVER
+    // carried a decision (a current one in any state, or any decision_history entry; a
+    // ticket that cannot be read counts too) makes the bare number name neither. Answering,
+    // asking or withdrawing never removes that, so a refusal can't turn into a record later.
+    const n = Number(id.split('-')[1]);
+    for (const t of listTickets(hostPath).tickets) {
+      if (t.id === id || Number(String(t.id).split('-')[1]) !== n) continue;
+      let asks = true;
+      try {
+        const tf = ticketFile(boardDir(hostPath), t.id);
+        const md = tf ? fs.readFileSync(tf, 'utf8') : '';
+        const p = parseTicket(md, { file: path.basename(tf ?? ''), mode: 'auto' });
+        const rec = p.format === 'block' ? (p.record as Record<string, unknown>) : null;
+        const hist = rec?.decision_history;
+        asks = !!rec?.decision || (Array.isArray(hist) && hist.length > 0) || /"decision"\s*:\s*\{/.test(md);
+      } catch { asks = true; }
+      if (asks) return refuse(422, 'ambiguous-number', `${t.id} also has (or had) a decision, so "${n}" names neither — say "${id} …"`);
+    }
+  }
+  const res = answerTicket(hostPath, id, {
+    kind: 'decision',
+    question: typeof decision.question === 'string' ? decision.question : null,
+    chose: r.chose,
+    note: r.ref.clause,
+    chatRef: r.ref,
+    expectDecisionKey: key,
+  }, rev);
+  return { ...res, ok: true, chat: { rule: r.rule, ref: r.ref } };
 }
 
 /**

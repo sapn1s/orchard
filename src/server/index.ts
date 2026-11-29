@@ -225,6 +225,7 @@ import * as ownedDecisions from './owned-decisions.ts'; // BUG-259
 // freshness check, the board-tool reconciliation) lives there; the routes below
 // are a thin HTTP skin over it.
 import * as tickets from './tickets.ts';
+import * as chatLedger from '../../scripts/lib/chat-ledger.mjs'; // FEAT-218 — the user's submitted messages
 import * as decisions from './decisions.ts';
 /*
  * FEAT-057 — the server's own record of what ended and why, and the shared
@@ -2672,6 +2673,14 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
           }
           if (action === 'owner') {
             sendJson(res, 200, tickets.setNeedsYou(p.hostPath, ticketId, body.needsYou === true));
+            return true;
+          }
+          // FEAT-218 — a decision the user STATED IN CHAT, cited {session, uuid, span}. Deliberately not
+          // user-gated: an agent cites the user's message, and the chat ledger is the gate (tickets.chatAnswerTicket).
+          if (action === 'chat-answer') {
+            const r = tickets.chatAnswerTicket(p.hostPath, ticketId, { session: body.session, uuid: body.uuid, span: body.span }, { dataDir: dataDir() });
+            if (!r.ok) { sendJson(res, r.status, { error: r.error, code: r.code }); return true; }
+            sendJson(res, 200, r);
             return true;
           }
           if (action === 'answer') {
@@ -6352,6 +6361,10 @@ function announceUserTurn(
   turn: { text: string; uuid?: string; attachments?: AttachmentRef[]; queued?: boolean; from?: SenderTag },
 ): void {
   recordSenderTag(session.sdkSessionId, turn.uuid, turn.from); // FEAT-197 — the caption survives a reload
+  // FEAT-218 — every caller is a client's ws send / prompt-bearing reattach: the user's own message, recorded
+  // in the chat ledger under its delivered identity (the authority a chat answer is checked against).
+  try { chatLedger.appendChatLedger(dataDir(), { session: session.sdkSessionId, uuid: turn.uuid, text: turn.text, via: 'composer' }); }
+  catch (err) { console.error(`[orchard] FEAT-218: chat ledger append failed: ${(err as Error).message}`); }
   try {
     session.announce({
       t: 'user-turn', sessionId: session.sdkSessionId ?? null, text: turn.text,

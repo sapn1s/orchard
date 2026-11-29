@@ -70,7 +70,8 @@
  * on a ref file/dir/admin dir, or an UNRECOGNISED format (a `reftable/` dir, or `--show-ref-format` /
  * `extensions.refStorage` ≠ files), or a shape git itself never writes whose resolution the walk would
  * have to MODEL (FEAT-191 r11): a ref name — loose file, packed-refs line, worktree admin dir — that is
- * not valid UTF-8 (a decode would collapse distinct names), or a refname listed TWICE in packed-refs. A prunable / missing-checkout / empty-or-absent-`gitdir` / ghost
+ * not valid UTF-8 (a decode would collapse distinct names), or a refname listed TWICE in packed-refs, or (r13) a
+ * symref whose target is outside refs/ (`ref: ORIG_HEAD` — the pseudo-ref it follows is never hashed). A prunable / missing-checkout / empty-or-absent-`gitdir` / ghost
  * admin dir is NOT unverifiable — its ref files are read directly, so stale worktrees never block land
  * (r8 improvement over r7's prune-or-no-land). The one residual is a reftable-format repo: refused as
  * unverifiable rather than enumerated (a documented backstop gap, never a silent skip).
@@ -307,6 +308,7 @@ const FIX_FOR = {
   'non-utf8': 'a ref name (loose file, packed-refs line or worktree admin dir) is not valid UTF-8 — git never writes one itself; delete or rename that ref, then retry',
   'packed-duplicate': 'packed-refs lists the same ref twice — git never writes that; run `git pack-refs --all` to rewrite it, then retry',
   reftable: 'the repo uses the reftable ref backend, which the ledger does not read as storage — land is refused (documented residual); the pilot requires a files-backend checkout',
+  'symref-outside-refs': 'a branch/tag is a symbolic ref to a name outside refs/ (e.g. ORIG_HEAD) — git never creates one itself; delete it (`git symbolic-ref -d <ref>`) or point it into refs/, then retry',
   'no-common-dir': 'the git common dir could not be located — ensure the path is inside a git repository',
   _default: 'inspect the reported ref-storage path',
 };
@@ -359,6 +361,10 @@ function scanRefStorage(repo, opts) {
     // its HEAD into refs as a belt — a ghost HEAD retarget/detach then flips the snapshot (attack #10).
     if (isGhost) { const hb = readRefFile(path.join(adminDir, 'HEAD'), problems); if (hb) refs[`head@${adminDir}`] = parseRefContent(hb); }
   }
+
+  // FEAT-191 r13 (IV r12): a promotable symref whose TARGET is outside refs/ (e.g. `ref: ORIG_HEAD`) moves when
+  // that pseudo-ref moves, which the walk never hashes — fail CLOSED. git's own symrefs target refs/**.
+  for (const [name, v] of Object.entries(refs)) if (v && v.symref && !v.symref.startsWith('refs/')) problems.push({ path: name, reason: 'symref-outside-refs' });
 
   const unverifiable = [];
   const seen = new Set();

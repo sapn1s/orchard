@@ -11,7 +11,7 @@
   "reported": "2026-10-07",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "in_progress",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -363,6 +363,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "IV mx1qi39e (fallback-C charter, a1b5256): fixer 25/0. BROKEN on P: url 'b' equal to another remote NAME 'b', ls-remote listed the named remote, history reached ./b unscanned. Tagged UNREACHABLE; fixed anyway."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "85af2753-82a8-44df-9ca2-3102218eac89",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T11:15:20.685Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1qq70m (fallback-C charter: P + H1-H4, 88e87e9..04192e6): fixer 26/0, r10 19/0, push-range 77/0; replace-refs attack held. Untested: concurrent pushes, mirror/all/tags forms, network URLs. Cross-provider owed."
     }
   ],
   "verification_class": "arch",
@@ -891,3 +905,6 @@ worth its risk.
   - tsc is clean.
   - regressed-from: none. The raw-$2 ls-remote dates from r10.
   - Evidence: drain-2026-11-29/r6/a023-iv2.out, a023-mustfail-r6.txt.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 85af2753-82a8-44df-9ca2-3102218eac89 — VERDICT: HOLDS — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1qq70m (fallback-C charter: P + H1-H4, 88e87e9..04192e6): fixer 26/0, r10 19/0, push-range 77/0; replace-refs attack held. Untested: concurrent pushes, mirror/all/tags forms, network URLs. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

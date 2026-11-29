@@ -1,6 +1,6 @@
 # BUG-198 — picking another project in the sidebar silently wipes the open session's saved settings
 
-- **Status:** IN PROGRESS — **round 3 STOPPED for a decision (2026-09-29)**: the cross-tab lost update is REAL (reproduced in ONE browser context, 3/3 forced, 12/20 unforced), but no whole-blob write can close it, because the stale copy is the browser's per-process localStorage cache. Closing it needs per-session keys, which means migrating the existing `cs-overrides` blob, and CONVENTIONS says to stop and ask before that. See the round-3 entry for options A/B/C. The round-2 verifier's OWN two-tab repro was an artifact: it used two browser CONTEXTS, which do not share storage. The four round-2 UNTESTED attacks are now in the fixer test and green (25/25), with no round-2 regression. New sibling BUG-213 was filed and NOT fixed. History: round-2 verify contract-VALID BROKEN run f594b6fd; round-1 verify contract-VALID BROKEN run 7ed11350.)
+- **Status:** IN PROGRESS — round-5 fix independently verified BROKEN (2026-11-28); round-6 fix required. The round-5 one-shot-commit migration holds for all-new-code tabs, but the clean-room verifier (anthropic/fable, run e690e2b4) found TWO REACHABLE breaks in the deploy-transition window — any pre-round-5 (old-code) tab still open after a second tab commits: (1) an explicit user edit made in the old tab is silently DROPPED with no notice (invariant 1); (2) a transient quota on first load plus an old-tab delete RESURRECTS the deleted value (invariants 2g/2d). The fix is left untouched. See the round-5 verify entry. (Prior: round-4 verify BROKEN run c8b551cd; round 3 stopped for the storage call; round-2 verify BROKEN run f594b6fd; round-1 verify BROKEN run 7ed11350.)
 - **Severity:** medium
 - **Area:** sidebar / composer (per-session overrides) — `public/app.js`
 - **Reported:** 2026-09-29 by the BUG-196 round-3 fixing lane (adjacent defect found, out of scope there)
@@ -583,3 +583,219 @@ projectId.
 - **Files:** `scripts/verify-bug-198-overrides-survive-project-switch.mjs` (hunks marked
   `BUG-198 round 3`), this ticket, `docs/bugs/BUG-213-a-refused-fork-retries-as-a-plain-resume-of-its-.md`
   (new).
+
+### 2026-11-28 — orchestrator: storage decision (round 3 stop resolved)
+- Reviews of the round-3 options, both read-only and given only the facts. Full outputs: ~/.local/state/claude-station/scratch/bug198-review-BCw7WX/
+  - Fable (anthropic/fable run 6222482b-faad-4b37-8a4b-82ad2a8ce640) recommends A.
+  - OpenAI (run 01a22284-8034-7420-9230-2bc1df8609d1) recommends B. It flags that B's permanent fallback breaks deletion: removing a key resurfaces the old blob value, so B would need tombstones.
+  - Both say per-session keys CLOSE the different-session race, and that neither A nor B fixes two tabs editing the SAME session.
+- Decision: option A, with Fable's constraints:
+  1. Per-session keys, with no shared index key.
+  2. The original `cs-overrides` blob is left intact as a backup and never rewritten.
+  3. Migrate only keys that are absent, and write a `migrated` marker last.
+  4. Never re-run the migration once the marker is set.
+  This avoids B's tombstone problem and keeps the migration reversible.
+- Round-4 charter, verify FIRST: find which writer emits the edits that land 2.4 ms apart, and run the 20-run repro on the SAME session in two tabs. If same-session loss reproduces from a realistic user path, include per-field keys (`<prefix>:<sessionId>:<field>`) in the design. If it doesn't, document the residual and accept it.
+- Status: decided, NOT dispatched. Parked on usage (2026-11-28: Anthropic grey 5h burn → PARK, second account weekly 72% → PARK). Run it when there is headroom.
+
+### 2026-11-28 — fixing lane, round 4 (fix class; option A + per-field keys)
+- **Verify-first, measured in ONE browser context (two pages = two tabs, one localStorage).** Probe: `scratch/bug198-r4/probe.mjs`. It was rewritten because the round-3 probe file is gone.
+  - The probe's edits are REAL model-popover picks. Since BUG-313 a born session's `#planBtn` POSTs a server record and writes no override, so the round-3 plan-click probe now tests nothing.
+  - **The writer is tab 2's `persistOverrides()`.** It writes tab 2's whole STALE in-memory bag, and two things trigger it:
+    - any later explicit edit in tab 2 (an effort or model pick);
+    - the `session-init` persist in `onEvent` on a reattach or resume.
+  - **The loss is deterministic, not a ~2.4 ms window.** It reproduces 20/20 with 300 ms between the two tabs' actions. The 2.4 ms figure is only the cross-tab storage propagation that the forced variants exploit.
+  - So same-session loss DOES come from a realistic user path, and per-field keys plus delta writes were required.
+  - 20-run counts, each with 0 harness misses:
+
+    | Case | `app.round3.js` (frozen pre-lane, sha 65541395…) | round 4 |
+    |---|---|---|
+    | SAME-FORCED | 20/20 lost | 0/20 |
+    | SAME-STALE (300 ms apart) | 20/20 lost | 0/20 |
+    | SAME-UNFORCED | 20/20 lost | 0/20 |
+    | SAME-INIT | 20/20 lost | 0/20 |
+    | DIFF-FORCED | 20/20 lost | 0/20 |
+
+    Logs: `probe20-round3.log`, `probe20-round4.log`.
+- **Design (public/app.js, every hunk marked `BUG-198 round 4`).**
+  - **Storage keys.** One key per (session, field): `cs-ovr:<encodedDir> <sessionId>:<field>`, value = JSON. There is no index key.
+    - `ovrEntry(key)` reads one session.
+    - `ovrWriteField(key, field, value|undefined)` writes one field, or REMOVES it when the value is undefined.
+  - **Delta persist.** `ovrBase` holds what THIS tab last loaded or wrote for the bag's owner. `persistOverrides()` writes or deletes only the fields that differ from it, so another tab's newer value for any other field stands. `ovrBase` is reset on every owner change (`resetOverrides`, `stampPendingStart`), and `restoreOverrides` sets it.
+  - **Migration** (an IIFE at load, before any read):
+    - it returns if `cs-overrides-migrated` exists, so it never re-runs;
+    - it migrates only sessions with NO per-field key;
+    - a session is written whole or not at all: on a throw, that session's already-written fields are removed;
+    - the marker is written LAST;
+    - the `cs-overrides` blob is never written or removed again, so it stays as the backup.
+  - **Every reader and writer uses the new keys:** `restoreOverrides`, `persistOverrides`, the BUG-196 provider/claudeAccount heal, and the `declareLockedProvider` provider removal. `rg ovrStore` finds nothing. `OVR_KEY` is read only by the migration.
+- **Proof.** `node scripts/verify-bug-198-overrides-survive-project-switch.mjs`: **35/35, exit 0.**
+  - **Pre-existing drift found:** before this lane, the suite was **18/25 on BOTH the pre-lane code and round 4**, so "25 green" was already false. The 7 red rows and their causes:
+    - main steps 1, 2-mem, 3b and 5-storage, plus W: BUG-313 (plan is a server fact);
+    - X2: the BUG-045 drain-wait self-retry no longer exists;
+    - X3: it went green once its edit became a real override pick.
+  - **Repairs** (marked `BUG-198 round 4`):
+    - the main scenario edits model/effort through the real popover;
+    - the control is now a real DELETE: model "Project default" removes the key, and a reload does not resurrect it from the blob;
+    - W and X3 use effort picks;
+    - X2 is rewritten to today's live path: a retryable refusal of a "+" start hands the text back, and the user's resend goes on a new socket. Measured: `queued 0, retried false` on both versions;
+    - the seed is now the 64-entry blob, so the real migration runs on every scenario.
+  - **New rows:**
+    - Two tabs in ONE context (DIFF-FORCED, SAME-FORCED, SAME-STALE, SAME-INIT): 3/3 kept each.
+    - **MUST-FAIL round 4:** a synthesized round-3 STORAGE client (one blob, read-modify-written whole; anchored to the round-4 text) loses 3/3 in all four cases.
+    - Migration cases, all green:
+      - M1, fresh store: marker only, nothing else created;
+      - M2, 64-entry blob: all migrated field-for-field, marker = 64, blob byte-identical;
+      - M3, quota throw after 7 writes (mid-entry): no marker and only whole entries on the first load; the next load finishes; an entry already under the new layout is never overwritten;
+      - M4, an old-code tab writing the blob after migration (see residuals);
+      - M5, deleting model and effort after migration: they stay deleted across a reload.
+    - **M3 must-FAIL** (scratch, `suite-migonly.mjs`): the same app without the per-session undo goes red on M3 (4/5); with it, 5/5.
+  - **BUG-196 scripts ported to per-field keys** (they wrote the blob after load, which new code ignores; hunks marked `BUG-198 round 4`):
+    - `verify-bug-196-provider-lock.mjs`: **60/60**, exit 0;
+    - `verify-bug-196-matrix.mjs --leg=unit,wire,order,fresh`: **225/225**, exit 0.
+  - **Anti-regressions:**
+
+    | Script | Result |
+    |---|---|
+    | new-session-overrides | 5/5 |
+    | bug-195 | 6/6 |
+    | bug-194 | 9/9 |
+    | feat-145 session-override | 34/34 |
+    | feat-145 session-wiring | 21/21 |
+    | openai-model-inheritance | 19/19 |
+    | bug-255-ui (blob seeded via addInitScript, imported by the migration) | 5/5 |
+    | bug-255-r3-ui (same) | 13/13 |
+    | bug-106 | 32/33 (known pre-existing) |
+    | verify-overrides | 1/5 |
+
+    `verify-overrides` gives **1/5 on round 4 AND the identical 1/5 on the round-3 baseline**, measured in a scratch copy of the tree serving `app.round3.js`. The cause is BUG-313 (`permissionMode` on a born session is now a server record) plus FEAT-184 refusing the settings POST, so it is not this lane's to fix. Note: that script spawns its server with `...process.env` and not `isolatedServerEnv`.
+  - **Checks:** `npx tsc --noEmit` exit 0. `npm run gate`, run unpiped: **exit 1, from leak-gate only**. All 6 hits are in `docs/analysis/right-rail-calm-survey.md` (home path / username, lines 11, 149 and 153), which this lane did not touch (mtime 2026-11-25). Every other gate step passes, typecheck included. **The gate therefore does not pass on this tree.**
+- **Residuals (documented, accepted per the charter's verify-first rule):**
+  1. **Two tabs on the same session: stored data is correct, but tab 2's screen is out of date.** There is no `storage` listener for overrides, so tab 2 shows tab 1's change only after it reopens the session. If tab 2 then edits the SAME field, the last writer wins, which is the intended behaviour.
+  2. **Old-code tabs.** A tab still running pre-round-4 code keeps writing the blob after the migration, and new code never sees those writes (M4 pins this). The window closes when old tabs reload.
+  3. **Partial-migration edge.** If a user deletes EVERY field of a session between an interrupted migration and its retry, the retry re-imports that session from the blob. This needs a quota failure first and is very unlikely.
+- **Observed, NOT verified and NOT filed (orchestrator decides):** with a fork staged (`state.current` is still the source), clicking `#planBtn` appears to POST the permission mode for the SOURCE session (BUG-313 area). It was seen while repairing W, and W now uses effort picks.
+- **regressed-from:** none. The whole-blob writer predates BUG-198. The 18/25 drift came from BUG-313 and the BUG-045 retry removal, not from rounds 1–3.
+- **High-stakes: an independent clean-room verify is REQUIRED.** This round migrates user settings and changes persistence, in `public/app.js`, which has a regression history. The verifier's two-tab attack must use ONE browser context.
+- **Files:**
+  - `public/app.js`
+  - `scripts/verify-bug-198-overrides-survive-project-switch.mjs`
+  - `scripts/verify-bug-196-provider-lock.mjs`
+  - `scripts/verify-bug-196-matrix.mjs`
+  - this ticket
+- **Scratch:** `~/.local/state/claude-station/scratch/bug198-r4/` (probe, frozen `app.round3.js`, pre-lane copies in `pre/`, all logs).
+- No git writes.
+
+### 2026-11-28 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic/fable run c8b551cd-f84f-4088-af82-5f411798bc30 — VERDICT: BROKEN — mixed-state candidate d366fff5e23f. Typed entry in verification-ledger.json; this line is an echo, not proof.
+
+#### Independent clean-room verify (round 4) — VERDICT: BROKEN
+- **Verifier:** anthropic/**fable** (the Fable model actually ran — not the Sonnet fallback). Fixer was Opus. Dispatch session/run id **c8b551cd-f84f-4088-af82-5f411798bc30**. Verdict-contract: **VALID** (manifest-backed, every evidence command cited a vrun run-id).
+- **Candidate graded:** `d366fff5e23ffaac79a95c76579b426198c48552ce1166d37ccfa13a5f442ae3` — base `afae7f2` → frozen tree `d2d0ce118acf`, 262417 diff bytes, 4 frozen files, 20 other-ticket hunks disclosed to the verifier.
+- **Clean room / record:** `cleanroom-verify-UcrVFt` / `cleanroom-record-DfEdxK`; log `~/.local/state/claude-station/scratch/bug198-r4-verify/verify-r4.log`; requirement `~/.local/state/claude-station/scratch/bug198-r4-verify/req-198-r4.txt` (invariants + adversarial surfaces only — no ticket text or fixer reasoning handed to the verifier).
+- **Freeze-method deviation (documented honestly):** the charter asked for a faithful HEAD+BUG-196+ONLY-BUG-198 forward-strip. That is intractable here — the round-1/2 isolation artifacts are gone, BUG-198's changed lines are unmarked and coalesce with ~40 other tickets' hunks in `public/app.js`, and a hand-built strip risks a false-BROKEN. Used the sanctioned `--ticket` **mixed-tree freeze** instead (`candidate-store freezeMixed`, throwaway GIT_INDEX_FILE — read-safe vs the FEAT-129 shared-tree lock; other tickets' hunks disclosed-attributed rather than stripped). Harness pinned to **HEAD** `independent-verify.mjs` + `verdict-contract.mjs` + `candidate-store.mjs` (BUG-211/210 harness changes left UNVERIFIED), live `src/`/`node_modules` symlinked.
+- **FIXER-TEST** (the one un-timeout'd citation) `node scripts/verify-bug-198-overrides-survive-project-switch.mjs` → **exit 1 (34/35)**. The single failure is the suite's own "MUST-FAIL round 1" non-vacuity proof throwing `synthesized round-1: anchor matched 0×` because the `#forkBtn` anchor text changed — a **suite-integrity breakage, not a product defect**, but it means the canonical suite does NOT pass clean on this tree. Flagged REACHABLE ("the supplied command fails on this tree"). Round-5 must repair the round-1 anchor.
+- **Breaks reproduced (all violate the invariants; REACHABLE unless noted):**
+  1. `resurrect-after-incomplete-migration-sto` (run 3521f52a67ae) — marker absent (store full), delete A's only field via "Project default", reload → A re-migrates from the blob, **the deleted value comes back** (violates invariant 3). `migrateOverridesBlob` "present" check ~`app.js:1090`. This is exactly documented residual #3, which the fixer called "very unlikely" — the verifier shows it needs only a full store + an ordinary delete + reload.
+  2. `resurrect-after-transient-quota` (b36888cb20fe) — same resurrection; the completing load then sets the marker, making the resurrected value **permanent**.
+  3. `renderer-sigkill-mid-session` (1e932c8c664f) — SIGKILL mid-migration leaves a partial record read as authoritative; the undo lives only in the catch block (`app.js:~1092-1104`), which a SIGKILL bypasses. A keeps only `{model}`, loses effort+permissionMode (violates whole-or-nothing).
+  4. `two-tabs-migrating-one-fails-partway` (37f88552ff34) — tab2 skips A (sees tab1's first field), tab1 fails and undoes A, tab2 writes the marker → A ends with **zero keys, never migrated**.
+  5. `session-key-with-colon-prefix-collision` (6178185af93b) — ids containing `:` make `ovrEntry`'s prefix match (`app.js:~1048`) read another session's field. **Marked UNREACHABLE by the verifier** (real ids are UUIDs, encoded dirs `[A-Za-z0-9-]`) — not a real-world break.
+- **Survived (exit 0):** `two-tabs-migrating-clean-301-sessions` (d2605b12c43c), `quota-during-normal-persist` (3a6a09c066b7), `old-blob-writes-then-delete` (38202fb9199f).
+- **UNTESTED (verifier's honest list):** fork-plus-two-tabs (not built), reload-mid-edit (persist is synchronous; prioritised migration), reattach/resume-different-socket-two-tabs, a *real* browser quota (all quota errors were injected by wrapping `Storage.prototype.setItem`), the natural-timing two-tab race (widened with a 6s stall + injected quota), Firefox/Safari cross-tab propagation (only headless Brave/Chromium available). Note: the author's suite never returned through the vrun client (heartbeat stale ~100s in, four attempts); the harness recorded it and the run-id/output were read from the recorder's spool result file.
+- **Bottom line:** the migration path violates invariant 3 (a deleted value never comes back) and whole-or-nothing migration in **four reachable ways** (full-store delete, transient quota, renderer crash, two-tab partial failure). Round-5 fix required. The fix was left **untouched**; no git writes.
+
+### 2026-11-28 — fixing lane, round 5 (class=fix, Opus 5.5)
+
+regressed-from: BUG-198 round 4. The round-4 migration is the defect here; the earlier rounds' owner and view fixes are untouched.
+
+**Verify-first, CONFIRMED.** All four round-4 breaks share one root: once migration had begun, the legacy blob stayed a readable SOURCE while edits were already allowed. An absent per-field key therefore meant either "deleted by the user" or "not migrated yet". That ambiguity forced round 4's per-session presence check and its catch-only undo. The undo can't run on a kill, and it wipes another tab's work when two tabs interleave.
+
+**Must-FAIL against round 4** (the frozen round-4 copy, sha256 8c0966c5…, served by `--r5-only` with `B198_R5_BODY`; log `scratch/bug198-r5/mustfail-round4.log`, exit 1):
+
+| Sweep | Round-4 result | Red at |
+|---|---|---|
+| quotaTransient | 1/13 ok | k=0–11 |
+| quotaFull | 8/13 ok | k=0–4 |
+| kill | 6/13 ok | k=1,2,4,6,7,9,10 |
+| twoTab | 5/12 ok | k=1,2,4,6,7,9,10 |
+
+The twoTab failures include sessions left with ZERO keys.
+
+**Fixture.** Synthetic: a 4-session blob in which A has `{model, effort}`, so deleting both picks can leave A with zero keys. Every case uses a real headless Brave against a real isolated server.
+
+What each sweep does:
+- **Quota sweeps:** for k = 0..12, the setItem with index ≥ k throws QuotaExceededError. In transient mode only the first load is affected; in persistent mode every load is. The test then deletes model and effort with the real "Project default" picks, and reloads.
+- **kill:** a clean migration is snapshotted after every write. A fresh load is then run from each snapshot, which simulates a SIGKILL at that point.
+- **twoTab:** tab 1 stalls and then fails at write k, while tab 2 loads A and migrates. A third tab then checks that every session is whole.
+
+**Design (round 5, `public/app.js` ~1029–1160).**
+- `ovrMigrate()` runs synchronously at load, before anything reads or edits overrides.
+- It is idempotent: for each blob entry and field it writes the per-field key ONLY if that key is absent, never overwriting and never undoing. A kill at any step leaves only correct values, and the next load fills in the rest.
+- **The commit point is `setItem('cs-overrides.bak-<iso>', raw)`**, followed by `removeItem('cs-overrides')`. The backup is never read for values.
+- A blob found while a backup exists, or while round 4's `cs-overrides-migrated` marker exists, counts as already committed. Live browsers on round-4 code hold that marker, so the blob is moved to a backup without being migrated again. This also covers an old-code tab writing the blob after the commit. An identical backup is not written twice.
+- `ovrLegacyEntry(key)` returns null once committed, and retries the commit on each call. Until then it returns the blob's entry.
+- `restoreOverrides` serves that entry read-only and skips the provider and claudeAccount heal writes for it.
+- `persistOverrides` computes the changed fields first and returns early when nothing changed. If the session is still blob-held, it REFUSES the write visibly: `say('Session settings not saved: browser storage is full (this change applies until you reload)', true)`. ovrBase is kept, so the next edit after a successful commit retry saves the whole delta.
+- Sessions that are not in the blob persist normally.
+- The per-session undo is deleted.
+
+**Why block edits rather than queue them.** A queue would itself need durable storage, which is exactly what is full, or it would live in memory and die on reload. Either way it would claim a save it cannot guarantee. Blocking keeps one invariant with no exceptions: storage never holds a value the user did not leave there, and a refused change is SAID, not silently lost. The cost is that under a persistently full store, a blob-held session's edit applies only until reload. The quotaFull sweep grades exactly this: either the delete persisted, or it was visibly refused and A came back whole.
+
+**Two-tab safety.** For a session to end with zero keys, some write must remove fields while the blob is uncommitted and not consulted. Under the new code that cannot happen:
+- a tab with migration uncommitted refuses blob-held writes;
+- a tab that committed has a backup in storage, so every other tab's next `ovrLegacyEntry` sees committed;
+- migration writes only add absent keys, never remove.
+
+Swept at every write index, there are 0 zero-key sessions.
+
+**Hunks** (each marked `BUG-198 round 5`):
+- **public/app.js:**
+  - the migration block (~1029–1160: `OVR_BAK`, `ovrCommitted`, `ovrMigrate`, `ovrLegacyBlob`, `ovrLegacyEntry`, the load-time call; round 4's IIFE and undo removed);
+  - `persistOverrides` (~1478–1492);
+  - `restoreOverrides` (~1498, ~1523).
+- **scripts/verify-bug-198-overrides-survive-project-switch.mjs:**
+  - the round-1 anchor repaired (it no longer anchors on `state.forkFrom = sid;`, which BUG-312 changed);
+  - the pre-fix anchor now accepts BUG-310 r15's `setCurrentView({ ...state.current, projectId: id })` form;
+  - round-3 synthesis re-anchored on the round-5 text;
+  - new `synthesizeRound4Migration` (round 4's IIFE embedded verbatim) and `b198InjectInit` (quota, stall and snapshot injection);
+  - new `r5Breaks`, wired into main as fixed-all-green plus MUST-FAIL round-4-red-in-all-four;
+  - M1–M5 regraded to the commit semantics;
+  - the control check reads the backup;
+  - new flags `--r5-only`, `B198_R5_BODY`, and `B198_APP_JS` (grade a candidate file).
+
+**Results** (logs in `~/.local/state/claude-station/scratch/bug198-r5/`):
+- FIXER-TEST `node scripts/verify-bug-198-overrides-survive-project-switch.mjs` on the live tree: **40/40, exit 0** (full-live.log). Round-5 sweeps: quotaTransient 13/13, quotaFull 13/13, kill 14/14, twoTab 12/12. MUST-FAIL round 5 on the synthesized round 4 is red in all four, with the same counts as the frozen copy.
+- Anti-regressions:
+  - `verify-bug-196-provider-lock.mjs` 60/60, exit 0;
+  - `verify-bug-196-matrix.mjs --leg=unit,wire,order,fresh` 225/225, exit 0;
+  - `verify-bug-255-ui.mjs` 5/5;
+  - `verify-bug-255-r3-ui.mjs` 13/13 (its own must-FAIL half SKIPPED: no pre-fix tree at /tmp/bug255r3-preroot).
+- `npx tsc --noEmit` exits 0.
+- `npm run gate` exits **1**, on leak-gate only: 6 hits, all in `docs/analysis/right-rail-calm-survey.md` (lines 11, 149, 153: home path and username). That file belongs to another session and was not touched here. Everything else is PASS.
+
+**Coordination.** The `persistOverrides` hunk was applied only after the other lane's FEAT-129 lock on public/app.js (cs-mx0t3t4y-3, BUG-310 r15) released, with the mtime re-checked first. The live tree carries that lane's WIP, and the suite passed with it in place.
+
+**Residuals** (documented, not fixed):
+1. Under a PERSISTENTLY full store, an edit to a blob-held session is refused visibly, so the old value returns on reload. It was never claimed as saved.
+2. Old-code tabs' blob writes made after the commit are not migrated; they are kept as a backup.
+3. A round-4 partial state that has per-field keys but no marker is indistinguishable from a fresh partial migration. It is completed per absent field, so a field round 4 deleted before a crash could reappear. This only applies to a browser that crashed mid-round-4 migration.
+4. Duplicate backups are possible when the blob differs from every existing backup. They are bounded by how often old code rewrites the blob.
+5. Two tabs on the new code can't produce resurrection unless a user edit lands inside another tab's few-millisecond synchronous migration loop. Even then the edit is refused visibly, not lost silently.
+
+**Independent clean-room verify WARRANTED:** this is a data-loss-class change in a file with a regression history. Suggested: `scripts/independent-verify.mjs --ticket BUG-198`. Attack angles: interleavings beyond one stall point, an old-code tab racing the commit, and quota during the backup write itself (k=12 is covered).
+
+### 2026-11-28 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic/fable run e690e2b4-680f-4a73-b61d-6167ee77ee7a — VERDICT: BROKEN — mixed-state candidate 258d9e8c9f69. Typed entry in verification-ledger.json; this line is an echo, not proof.
+
+#### Independent clean-room verify (round 5) — VERDICT: BROKEN
+- **Verifier:** anthropic/**fable** (SAME provider — fixer was Opus 5.5; same-provider-requested per the charter, decorrelation reduced). Dispatch run id **e690e2b4-680f-4a73-b61d-6167ee77ee7a** (harvest run `mx0v5wr1-d33ebcb2`). Verdict-contract: **VALID** (manifest-backed; every adversarial case cites a vrun run-id).
+- **Candidate graded:** mixed-state `258d9e8c9f69f6ae8b35e9d5a6b219ec772ec5ec2eb3a12ce4cc04140b5e0f11` — base `afae7f2dbd78` → frozen tree `8ac68d676d7c`, 283553 diff bytes, 2 frozen files (`public/app.js`, `scripts/verify-bug-198-overrides-survive-project-switch.mjs`), 22 other-ticket hunks disclosed-attributed to the verifier. Frozen from the CURRENT tree so round 5 is captured. BUG-198 had no clean candidate/claim, so `--ticket --files public/app.js,scripts/...` drove the freeze.
+- **Clean room / record / logs:** `cleanroom-verify-OLPPFE` / `cleanroom-record-XYlGnA` (KEPT). Launch + verdict under `~/.local/state/claude-station/scratch/bug198-r5-verify/` (`req-198-r5.txt`, `verdict-r5.json`, `launch3.log`). Requirement handed to the verifier was INVARIANTS + the adversarial surface list only — no ticket text, no fixer report/reasoning.
+- **FIXER-TEST** `node scripts/verify-bug-198-overrides-survive-project-switch.mjs` → recorded **exit 0, 40/40** (manifest 8bee8b0b3186). The round-5 sweeps are all green in the room (quotaTransient 13/13, quotaFull 13/13, kill 14/14, twoTab 12/12) and the synthesized ROUND-4 migration is red in all four. The round-1 anchor no longer throws. NB: the verifier noted the fixer-test was still running at its 200s in-turn wait, so it based the verdict on its own adversarial runs; the harness collected the fixer-test exit 0 afterward.
+- **Breaks found — two REACHABLE, both requiring a still-open OLD-CODE (pre-round-5) tab:**
+  1. `old-code-tab-edit-after-commit` (run ab78cb3e0ecf, exit 1) — after the new code commits the migration, a long-lived old-code tab writes `cs-overrides` for an EXPLICIT user edit (A model sonnet→opus). The next new-code load moves that blob to a SECOND backup and never applies it; A restores as `sonnet` with **zero notices in either tab** — a silently dropped user edit (violates invariant 1; 2e in spirit). This is sharper than documented residual #2, which only claimed the old tab's *write is ignored* — the verifier shows a real user edit is LOST silently. Locus: `ovrMigrate` "committed before" branch.
+  2. `transient-quota-partial-migration-then-oldtab` (run e0a82be15928, exit 1) — first new-code load hits a transient quota error AFTER copying `A.model` to its per-field key (uncommitted, blob still the source); an old-code tab then deletes `A.model` in the blob via "Project default"; the next load keeps the stale "present, never overwritten" per-field key and commits, so **`A.model=sonnet` resurrects** though the committed backup shows it deleted (violates invariants 2g/2d). Reachable with a full store on first load + a not-yet-reloaded old tab; no fault injection beyond a full store.
+- **Verifier's honest UNTESTED list:** both attacks ran the override functions extracted VERBATIM from `public/app.js` in two node `vm` contexts sharing one fake `localStorage` (two contexts = two tabs), NOT a real Brave browser — cross-tab storage-cache timing not exercised. The old-code tab was reconstructed from the diff's REMOVED lines (the pre-change build was not served). Real SIGKILL at each write point, backup-key collision on an identical ISO millisecond, two distinct backups, and clearing only per-field keys were not attacked independently (only the author's own sweeps cover kills). Invariant-1 navigation/project-switch/fork/dead-link/reattach paths not attacked beyond the author's script.
+- **Bottom line:** the one-shot commit design holds for all-new-code tabs, but the DEPLOY-TRANSITION window — any pre-round-5 tab still open after a second tab commits — admits both a silent user-edit loss and a deleted-value resurrection. Round-6 fix required (or an explicit accept-the-window decision by the user). The fix was left **UNTOUCHED**; no git writes.
+- **regressed-from:** n/a (verify lane; no code changed).

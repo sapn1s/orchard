@@ -209,6 +209,114 @@ export function joinRequests(bindings, { board = null, snap = null } = {}) {
   });
 }
 
+/* ─────────────────────────── the Questions half (FEAT-126) ──────────────────
+ *
+ * A request declared `kind:"question"` is answered in PROSE, not by board work, so
+ * it has its own row shape: a state (waiting / answered-new / seen), the declared
+ * one-line answer summary, and a jump link. The state is JOINED LIVE (the request
+ * record still caches nothing — spec §7):
+ *   · waiting      — no answer binding observed for this question id.
+ *   · answered-new — an answer binding exists and the user has not opened it.
+ *   · seen         — the user opened/jumped to it (a per-DEVICE fact in localStorage,
+ *                    never server-side; keyed by the answer's updatedAt so a
+ *                    re-declared answer reverts to answered-new).
+ *
+ * `seenKey(reqId, answer)` is the localStorage key suffix — the app passes a Set of
+ * the keys it has stored. Pure data in, pure data out, so it is headless-testable.
+ */
+export function seenKey(reqId, answer) {
+  return `${reqId}\u0000${answer ? answer.updatedAt : ''}`;
+}
+
+/** Split declared bindings into questions and tasks (legacy/no-kind ⇒ task). */
+export function partitionRequests(bindings) {
+  const list = Array.isArray(bindings) ? bindings : [];
+  const questions = [];
+  const tasks = [];
+  for (const b of list) ((b && b.kind === 'question') ? questions : tasks).push(b);
+  return { questions, tasks };
+}
+
+/**
+ * FEAT-126 round-10 — is `s` a transcript-anchor uuid? The server writes each
+ * request's `source` as the server-minted uuid of the typed user turn it was
+ * declared for (the positional binding, src/server/requests.ts observeAssistantText).
+ * The net is an ID-SET difference over these, never a text/substring/length/prefix
+ * reconstruction — that was the round-9 five-path defect.
+ */
+const SOURCE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function isSourceUuid(s) {
+  return typeof s === 'string' && SOURCE_UUID_RE.test(s.trim());
+}
+
+/**
+ * FEAT-126 round-10 — the "not sorted yet" net as a PURE id-set difference
+ * (spec §4; the round-10 redesign). A typed user message is "sorted" IFF its
+ * transcript uuid is in the set of request-record `source` uuids; otherwise it is
+ * an un-owned gap, shown honestly. NO text match, NO substring `includes`, NO
+ * length guard, NO text-prefix dedupe — all five round-9 failure paths were that
+ * one mismatch (a reader reconstructing an owned binding from prose).
+ *
+ * @param {Array} requests — the declared request records (each may carry `source`)
+ * @param {Array<{uuid:string|null,text:string}>} bubbles — the typed `.you` bubbles
+ *        the caller read from the DOM, IN ORDER. `uuid` is the bubble's data-uuid
+ *        (null for an optimistic/older bubble that carries none — such a bubble
+ *        cannot be PROVEN sorted, so it is always shown, anchored by its POSITION so
+ *        two distinct messages never collapse into one row).
+ * @returns {{rows: Array<{anchor:string,text:string}>, total:number}}
+ */
+export function netNotSorted(requests, bubbles) {
+  const sorted = new Set(
+    (Array.isArray(requests) ? requests : [])
+      .map((r) => String(r?.source ?? '').trim())
+      .filter(isSourceUuid),
+  );
+  const rows = [];
+  const seenUuid = new Set();
+  let pos = -1;
+  for (const b of Array.isArray(bubbles) ? bubbles : []) {
+    pos += 1;
+    const text = String(b?.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const uuid = b?.uuid ? String(b.uuid) : '';
+    if (uuid && sorted.has(uuid)) continue; // owned by a declared request ⇒ sorted
+    if (uuid) { if (seenUuid.has(uuid)) continue; seenUuid.add(uuid); } // one row per uuid
+    // Position anchor for a uuid-less bubble: it CANNOT collapse two distinct
+    // messages the way the round-9 `t:${text.slice(0,24)}` prefix did (path 4/5).
+    rows.push({ anchor: uuid || `i:${pos}`, text: text.slice(0, 140) });
+  }
+  return { rows, total: rows.length };
+}
+
+/**
+ * Join question bindings against the answer bindings + the seen-set into row
+ * view-models, newest-declared first (recall is the job — spec §1).
+ *
+ * @param {Array} questions  — request records with kind:"question"
+ * @param {Array} answers    — AnswerRecord[] from the server (reqId, summary, …)
+ * @param {Set<string>} seen — seenKey() values the user has marked on this device
+ */
+export function joinQuestions(questions, answers, seen = new Set()) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const byReq = new Map();
+  for (const a of Array.isArray(answers) ? answers : []) if (a && a.reqId) byReq.set(a.reqId, a);
+  return qs.map((q) => {
+    const answer = byReq.get(q.id) ?? null;
+    let state;
+    if (!answer) state = 'waiting';
+    else state = seen.has(seenKey(q.id, answer)) ? 'seen' : 'answered-new';
+    return {
+      id: q.id,
+      title: q.title,
+      source: q.source ?? null,
+      answer,
+      summary: answer ? answer.summary : null,
+      answerSource: answer ? (answer.source ?? null) : null,
+      state,
+    };
+  });
+}
+
 /** A short, human completion label for the badge, from a completion read. */
 export function completionLabel(c) {
   if (c.kind === 'none') return 'no tickets yet';
@@ -241,10 +349,10 @@ export function executionLabel(e) {
  * surface; the two channels always do, so "0 running" can never read as "done".
  *
  * Injected DOM primitives: `el` (public/lib/dom.js), `onTicket` (open a ticket),
- * `onNeeds` (route to the reused Needs-You rail for a 👤 blocker — Step 3, no
- * second rail), `onSource` (jump to the declaring user message — Step 4).
+ * `onNeeds` (route to the reused Needs-You rail for a 👤 blocker — Step 3). The
+ * ⤴ source jump was removed in round-18 (property (c) rescoped to no-jump).
  */
-export function buildRequestRow(r, { el, onTicket, onNeeds, onSource }) {
+export function buildRequestRow(r, { el, onTicket, onNeeds }) {
   const row = el('details', { class: 'req-row' });
 
   const head = el('summary', { class: 'req-head' },
@@ -308,33 +416,211 @@ export function buildRequestRow(r, { el, onTicket, onNeeds, onSource }) {
     if (onNeeds) b.addEventListener('click', () => onNeeds(needsTicket.id));
     meta.append(b);
   }
-  if (r.source) {
-    const b = el('button', { type: 'button', class: 'req-source', title: 'Jump to the message that opened this request' },
-      el('span', { class: 'req-source-gl', text: '⤴', 'aria-hidden': 'true' }),
-      el('span', { text: 'source' }));
-    if (onSource) b.addEventListener('click', () => onSource(r.source));
-    meta.append(b);
-  }
+  // FEAT-126 round-18 — the ⤴ "source" jump is REMOVED (property (c) rescoped to
+  // no-jump; the jump broke every round 13–17). The row text still carries recall.
   if (meta.childNodes.length) row.append(meta);
   return row;
 }
 
 /**
- * Paint the "Your requests" section into `host` from the declared bindings joined
- * live against the board + snapshot. Returns true if the section is shown. When
- * there are no bindings the section is HIDDEN and emptied — the graceful
- * degradation to today's rail with no empty section. `clear`, `el` and an
- * `onTicket` handler are injected so this is the one renderer both the app and a
- * headless harness drive.
+ * One QUESTION row. A question is answered in prose, so the row carries no board
+ * channels — only its live state and (when answered) the declared one-line answer
+ * summary. The state glyph:
+ *   · waiting      — hollow ○, "waiting for a reply".
+ *   · answered-new — filled ● (the unread dot) and the summary.
+ *   · seen         — no dot, the summary stays.
+ * FEAT-126 round-18 — the ⤴ "reply" jump is REMOVED (property (c) rescoped to
+ * no-jump). `onSeen(q)` is now fired by a CLICK ON THE ROW ITSELF (answered rows
+ * only) and marks the question seen — the seen fact moved off the deleted jump
+ * click onto a plain row click. The app persists it in localStorage; the handler
+ * is injected so this stays DOM-pure for the headless harness.
  */
-export function renderRequestsInto(host, bindings, live, { el, clear, onTicket, onNeeds, onSource }) {
+export function buildQuestionRow(q, { el, onSeen }) {
+  const answered = q.state !== 'waiting';
+  const row = el('div', { class: `req-q req-q-${q.state}${answered ? ' req-q-clickable' : ''}` });
+  const glyph = q.state === 'answered-new' ? '●' : q.state === 'waiting' ? '○' : '·';
+  const head = el('div', { class: 'req-q-head' },
+    el('span', { class: 'req-q-dot', text: glyph, 'aria-hidden': 'true' }),
+    el('span', { class: 'req-id', text: q.id }),
+    el('span', { class: 'req-q-title', text: q.title, title: q.title }));
+  row.append(head);
+  if (!answered) {
+    row.append(el('div', { class: 'req-q-wait', text: 'waiting for a reply' }));
+  } else {
+    const ans = el('div', { class: 'req-q-answer' },
+      el('span', { class: 'req-q-summary', text: q.summary || 'answered', title: q.summary || '' }));
+    row.append(ans);
+    // A click anywhere on an answered row marks it seen (answered-new → seen).
+    if (onSeen) {
+      row.setAttribute('role', 'button');
+      row.setAttribute('tabindex', '0');
+      row.addEventListener('click', () => onSeen(q));
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSeen(q); }
+      });
+    }
+  }
+  return row;
+}
+
+/**
+ * One "not sorted yet" row — a typed user message the orchestrator has not (yet)
+ * reflected into a declared request. It is NOT a request and carries no status: an
+ * honest "we noticed you asked, nothing tracks it" line. `net` is { anchor, text }.
+ * FEAT-126 round-18 — the ⤴ "message" jump is REMOVED (property (c) rescoped to
+ * no-jump); the row shows the message text only.
+ */
+export function buildNetRow(net, { el }) {
+  const row = el('div', { class: 'req-net-row' });
+  const text = el('span', { class: 'req-net-text', text: net.text, title: net.text });
+  row.append(text);
+  return row;
+}
+
+/**
+ * Paint the "Your requests" section into `host`. The section is ALWAYS shown (see
+ * r8 note below). It has up to three subgroups, each shown only when non-empty:
+ *   · Questions    — kind:"question" bindings, with waiting/answered/seen state.
+ *   · Tasks        — kind:"task" bindings, the board-joined rows (unchanged).
+ *   · Not sorted yet — typed user messages no declared request covers (the net).
+ * All DOM primitives and click handlers are injected so this is the one renderer
+ * both the app and the headless harness drive.
+ *
+ * @param {object} opts
+ *  - el, clear                         DOM primitives (public/lib/dom.js)
+ *  - onTicket, onNeeds                 task-row handlers (unchanged)
+ *  - answers   AnswerRecord[]          answer bindings from the endpoint
+ *  - seen      Set<string>             seenKey() values marked on this device
+ *  - notSorted {anchor,text}[]         the "not sorted yet" net rows to SHOW
+ *  - notSortedTotal number             the TRUE net total (≥ notSorted.length) so
+ *                                      the head counts honestly even when the shown
+ *                                      rows are capped (the FEAT-139 cap idiom: the
+ *                                      full set stays reachable by scrolling the
+ *                                      stream, never silently dropped)
+ *  - onSeen(q)                         mark a question seen (fired by a row click;
+ *                                      the ⤴ jump was removed in round-18)
+ */
+export function renderRequestsInto(host, bindings, live, opts) {
+  const {
+    el, clear, onTicket, onNeeds,
+    answers = [], seen = new Set(), notSorted = [], notSortedTotal = null, notSortedOmitted = 0,
+    onSeen = null, onNetShowOlder = null,
+    // FEAT-212 — the calm rail. When present, only the rows that need the user's
+    // reaction (waiting / answered-unseen questions) stay expanded; the rest of the
+    // requests (seen questions, every task, the not-sorted net) collapse behind ONE
+    // muted "more" badge that expands on click. `collapse` is { open:boolean,
+    // onToggle:fn } — null keeps the legacy "render everything" layout the headless
+    // join harness drives, so this is purely additive.
+    collapse = null,
+  } = opts;
   clear(host);
   const list = Array.isArray(bindings) ? bindings : [];
-  if (!list.length) { host.hidden = true; return false; }
+  const net = Array.isArray(notSorted) ? notSorted : [];
+  // FEAT-126 r8 — the section is ALWAYS shown (header + content), never hidden.
+  // Hiding it when a session declared no request made the whole feature invisible
+  // and undiscoverable: adoption is sparse (the orchestrator must emit an
+  // `orchard-request` block, and most sessions never do), so in the common case
+  // the user saw NOTHING and reported the rail "nowhere". A quiet always-present
+  // empty state announces the surface instead. Still additive: one muted hint,
+  // no cards, no new hue.
   host.hidden = false;
   host.classList.add('requests');
-  const rows = joinRequests(list, live);
   host.append(el('div', { class: 'sub-h', text: 'Your requests' }));
-  for (const r of rows) host.append(buildRequestRow(r, { el, onTicket, onNeeds, onSource }));
+
+  const { questions, tasks } = partitionRequests(list);
+
+  if (!list.length && !net.length) {
+    host.append(el('div', { class: 'req-empty', text: 'Nothing tracked for this session yet.' }));
+    host.append(el('div', { class: 'req-empty-sub', text: 'Things you ask for show here with their live status.' }));
+    return false;
+  }
+
+  const total = Number.isFinite(notSortedTotal) ? notSortedTotal : net.length;
+  const omitted = Number.isFinite(notSortedOmitted) && notSortedOmitted > 0 ? notSortedOmitted : 0;
+  const netHead = omitted ? `Not sorted yet (${total}, +${omitted} older not shown)` : `Not sorted yet (${total})`;
+  const netMore = (into) => {
+    for (const n of net) into.append(buildNetRow(n, { el }));
+    // FEAT-126 r25 — "show older" pages back through the net when the newest page
+    // does not yet reach the oldest row (the WA sidebar-cap lesson: the full set stays
+    // reachable, never silently dropped). The net is record-backed, so every older row
+    // is a page-click away. The button names how many older rows remain to page in.
+    if (typeof onNetShowOlder === 'function' && total > net.length) {
+      const remaining = total - net.length;
+      const more = el('button', { class: 'req-net-more', type: 'button', text: `show older (${remaining})` });
+      more.addEventListener('click', onNetShowOlder);
+      into.append(more);
+    }
+  };
+
+  // ── Legacy layout (no calm collapse) — render every subgroup inline, unchanged.
+  if (!collapse) {
+    if (questions.length) {
+      host.append(el('div', { class: 'req-sub', text: 'Questions' }));
+      const qrows = joinQuestions(questions, answers, seen);
+      for (const q of qrows) host.append(buildQuestionRow(q, { el, onSeen }));
+    }
+    if (tasks.length) {
+      if (questions.length) host.append(el('div', { class: 'req-sub', text: 'Tasks' }));
+      const rows = joinRequests(tasks, live);
+      for (const r of rows) host.append(buildRequestRow(r, { el, onTicket, onNeeds }));
+    }
+    if (net.length) {
+      host.append(el('div', { class: 'req-sub req-sub-net', text: netHead }));
+      netMore(host);
+    }
+    return true;
+  }
+
+  // ── FEAT-212 calm layout. Split questions into the ones that need a reaction
+  // (unanswered, or answered-but-unseen) and the rest. The reaction ones stay
+  // expanded; seen questions, tasks and the not-sorted net all sit behind the badge.
+  const qrows = questions.length ? joinQuestions(questions, answers, seen) : [];
+  const reactionQ = qrows.filter((q) => q.state === 'waiting' || q.state === 'answered-new');
+  const seenQ = qrows.filter((q) => q.state !== 'waiting' && q.state !== 'answered-new');
+
+  if (reactionQ.length) {
+    host.append(el('div', { class: 'req-sub', text: 'Questions' }));
+    for (const q of reactionQ) host.append(buildQuestionRow(q, { el, onSeen }));
+  }
+
+  const moreCount = seenQ.length + tasks.length + total;
+  if (moreCount > 0) {
+    const open = !!collapse.open;
+    const grp = el('div', { class: `req-more${open ? '' : ' req-more-collapsed'}` });
+    const headBtn = el('div', {
+      class: 'req-more-head', role: 'button', tabindex: '0',
+      'aria-expanded': String(open),
+      title: open ? 'Collapse the rest of your requests' : 'Show the rest of your requests',
+    },
+    el('span', { class: 'rc-chev', text: '▾', 'aria-hidden': 'true' }),
+    el('span', { class: 'req-more-lbl', text: 'More requests' }),
+    // Muted badge: nothing in here needs the user — the reaction rows are already
+    // shown above. The count is the whole collapsed set so it is never a surprise.
+    el('span', { class: 'rc-badge', text: String(moreCount) }));
+    if (typeof collapse.onToggle === 'function') {
+      const toggle = () => collapse.onToggle();
+      headBtn.addEventListener('click', toggle);
+      headBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    }
+    grp.append(headBtn);
+
+    const body = el('div', { class: 'req-more-body' });
+    if (seenQ.length) {
+      for (const q of seenQ) body.append(buildQuestionRow(q, { el, onSeen }));
+    }
+    if (tasks.length) {
+      body.append(el('div', { class: 'req-sub', text: 'Tasks' }));
+      const rows = joinRequests(tasks, live);
+      for (const r of rows) body.append(buildRequestRow(r, { el, onTicket, onNeeds }));
+    }
+    if (net.length) {
+      body.append(el('div', { class: 'req-sub req-sub-net', text: netHead }));
+      netMore(body);
+    }
+    grp.append(body);
+    host.append(grp);
+  }
   return true;
 }

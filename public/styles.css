@@ -259,6 +259,27 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .finder input:focus { outline: none; border-color: var(--ink-4); }
 .finder input::placeholder { color: var(--ink-4); }
 
+/* FEAT-211 — `from:` author-filter autocomplete. Anchored under the input,
+   Discord-style: typing `from:` offers "me" / "ai" as a pick. */
+.from-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% + 3px); z-index: 40;
+  background: var(--window); border: 1px solid var(--hair); border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.28); padding: 4px; overflow: hidden;
+}
+.from-pop[hidden] { display: none; }
+.from-pop .fp-hint {
+  font-size: 10.5px; color: var(--ink-4); text-transform: uppercase;
+  letter-spacing: 0.4px; padding: 4px 8px 3px;
+}
+.from-pop .fp-opt {
+  display: flex; align-items: baseline; gap: 8px; width: 100%;
+  padding: 6px 8px; border: none; border-radius: 6px; cursor: pointer;
+  background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left;
+}
+.from-pop .fp-opt:hover, .from-pop .fp-opt.sel { background: var(--hover, rgba(127,127,127,0.14)); }
+.from-pop .fp-opt .fp-token { font-weight: 600; }
+.from-pop .fp-opt .fp-desc { color: var(--ink-4); font-size: 11.5px; }
+
 /* FEAT-070 — project sort toggle, sitting quietly above the tree. */
 .sortbar {
   flex: none; display: flex; align-items: center; justify-content: space-between;
@@ -1205,6 +1226,15 @@ button.settings-pill:focus-visible .g { color: var(--ink); }
      display rule only — the stored transcript already holds the real newlines,
      so the model always received what the user wrote. */
   white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* FEAT-197 — a message another device of this session sent carries a quiet
+   caption ("from phone") above its bubble. Your own messages carry none. */
+.you[data-from] { flex-wrap: wrap; }
+.you > .from {
+  flex: 0 0 100%; text-align: right;
+  margin: 0 6px 4px 0;
+  font-family: var(--mono); font-size: 10.5px; letter-spacing: .02em;
+  color: var(--ink-4);
 }
 .claude { display: grid; grid-template-columns: 24px minmax(0,1fr); gap: 14px; margin: 0 0 36px; }
 
@@ -4663,6 +4693,11 @@ button.lag:hover { background: var(--rail); }
    whole rail (it scrolls past ~half the rail height, like the strip does). */
 .rail-sub.requests { max-height: 46vh; }
 .rail-sub.requests .sub-h { margin-bottom: 4px; }
+/* FEAT-126 r8 — discoverable empty state. A session that declared no request
+   still shows the header + a quiet two-line hint, so the feature announces
+   itself instead of vanishing (the user reported seeing the rail "nowhere"). */
+.rail-sub.requests .req-empty { color: var(--ink-3); font-size: 12px; padding: 2px 2px 0; }
+.rail-sub.requests .req-empty-sub { color: var(--ink-4); font-size: 11px; line-height: 1.35; padding: 1px 2px 4px; }
 .req-row {
   padding: 8px 2px; border-top: 1px solid var(--hair-2);
 }
@@ -4727,23 +4762,139 @@ button.lag:hover { background: var(--rail); }
 /* Step 3/4 — the next-step / source meta line inside the collapsed body. Quiet,
    text-weight affordances; they never compete with the two channel chips above. */
 .req-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
-.req-needs, .req-source {
+.req-needs {
   appearance: none; cursor: pointer; font: inherit; background: transparent; border: 0; padding: 0;
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 10px; letter-spacing: .02em; color: var(--ink-3);
 }
-.req-needs:hover, .req-source:hover { color: var(--ink); }
+.req-needs:hover { color: var(--ink); }
 /* The needs dot reuses the decision tint so the route reads as "a blocker below". */
 .req-needs { color: var(--st-needs); }
 .req-needs:hover { color: color-mix(in srgb, var(--st-needs) 70%, var(--ink)); }
 .req-needs-dot { font-size: 7px; }
-.req-source-gl { font-size: 11px; color: var(--ink-4); }
-/* Step 4 — a brief highlight on the message a source jump lands on. */
-.source-flash { animation: source-flash 1.6s ease; }
-@keyframes source-flash {
-  0%, 30% { background: color-mix(in srgb, var(--st-prog) 22%, transparent); }
-  100% { background: transparent; }
+/* FEAT-126 Questions half — subgroup heads (Questions / Tasks / Not sorted yet),
+   a quieter mono eyebrow than .sub-h so the group reads as a tier INSIDE the
+   section, not a new section. Greyscale; no new hue. */
+.rail-sub.requests .req-sub {
+  font-family: var(--mono); font-size: 9px; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--ink-4); margin: 8px 2px 2px; padding-top: 6px; border-top: 1px solid var(--hair-2);
 }
+.rail-sub.requests .req-sub:first-of-type { border-top: 0; margin-top: 2px; padding-top: 0; }
+.rail-sub.requests .req-sub-net { color: var(--ink-4); opacity: .85; }
+
+/* A question row: a state glyph + id + title line, then (when answered) a
+   one-line summary, or a muted "waiting" line. Answered-new is the only coloured
+   mark — the moss --live unread dot — because recall is the job (spec §3);
+   waiting and seen are muted so the eye lands on the new answer. FEAT-126
+   round-18 — the ⤴ reply jump is gone; a click on an answered row marks it seen. */
+.req-q { display: flex; flex-direction: column; gap: 2px; padding: 4px 2px; border-top: 1px solid var(--hair-2); }
+.req-q:first-of-type { border-top: 0; }
+.req-q-clickable { cursor: pointer; }
+.req-q-clickable:hover .req-q-title { color: var(--ink); }
+.req-q-clickable:focus-visible { outline: 1px solid var(--st-prog); outline-offset: 1px; border-radius: 3px; }
+.req-q-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.req-q-dot { font-size: 8px; flex: none; color: var(--ink-4); line-height: 1.4; }
+.req-q-answered-new .req-q-dot { color: var(--live); font-size: 9px; }
+.req-q-waiting .req-q-dot { color: var(--ink-4); }
+.req-q-title {
+  min-width: 0; flex: 1; font-size: 12px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* A seen question stays fully readable (recall is the job — the user re-reads it to
+   find "what was the answer"); the state signal is the DOT, not a dimmed title. */
+.req-q-seen .req-q-title { color: var(--ink-2); }
+.req-q-answer { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding-left: 14px; }
+.req-q-summary {
+  min-width: 0; flex: 1; font-size: 11px; color: var(--ink-3); line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.req-q-wait { padding-left: 14px; font-size: 10.5px; color: var(--ink-4); font-style: italic; }
+
+/* "Not sorted yet" — a typed ask nothing tracks (spec §4). Muted, quoted. No
+   state and (FEAT-126 round-18) no jump, by design (it is an un-owned gap). */
+.req-net-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 3px 2px 3px 14px; }
+.req-net-text {
+  min-width: 0; flex: 1; font-size: 11px; color: var(--ink-3); font-style: italic; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.req-net-text::before { content: '“'; } .req-net-text::after { content: '”'; }
+/* FEAT-126 r23 — the net's "show all" toggle: a quiet text button, not a card. */
+.req-net-more {
+  display: inline-block; margin: 2px 2px 2px 14px; padding: 1px 4px;
+  background: none; border: 0; cursor: pointer;
+  font: inherit; font-size: 11px; color: var(--ink-4); text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.req-net-more:hover { color: var(--ink-2); }
+
+/* ═══════════════════════════════════════════════════════════
+   FEAT-212 — the calm rail. By default the rail shows only what
+   needs the user's reaction; every other section folds to its
+   one-line header carrying a count badge. The badge is MUTED when
+   its section needs nothing (the common case), accented only for a
+   genuine reaction. Clicking a header toggles its section; the
+   choice persists per USER in localStorage. No data is removed —
+   only folded away, one click from view. Strictly the rail's
+   existing vocabulary: --ink ramp, --hair-2 hairlines, mono
+   eyebrows, the --st-needs decision tint for the one loud case.
+   ═══════════════════════════════════════════════════════════ */
+
+/* The calm line: when nothing on the whole rail needs a reaction,
+   this single quiet sentence stands at the very top in place of a
+   wall of lists. Hidden the instant anything needs the user. */
+.rail-calm {
+  margin: 2px 2px 12px; padding: 11px 13px;
+  border: 1px solid var(--hair-2); border-radius: 10px; background: var(--sunken);
+  font-size: 12px; color: var(--ink-3); line-height: 1.45;
+}
+.rail-calm[hidden] { display: none; }
+.rail-calm .rc-calm-strong { color: var(--ink-2); }
+
+/* A collapsible section header: applyRailCollapse turns a section's
+   existing .sub-h into this toggle (chevron + label + badge), so a
+   collapsed section keeps its one-line header and nothing else. */
+.rail-sub .sub-h.rc-toggle { cursor: pointer; user-select: none; }
+.rail-sub .sub-h.rc-toggle:hover { color: var(--ink-2); }
+.rail-sub .sub-h.rc-toggle:focus-visible { outline: 1px solid var(--st-prog); outline-offset: 2px; border-radius: 3px; }
+.rc-chev {
+  display: inline-flex; font-size: 9px; color: var(--ink-4);
+  transition: transform .14s ease; flex: none;
+}
+.rail-sub.rc-collapsed .sub-h .rc-chev,
+.req-more-collapsed .req-more-head .rc-chev { transform: rotate(-90deg); }
+/* The count badge: muted by default (nothing here needs you); the
+   .needs variant takes the decision tint for the rare reaction case. */
+.rc-badge {
+  font-family: var(--mono); font-size: 9px; color: var(--ink-3);
+  min-width: 15px; height: 15px; padding: 0 5px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--sunken); border: 1px solid var(--hair-2);
+}
+.sub-h .rc-badge, .req-more-head .rc-badge { margin-left: auto; }
+.rc-badge.needs {
+  color: var(--st-needs);
+  border-color: color-mix(in srgb, var(--st-needs) 45%, transparent);
+  background: color-mix(in srgb, var(--st-needs) 10%, transparent);
+}
+/* Collapsed: keep only the header; fold everything else away. The
+   section's own max-height/scroll relaxes so the header alone sets
+   the height. */
+.rail-sub.rc-collapsed { max-height: none; overflow: visible; }
+.rail-sub.rc-collapsed > :not(.sub-h) { display: none; }
+
+/* "Your requests" internal fold: the reaction questions stay above;
+   seen questions, tasks and the not-sorted net sit inside one muted
+   "More requests" group that expands on click (requests-view.js). */
+.req-more { display: flex; flex-direction: column; }
+.req-more-head {
+  display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+  margin: 8px 2px 2px; padding-top: 6px; border-top: 1px solid var(--hair-2);
+  font-family: var(--mono); font-size: 9px; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--ink-4);
+}
+.req-more-head:hover { color: var(--ink-3); }
+.req-more-head:focus-visible { outline: 1px solid var(--st-prog); outline-offset: 2px; border-radius: 3px; }
+.req-more-collapsed .req-more-body { display: none; }
 
 /* FEAT-067 — the top-of-rail status summary: a Focus line + a counts strip that
    INDEXES the sections below (it is not a fifth list). Greyscale base; the only
@@ -6769,6 +6920,99 @@ a.digest-ref-link:hover {
      One offset moves the whole row (BUG-246); leftoff and the right stack ride
      inside it and shrink to fit rather than overlap. */
   .dock-float { left: 12px; right: 12px; }
+
+  /* ── FEAT-171 r3: density — more of the conversation per screen ──
+     The user: "barely one message" fits. Measured on their real transcripts at
+     390x844: ~32 characters a line (15.5px serif at 1.72, a 26px avatar gutter,
+     40px list indents, padded digest cards) and a 125px composer. Body text
+     stays >= 14px; what goes is air, gutters and decorative chrome. */
+  .scroll { padding: 0 10px; }
+  .pane { padding: 6px 0 4px; }
+  /* the avatar is decoration (the bubble vs bare prose already says who is
+     speaking); its gutter goes back to the text */
+  .claude { grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0 0 14px; }
+  .claude > .av { display: none; }
+  .you { margin: 0 0 12px; }
+  .you p { max-width: 90%; padding: 6px 11px; border-radius: 13px; font-size: 14px; line-height: 1.42; }
+  .prose { font-size: 14px; line-height: 1.45; }
+  .notice { margin-bottom: 10px; padding: 4px 9px; }
+  .prose p { margin: 0 0 7px; }
+  .prose ul, .prose ol { margin: 0 0 7px; padding-left: 18px; }
+  .prose li { margin: 0 0 2px; }
+  .prose li > p { margin-bottom: 2px; }
+  .prose blockquote { margin: 0 0 7px; padding-left: 10px; }
+  .prose .ph { margin: 9px 0 3px; }
+  .prose .md-table-wrap { margin: 0 0 8px; }
+  .prose table.md-table th, .prose table.md-table td { padding: 4px 7px; }
+  .out { margin: 2px 0 6px; }
+  .out pre { padding: 7px 9px; line-height: 1.5; }
+  /* structured replies: same order and colour language, less padding */
+  .msg-with-digest { gap: 8px; }
+  .msg-with-digest > * + *, .msg-layer2 > * + * { margin-top: 8px; }
+  .digest { padding: 2px 10px; }
+  .digest-group { padding: 6px 0 7px 10px; }
+  .digest-group + .digest-group { padding-top: 9px; }
+  .digest-item { padding: 5px 0; font-size: 14px; line-height: 1.42; }
+  .ob-cap { margin-bottom: 3px; }
+  /* the twisty hangs in the 13px gutter (one label column with the blocks) */
+  .orchard-notes > summary { padding: 4px 11px 4px 13px; }
+  .ran-stack { margin: 8px 0 10px; }
+  .ran > summary { padding: 5px 4px; }
+  /* per-turn chrome: one quiet inline tag, not a full-width band */
+  .hook-turn-badge { margin: 0; padding: 0 5px; line-height: 15px; }
+  .msg-with-digest > .hook-turn-badge { align-self: flex-start; }
+  /* tool calls: one line each, tight stack */
+  .tools { margin: 6px 0 8px; gap: 0; }
+  .tool > summary { padding: 2px 6px; gap: 6px; }
+
+  /* ── FEAT-171 r3: the composer is one row while idle ──
+     Empty and unfocused, the input and its tools share a row (the landscape
+     arrangement); the moment it is focused or holds text it returns to the
+     two-row layout and grows with what is typed. */
+  .dock { padding-top: 2px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
+  .box:not(:focus-within):has(> textarea:placeholder-shown) {
+    display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 12px;
+  }
+  .box:not(:focus-within):has(> textarea:placeholder-shown) > textarea {
+    flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* the field stays 16px (iOS zooms a focused field under 16px); only the idle
+     hint is set at the body size so it fits the row and does not outweigh the chat */
+  .box:not(:focus-within):has(> textarea:placeholder-shown) > textarea::placeholder { font-size: 14px; }
+  .box:not(:focus-within):has(> textarea:placeholder-shown) > .chips:not([hidden]) { display: none; }
+  .box:not(:focus-within):has(> textarea:placeholder-shown) > .tray { margin-top: 0; flex: none; gap: 0; }
+  .box:not(:focus-within):has(> textarea:placeholder-shown) .tray .ic { width: 28px; height: 36px; }
+  .fine { margin-top: 2px; font-size: 10.5px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ── FEAT-171 r3: running agents — one line, the list is a sheet ──
+     The strip stays in the dock as ONE compact line ("◉ 5 agents running ·
+     7:00 ▸"); its rows open on tap as a sheet ABOVE the line, over the
+     transcript, so they never push the conversation up. app.js toggles
+     .sheet-open (the desktop .shut state is left alone). */
+  .strip { position: relative; overflow: visible; margin-bottom: 4px; border-radius: 9px; }
+  .strip-top { position: relative; z-index: 31; min-height: 28px; padding: 3px 10px 3px 16px; gap: 10px; border-bottom: 0; border-radius: 9px; background: var(--window); }
+  .strip-top .lbl, .strip.shut .strip-top .lbl { display: none; }
+  .strip-top .sum, .strip.shut .strip-top .sum { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 500; font-size: 11.5px; }
+  .strip-top .clk { display: none; }
+  .strip-top .cx, .strip.shut .strip-top .cx { transform: rotate(-90deg); flex: none; width: 12px; height: 12px; color: var(--ink-2); }
+  .strip.sheet-open .strip-top .cx { transform: none; }
+  .strip .strip-rows, .strip.shut .strip-rows { display: none; }
+  .strip.sheet-open .strip-rows, .strip.shut.sheet-open .strip-rows {
+    display: block; position: absolute; left: -1px; right: -1px; bottom: calc(100% + 6px); z-index: 30;
+    max-height: min(60vh, calc(var(--app-h, 100dvh) * .6)); overflow-y: auto; overscroll-behavior: contain;
+    background: color-mix(in srgb, var(--ink) 4%, var(--window));
+    border: 1px solid var(--hair); border-radius: 12px;
+    box-shadow: 0 -8px 26px -8px rgba(14,17,15,.38);
+  }
+  /* the transcript behind an open sheet is set aside, like the drawer's scrim; a
+     tap on it lands on .strip itself and closes the sheet (app.js) */
+  .strip.sheet-open::before {
+    content: ""; position: fixed; inset: 0; z-index: 29;
+    background: rgba(14, 17, 15, .30);
+  }
+  :root[data-theme="dark"] .strip.sheet-open::before { background: rgba(0, 0, 0, .5); }
+  .strip.sheet-open .lag { grid-template-columns: minmax(0, 96px) minmax(0, 1fr) 13px 40px; gap: 8px; min-height: 44px; padding: 6px 11px; }
+  .strip.sheet-open .lag-wrap.stoppable { display: flex; align-items: center; }
 
   /* landscape phone: height is the scarce axis — the plain status line yields
      (an error line stays) */

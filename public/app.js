@@ -19,7 +19,13 @@ import { parseQuestions, parsePlan, createQuestionCard, createPlanCard, markUnan
 import { createDecideCard } from './lib/decide.js';
 import { ticketView, NOT_RECORDED, WORK_STATE_LABEL, HUMAN_ACTION_LABEL, outstandingBroken, INVISIBLE_CLAIM } from './lib/ticket-record.js';
 import { renderAssistantText } from './lib/digest.js';
-import { renderRequestsInto } from './lib/requests-view.js';
+import { renderRequestsInto, seenKey as reqSeenKey, netNotSorted } from './lib/requests-view.js';
+// FEAT-211 — the ONE owner of injected-vs-human-typed user text, shared with the
+// server search predicate (src/server/search.ts). See public/lib/injected-text.js.
+import {
+  BRIEFING_TERMINATOR, CMD_WRAPPER, INTERRUPT_MARKER_RX,
+  legacyBriefingSplit, harnessPrefixSplit, isBoardSnapshot, boardSnapshotSplit, queuedFramingSplit,
+} from './lib/injected-text.js';
 import { titleMatchRank, compareSessionHits } from './lib/search-ranking.js';
 import { parseHash, formatHash, sameRoute, parseTicketsHash, formatTicketsHash, parseGuideHash, formatGuideHash, parseGitHash, formatGitHash } from './lib/route.js';
 
@@ -89,7 +95,7 @@ const state = {
    */
   projSort: 'recency',
   projOrder: [],
-  current: { projectId: null, encodedDir: null, sessionId: null, title: null, os: null },
+  current: Object.freeze({ projectId: null, encodedDir: null, sessionId: null, title: null, os: null }), // BUG-310 r15 — the view is immutable; change it only via setCurrentView / rebindViewIdentity / setViewMeta
   /*
    * session-list-recency — the client's optimistic "the human just submitted
    * here" stamps, keyed by sessionId → ISO time. stampUserSubmit writes this on a
@@ -184,6 +190,8 @@ const state = {
   /* ARCH-017 round 2 (§5) — the collected bundle, so it has a DOM surface. */
   lastDrain: null,
   requests: [],      // FEAT-126 — declared user-request bindings for the open session (no status)
+  requestAnswers: [],// FEAT-126 Questions half — declared answer bindings (reqId+summary, no status)
+  requestUserMessages: [], // FEAT-126 r23 — the session's typed user-message RECORDS ({uuid,text}), the "not sorted" net source (replaces reading the windowed DOM)
   /** BUG-070 — false = recent/undismissed only; true = "show all" (old + dismissed). */
   showAllOutcomes: false,
   agentText: new Map(), // agentId -> accumulated text
@@ -210,6 +218,7 @@ const state = {
   resumeOnNextSend: null,  // sdk session id to resume once the user writes again
   pendingStart: null,      // text of a `start`/resume awaiting its `ack`; non-null == turn not yet begun
   pendingStartResume: null,// the sdk session id that pending `start` was resuming (null for a fresh start)
+  pendingStartDraftKey: null,// BUG-310 r16: the draft key this pending start OWNS (captured at submit). Carried to session-init so the pending→real draft move keys off the STARTING session, not whatever view is on screen when init lands (a sidebar switch during the init window — BUG-301 keeps the driving socket, so init still arrives against the other view).
   pendingStartEl: null,    // BUG-149: the exact optimistic bubble that `start` painted — set with pendingStart, in the same tick
   deliveryRelay: null,     // FEAT-065: the open ws is ONLY the approval relay for a turn delivered into the drain-held survivor (sdk id, or true)
   closingOnPurpose: false, // distinguishes our own close() from a real drop
@@ -234,8 +243,12 @@ const state = {
   awaitingIds: new Set(),
   following: false,    // is the server watching the open session file for us?
   liveTimer: null,
-  forkFrom: null, // session id being branched from, set by the Windows fork bar
-  forkEncodedDir: null, // BUG-090: the SOURCE store dir a needs-fork branch must stage from (server-supplied)
+  forkFrom: null, // session id being branched from; drives submit()'s fork branch
+  // BUG-312 — forkProject removed. An armed/sent fork is now a PENDING-NEW view whose
+  // own identity (projectId null-session + state.current.forkPending) keys the draft
+  // and queue to a distinct f\0<projectId>\0<source> slot; draftKey reads forkPending
+  // off state.current, so no module-level TARGET-project field is needed.
+  forkEncodedDir: null, // BUG-090/BUG-312: the SOURCE store dir a fork must stage from (server-supplied; threaded to startTurn.resumeEncodedDir)
   pendingFork: null, // BUG-090: {resumeSessionId, resumeEncodedDir, cause} — a resume the server said needs a fork
   queue: [], // BUG-217 round 5: the dock's rows — the server outbox's unfinished rows, then this tab's unacknowledged requests
   queueUnfiled: [], // BUG-217 round 5: rows typed while no session binding existed (queueKey null) — on screen only, never stored
@@ -243,6 +256,9 @@ const state = {
   startOutbox: null, // BUG-253: on a project's new-session view — its first messages that did not start a session ({ projectId, rows, recent, damaged })
   outboxFollowing: false, // BUG-217 round 5: a reopen to follow a server-started turn is in flight
   queueUndo: null, // BUG-217 r2: the last Discard, undoable for a few seconds ({ key, text, until, timer })
+  streamPos: null,         // FEAT-197: { epoch, seq, sessionId } — this tab's position in the live session's shared stream
+  replayWait: null,        // FEAT-197: { resolve } — a reconnect fast-path waiting for replay-complete / a refusal
+  followPerm: null,        // BUG-293: { mode, source, pendingNextTurn, sessionId } — the live mode for a tab NOT attached to the stream
   sendAttempts: new Map(), // BUG-191: sendId -> { texts, el, at, resume } — per-attempt ownership of an in-flight `send`
   /*
    * BUG-083 — unsent composer text, keyed to the project/session it was typed
@@ -796,6 +812,7 @@ const node = {
   fine: $('#fine'),
   finder: $('#finder'),
   findInput: $('#findInput'),
+  fromPop: $('#fromPop'), // FEAT-211 — the Discord-style from:me / from:ai author picker
   rail: $('#rail'),
   railBadge: $('#railBadge'),
   railBadgeN: $('#railBadgeN'),
@@ -824,6 +841,13 @@ const node = {
   ticketModal: $('#ticketModal'),         // FEAT-053 — rail ticket modal
   ticketModalBody: $('#ticketModalBody'),
 };
+/*
+ * FEAT-171 r5 — the phone's running-agents sheet keeps its open state HERE and
+ * nowhere else: on the mount of ONE running-indicator instance (see
+ * syncStripMount by renderStrip). Declared up here so no early renderStrip can
+ * meet it uninitialised.
+ */
+let stripMount = null;
 
 /*
  * BUG-013: a budget-stopped session must lock the composer, not just show a
@@ -1002,11 +1026,137 @@ function runningAgentCount() {
  * So overrides persist keyed by the exact session, restored only when THAT
  * session is reopened. startNew still starts clean, always.
  */
-const OVR_KEY = 'cs-overrides';
+/*
+ * BUG-198 round 4 — ONE storage key per (session, field): `cs-ovr:<encodedDir> <sessionId>:<field>`,
+ * value = the field's JSON. There is no shared index key. The old single blob
+ * (`cs-overrides`) was read-modify-written whole, so a write from another TAB of
+ * the same origin — whose per-renderer storage cache, or whose in-memory bag, was
+ * stale — carried every other session's (and the same session's other fields')
+ * old values back over newer ones (measured 20/20 on the round-3 code, two tabs in
+ * ONE context, both for different sessions and for the same session). localStorage
+ * applies distinct keys independently, so a write that touches only the fields
+ * THIS tab's edit changed cannot revert anything else.
+ * The blob is migrated ONCE and then moved to an inert backup key (BUG-198 round 5,
+ * see ovrMigrate): after the commit no code path reads it, so a deleted field can
+ * never resurface from it.
+ */
+const OVR_KEY = 'cs-overrides'; // BUG-198 round 4 — LEGACY blob: read only until the migration commits (BUG-198 round 5), never written
+const OVR_PREFIX = 'cs-ovr:'; // BUG-198 round 4
+const OVR_MIGRATED = 'cs-overrides-migrated'; // BUG-198 round 5 — round 4's marker: never written now; read only as "round 4 already migrated here"
+const ovrFieldKey = (key, field) => `${OVR_PREFIX}${key}:${field}`; // BUG-198 round 4
 
-function ovrStore() {
-  try { return JSON.parse(localStorage.getItem(OVR_KEY) ?? '{}'); } catch { return {}; }
+/** BUG-198 round 4 — every stored field of ONE session (key = `<encodedDir> <sessionId>`), as an object. */
+function ovrEntry(key) {
+  const out = {};
+  if (!key) return out;
+  const pre = `${OVR_PREFIX}${key}:`;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(pre)) continue;
+      try { out[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); } catch { /* unparseable field: skipped */ }
+    }
+  } catch { /* storage unavailable: nothing saved */ }
+  return out;
 }
+
+/** BUG-198 round 4 — write (or, for `undefined`, DELETE) exactly one field of one session. */
+function ovrWriteField(key, field, value) {
+  try {
+    if (value === undefined) localStorage.removeItem(ovrFieldKey(key, field));
+    else localStorage.setItem(ovrFieldKey(key, field), JSON.stringify(value));
+  } catch { /* volatile is fine */ }
+}
+
+/*
+ * BUG-198 round 5 — the one-time migration from the `cs-overrides` blob, with ONE
+ * commit point. Round 4 kept the blob READABLE as a migration source after the
+ * migration had begun, while edits were allowed, so an absent per-field key was
+ * ambiguous — not migrated yet, deleted by the user, or a failed write — and every
+ * round-4 break (a delete re-imported after a quota error, a SIGKILL mid-session
+ * read as complete, a two-tab undo leaving zero keys) came from guessing which.
+ * Here nothing guesses:
+ *  - It runs synchronously at script load, before any edit is possible.
+ *  - It is idempotent: it writes only per-field keys that are ABSENT, and never
+ *    removes one — there is no per-session undo, so no interleaving of tabs can
+ *    take a field away (only a user's own edit removes a key).
+ *  - Its single COMMIT POINT is writing the blob's bytes to a backup key
+ *    `cs-overrides.bak-<iso>` (no code path reads it for values), done only after
+ *    every field write succeeded. The blob is then removed. A backup key existing
+ *    means "committed": the legacy source is gone for the code.
+ *  - Before the commit, nothing for a session that is in the blob is written:
+ *    restoreOverrides serves that session from the blob, read-only, and
+ *    persistOverrides refuses to save its edit (a visible error; the edit applies
+ *    in this page only). The commit is retried at every such restore/persist and
+ *    at the next load. Refusing, not queueing: a queued write would be replayed
+ *    later against a store another tab may have changed, and against a full store
+ *    it fails anyway; a refusal keeps "what is saved" exactly what the user was
+ *    told, and the retry-on-edit gives a transient quota error the same outcome a
+ *    queue would (the commit lands first, then the edit saves normally).
+ *  - A crash anywhere before the commit leaves only absent-filled keys equal to the
+ *    blob's values, which the re-run completes; a crash between the commit and the
+ *    blob's removal leaves blob + backup, which reads as committed (cleanup only).
+ *  - A blob that reappears AFTER a commit (an old-code tab still writing it) or a
+ *    blob next to round 4's `cs-overrides-migrated` marker (that code already ran
+ *    here) is never migrated: it is moved to a backup too, never read for values.
+ */
+const OVR_BAK = 'cs-overrides.bak-'; // BUG-198 round 5 — backup keys: written once at commit, never read
+let ovrCommitted = false; // BUG-198 round 5 — sticky: once true in this page, the blob is never consulted again
+function ovrMigrate() {
+  if (ovrCommitted) return true;
+  try {
+    const raw = localStorage.getItem(OVR_KEY);
+    if (raw == null) { ovrCommitted = true; return true; } // nothing to migrate, or already committed (by this or another tab)
+    const baks = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(OVR_BAK)) baks.push(k); }
+    if (baks.length || localStorage.getItem(OVR_MIGRATED) != null) {
+      // Committed before: this blob is NOT a migration source. Keep its bytes as an
+      // (inert) backup unless an identical one exists, then drop it. A failure here
+      // changes nothing that is read, so the page is committed either way.
+      try {
+        if (!baks.some((k) => localStorage.getItem(k) === raw)) localStorage.setItem(`${OVR_BAK}${new Date().toISOString()}`, raw);
+        localStorage.removeItem(OVR_KEY);
+      } catch { /* the blob stays inert */ }
+      ovrCommitted = true;
+      return true;
+    }
+    for (const [key, entry] of Object.entries(ovrLegacyBlob(raw))) {
+      for (const [f, v] of Object.entries(entry)) {
+        if (v === undefined || localStorage.getItem(ovrFieldKey(key, f)) != null) continue; // present: never overwritten
+        localStorage.setItem(ovrFieldKey(key, f), JSON.stringify(v)); // throws on quota → not committed
+      }
+    }
+    localStorage.setItem(`${OVR_BAK}${new Date().toISOString()}`, raw); // THE commit point
+    ovrCommitted = true;
+    try { localStorage.removeItem(OVR_KEY); } catch { /* blob + backup reads as committed */ }
+    return true;
+  } catch {
+    return false; // storage full/unavailable: not committed; the blob stays the source, read-only
+  }
+}
+/** BUG-198 round 5 — the legacy blob's well-formed entries ({key: {field: value}}); {} on garbage. */
+function ovrLegacyBlob(raw) {
+  let blob = {};
+  try { blob = JSON.parse(raw ?? '{}') ?? {}; } catch { return {}; }
+  if (!blob || typeof blob !== 'object' || Array.isArray(blob)) return {};
+  const out = {};
+  for (const [key, entry] of Object.entries(blob)) if (key && entry && typeof entry === 'object' && !Array.isArray(entry)) out[key] = entry;
+  return out;
+}
+/**
+ * BUG-198 round 5 — null once the migration is committed (retried here). Before
+ * that: the session's blob entry (a copy) if the blob holds one — that session is
+ * served read-only from it — else null (a session the blob never held is not
+ * touched by the migration, so its per-field keys are read and written normally).
+ */
+function ovrLegacyEntry(key) {
+  if (!key || ovrMigrate()) return null;
+  let raw = null;
+  try { raw = localStorage.getItem(OVR_KEY); } catch { return null; }
+  const e = ovrLegacyBlob(raw)[key];
+  return e ? { ...e } : null;
+}
+ovrMigrate(); // BUG-198 round 5 — at load, before anything reads or edits overrides
 
 /*
  * BUG-196 round 3 — THE ENGINE A SESSION IS PINNED TO, keyed by SESSION ID.
@@ -1037,15 +1187,17 @@ function lockedProviderOf(sessionId) {
 function declareLockedProvider(sessionId, provider) {
   if (!sessionId || (provider !== 'anthropic' && provider !== 'openai')) return;
   lockedProviders.set(sessionId, provider);
-  const all = ovrStore();
-  let dirty = false;
-  for (const [k, v] of Object.entries(all)) {
-    if (!k.endsWith(` ${sessionId}`) || !v || typeof v !== 'object' || !('provider' in v)) continue;
-    delete v.provider;
-    if (!Object.keys(v).length) delete all[k];
-    dirty = true;
-  }
-  if (dirty) { try { localStorage.setItem(OVR_KEY, JSON.stringify(all)); } catch { /* volatile is fine */ } }
+  // BUG-198 round 4 — per-field keys: remove exactly the `provider` field of any
+  // entry for this id (any dir); the entry's other fields are separate keys.
+  try {
+    const suffix = ` ${sessionId}:provider`;
+    const doomed = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(OVR_PREFIX) && k.endsWith(suffix)) doomed.push(k);
+    }
+    for (const k of doomed) localStorage.removeItem(k);
+  } catch { /* volatile is fine */ }
   if (state.current?.sessionId === sessionId) delete state.overrides.provider;
   paintProvSurfaces();
 }
@@ -1168,6 +1320,39 @@ async function refreshAccountFact(sid) {
   } catch { return null; }
 }
 
+/**
+ * BUG-313 — resync the sealed per-session permissionMode record for the session on
+ * screen whenever the push channel may have had a GAP. A device that MISSED a
+ * `session-perm` push — its watch socket was DOWN when the PC toggled, so `onPermFact`
+ * never fired, and an idle session beyond the live window has NO live row for the poll
+ * to heal — never converges on reconnect without this. (This is the user's exact
+ * phone-asleep/backgrounded/offline symptom.) So on every way a gap can arise — watch
+ * (re)connect, the tab becoming visible again, a bfcache restore, the network coming
+ * back — re-read the owner's record and feed it through the ONE writer. It NEVER
+ * bypasses the chokepoint: `ingestPermRecord`'s monotonic rev gate makes a stale or
+ * echoed re-read a no-op, so an extra resync can only ever move the toggle FORWARD to
+ * the committed record, never backward. An attached tab (`state.live`) owns the truer
+ * live effective-config (and its live row now carries settingsRev so the poll heals
+ * it), so it is left alone — matching the openSession seed. */
+async function refreshPermRecord() {
+  const sid = state.current?.sessionId;
+  if (!sid || state.live) return;
+  try {
+    const s = await api.getSessionSettings(sid);
+    const rec = s && s.record;
+    if (rec && typeof rec.permissionMode === 'string') {
+      // Through the one writer; its on-screen-session guard drops this read if the
+      // user navigated away during the await, so it can never paint a stale mode.
+      ingestPermRecord(sid, {
+        mode: rec.permissionMode,
+        source: 'session-record',
+        pendingNextTurn: null,
+        rev: Number.isInteger(rec.rev) ? rec.rev : null,
+      }, 'session-record', { resync: true });
+    }
+  } catch { /* older server / no route — fall back to today's behaviour */ }
+}
+
 /** The sdk session id the dock is SHOWING (live or re-opened resumable), or null
  *  when the dock is foreign (BUG-106) or holds no session (a fresh/next launch). */
 function dockSessionId() {
@@ -1235,12 +1420,22 @@ const ovrPending = () => ({ kind: 'pending', token: `pending-${++ovrPendingSeq}-
 let overridesOwner = OVR_NONE; // BUG-198 round 2 — see the tagged kinds above
 /** BUG-198 round 2 — {token, ws}: the pending bag the in-flight `start` carried, and its socket. */
 let ovrStart = null;
+/*
+ * BUG-198 round 4 — the stored fields THIS tab last loaded or wrote for the bag's
+ * owner. persistOverrides() writes only the fields whose value differs from this
+ * base — i.e. what an edit in THIS tab changed — so a field another tab set since
+ * (which this tab's bag never saw) is not reverted by this tab's unrelated edit.
+ * Reset to {} with every owner change (a pending bag adopted at init writes all).
+ */
+let ovrBase = {};
+const ovrClone = (o) => JSON.parse(JSON.stringify(o ?? {})); // BUG-198 round 4
 const ovrKeyOf = (encodedDir, sessionId) => (sessionId ? `${encodedDir ?? ''} ${sessionId}` : null);
 
 /** BUG-198 round 2 — empty the bag and declare who it now belongs to (a tagged owner). */
 function resetOverrides(owner) {
   for (const k of Object.keys(state.overrides)) delete state.overrides[k];
   overridesOwner = owner?.kind ? owner : OVR_NONE;
+  ovrBase = {}; // BUG-198 round 4 — a new owner: nothing of it has been loaded or written by this tab yet
 }
 
 /**
@@ -1253,7 +1448,7 @@ function resetOverrides(owner) {
  */
 function stampPendingStart(ws, bornFresh) {
   if (!bornFresh) { ovrStart = null; return; }
-  if (overridesOwner.kind !== 'pending') overridesOwner = ovrPending();
+  if (overridesOwner.kind !== 'pending') { overridesOwner = ovrPending(); ovrBase = {}; } // BUG-198 round 4 — re-owned: base reset
   ovrStart = { token: overridesOwner.token, ws };
 }
 
@@ -1272,7 +1467,6 @@ function adoptPendingOverrides(encodedDir, sessionId, fromWs) {
 function persistOverrides() {
   const k = overridesOwner.kind === 'session' ? overridesOwner.key : null; // BUG-198 round 2 — only a born session's bag is written
   if (!k) return; // BUG-198 — pending (pre-start) arming persists once session-init names the id
-  const all = ovrStore();
   // BUG-196 round 3 — never persist a provider for a session its transcript pins:
   // the one write path, so no UI state (foreign dock, drawer, a future surface)
   // can store a switch the resume would ignore.
@@ -1280,17 +1474,31 @@ function persistOverrides() {
   // with an id already has (or is writing) a transcript that pins its engine; the
   // server alone decides a resume's engine. So a provider is never persisted for
   // ANY id — not only once the pin has landed (the pre-pin window was round 3's gap).
-  const keep = { ...state.overrides };
+  const keep = ovrClone(state.overrides);
   delete keep.provider;
-  if (Object.keys(keep).length) all[k] = keep;
-  else delete all[k];
-  try { localStorage.setItem(OVR_KEY, JSON.stringify(all)); } catch { /* volatile is fine */ }
+  // BUG-198 round 5 — a session still held by an UNCOMMITTED legacy blob is served
+  // read-only from it: its edit is not saved (said visibly), and ovrBase is kept so
+  // the next persist after a successful commit (retried in ovrLegacyEntry) saves it too.
+  // BUG-198 round 4 — write ONLY the fields this tab changed since it last loaded or
+  // wrote them (a removed field is deleted). An unchanged field is not written, so
+  // another tab's newer value for it stands; one field's key is never another's.
+  const changed = [...new Set([...Object.keys(ovrBase), ...Object.keys(keep)])].filter((f) => JSON.stringify(keep[f]) !== JSON.stringify(ovrBase[f])); // BUG-198 round 5
+  if (!changed.length) return; // BUG-198 round 5 — nothing this tab changed: nothing to write (or to refuse)
+  if (ovrLegacyEntry(k)) { // BUG-198 round 5 — retries the commit first
+    say('Session settings not saved: browser storage is full (this change applies until you reload)', true);
+    return;
+  }
+  for (const f of changed) ovrWriteField(k, f, keep[f]);
+  ovrBase = keep;
 }
 
 /** Replace the in-memory overrides with what THIS session had armed, if anything. */
 function restoreOverrides(encodedDir, sessionId) {
   resetOverrides(ovrSession(ovrKeyOf(encodedDir, sessionId))); // BUG-198 round 2 — the bag is now THIS session's (tagged owner)
-  const saved = ovrStore()[`${encodedDir ?? ''} ${sessionId}`];
+  const ownKey = ovrKeyOf(encodedDir, sessionId); // BUG-198 round 4
+  const legacy = ovrLegacyEntry(ownKey); // BUG-198 round 5 — migration not committed: this session is served from the blob, read-only
+  const found = legacy ?? ovrEntry(ownKey); // BUG-198 round 4 — this session's per-field keys
+  const saved = Object.keys(found).length ? found : null;
   // BUG-196 round 4 — never re-arm a persisted provider for an existing session id,
   // pinned yet or not: restore runs at openSession ENTRY, before the transcript
   // fetch declares the pin, and a send in that window used to carry the stale
@@ -1305,19 +1513,16 @@ function restoreOverrides(encodedDir, sessionId) {
     // was the second source the container break rendered (and a resume would honour).
     const { provider: _stale, claudeAccount: _staleAcct, ...rest } = saved;
     Object.assign(state.overrides, rest);
+    ovrBase = ovrClone(rest); // BUG-198 round 4 — what this tab loaded for this owner
     // BUG-196 round 6 — and heal STORAGE here too, not only when a pin lands: the
     // matrix found a stale provider left on disk whenever the pin never arrived
     // (transcript read failed and the turn died before session-init). Inert (never
     // re-armed), but storage must not hold what no id may carry.
     // Written under THIS key directly: restore runs before openSession reassigns
     // state.current, so persistOverrides() would write under the OUTGOING session.
-    if ('provider' in saved || 'claudeAccount' in saved) {
-      const all = ovrStore();
-      const k = `${encodedDir ?? ''} ${sessionId}`;
-      if (Object.keys(rest).length) all[k] = rest;
-      else delete all[k];
-      try { localStorage.setItem(OVR_KEY, JSON.stringify(all)); } catch { /* volatile is fine */ }
-    }
+    // BUG-198 round 4 — per-field keys: delete exactly those two fields.
+    if (!legacy && 'provider' in saved) ovrWriteField(ownKey, 'provider', undefined); // BUG-198 round 5 — read-only while legacy
+    if (!legacy && 'claudeAccount' in saved) ovrWriteField(ownKey, 'claudeAccount', undefined);
   }
 }
 
@@ -1624,6 +1829,19 @@ async function loadSessions(id, { force = false, full = false } = {}) {
       // its fresher rows in, so it can never shrink the finder's reach.
       mergeSearchCorpus(id, s.list, { full: wantFull });
       s.serverTotal = r.page ? r.page.total : s.list.length;
+      // BUG-315 r5 — the server-declared IDENTITY of every non-folded (real)
+      // session across the whole pool, NOT a count. The render branch loads the
+      // full list the moment any of these ids is not yet in hand — a set-
+      // membership test with no ratio, threshold, or boundary (the four prior
+      // breaks were all a count/ratio the client had to infer completeness from).
+      // Shape: an ARRAY of ids when the pool folds something; an EMPTY array when
+      // nothing folds (a plain project — never escalate, FEAT-199 untouched); a
+      // full (non-paginated) response has the whole list in hand, so [] too; an
+      // ABSENT field (an old pre-restart server) stays undefined → the render
+      // branch degrades safe (any folded row ⇒ fetch full).
+      s.nonFoldedIds = r.page
+        ? (Array.isArray(r.page.nonFoldedIds) ? r.page.nonFoldedIds : undefined)
+        : [];
       s.serverHasMore = r.page ? r.page.hasMore === true : false;
       // FEAT-199 — the opaque keyset cursor for the NEXT page. Reset here on
       // every page-1 (re)load, so a forced refresh re-anchors from the top.
@@ -1660,7 +1878,7 @@ async function loadSessions(id, { force = false, full = false } = {}) {
       const cur = state.current;
       if (cur.projectId === id && cur.sessionId) {
         const row = s.list.find((x) => x.sessionId === cur.sessionId && (!cur.encodedDir || !x.encodedDir || x.encodedDir === cur.encodedDir));
-        if (row && api.closedOf(row) !== (cur.closed === true)) { cur.closed = api.closedOf(row); paintCloseSessPill(); }
+        if (row && api.closedOf(row) !== (cur.closed === true)) { setViewMeta({ closed: api.closedOf(row) }); paintCloseSessPill(); } // BUG-310 r19 — state.current is frozen; a bare `cur.closed =` through this alias throws. Route the closed-metadata write through setViewMeta.
       }
     } catch (err) {
       s.error = err.message;
@@ -1811,6 +2029,9 @@ async function loadMoreSessions(id) {
     upsertSessionRows(id, s, r.sessions ?? []); // the next page (rows after the cursor)
     upsertSessionRows(id, s, r.newer ?? []);    // rows bumped above the mark since paging began
     s.serverTotal = r.page ? r.page.total : s.list.length;
+    // BUG-315 r5 — keep the server's non-folded identity set fresh as pages
+    // append (the server recomputes it over the whole pool each response).
+    if (r.page && Array.isArray(r.page.nonFoldedIds)) s.nonFoldedIds = r.page.nonFoldedIds;
     s.serverHasMore = r.page ? r.page.hasMore === true : false;
     s.serverCursor = r.page ? (r.page.cursor ?? null) : null;
     // (r9) Correctness by construction — see ensureListComplete. The keyset walk
@@ -2088,6 +2309,67 @@ function renderProjectGroup(p) {
         }
       }
       else if (s?.loaded) {
+        // BUG-315 r5 — the FEAT-199 first page can be DOMINATED by folded rows
+        // (dispatch-heavy trading_volume: ~8900 lanes, a handful of the user's
+        // own interactive sessions scattered onto deep recency pages). BUG-286
+        // escalates to the full list only when page 1 is ENTIRELY folded
+        // (listedCount == 0); here listedCount >= 1 (one real session happened
+        // to land on page 1), so that branch never fires on its own.
+        //
+        // The trigger is now a SET-MEMBERSHIP test against the server's declared
+        // IDENTITY of the non-folded sessions (`nonFoldedIds`, ARCH-010 — the
+        // server owns the fold, computed over the WHOLE pool with the SAME
+        // classifier the per-row fold uses). If ANY declared non-folded id is not
+        // yet in the loaded list, fetch the full list ONCE so it surfaces, ranks
+        // over the lanes, and is reachable regardless of how pagination split it.
+        // No count, ratio, threshold, or boundary — the four prior breaks (10%
+        // ratio boundary, exact-count divergence on legacy lanes, …) were each a
+        // completeness the client had to INFER; set membership infers nothing.
+        //   * nonFoldedIds is an EMPTY array when the pool folds nothing (a plain
+        //     project): the loop never escalates, so FEAT-199's cold-start cost is
+        //     untouched and normal projects render identically.
+        //   * nonFoldedIds is ABSENT (undefined) when an OLD pre-restart server
+        //     answered (app.js is served from disk; a browser reload can run this
+        //     new client against the not-yet-restarted :4317 server). We cannot
+        //     prove reachability without the set, so we degrade SAFE: any folded
+        //     row in hand + more pages ⇒ fetch full. A plain project never folds,
+        //     so it is still untouched; a folded one pays one full fetch during
+        //     the restart window, then the precise trigger governs again.
+        // Kicked via queueMicrotask like the BUG-286 escalation (loadSessions
+        // renders before its first await).
+        //
+        // BUG-315 r8 (FEAT-199 cost) — escalate ONLY when folded rows on the loaded
+        // page actually DISPLACED real rows off it: a loaded slot went to a folded
+        // lane (`displaced`) AND a declared non-folded id is still unloaded
+        // (`missing`). The `missing` half alone over-fires — a project of N recent
+        // in-window real sessions plus ONE old lane buried off-page lists all N reals
+        // in `nonFoldedIds`, but page 1 holds only the first pageful, so `missing` is
+        // trivially true and the client force-fetches the WHOLE list on first render,
+        // while the SAME project minus that one lane (`nonFoldedIds === []`) fetches
+        // page 1 only. Those unloaded reals are the ordinary lazy-pagination tail, not
+        // stranded behind lanes: nothing folded sits on the loaded page, so there is
+        // no displacement, so the fetch must match the no-lane twin exactly. When the
+        // user reveals more and a lane lands on a loaded page, `displaced` turns true
+        // and this re-fires to surface any real stranded behind it.
+        if (s.serverHasMore && !s.needsFullList
+            && Array.isArray(s.list) && s.list.length > 0) {
+          let escalate;
+          if (Array.isArray(s.nonFoldedIds)) {
+            if (s.nonFoldedIds.length === 0) escalate = false; // pool folds nothing
+            else {
+              const have = new Set(s.list.map((x) => x.sessionId));
+              const missing = s.nonFoldedIds.some((sid) => !have.has(sid));
+              const displaced = s.list.some((x) => foldsFromList(x)); // a folded row took a loaded slot
+              escalate = missing && displaced;
+            }
+          } else {
+            escalate = s.list.some((x) => foldsFromList(x)); // old server (no set) → fail safe
+          }
+          if (escalate) {
+            s.needsFullList = true;
+            queueMicrotask(() => { void loadSessions(p.id, { full: true }); });
+          }
+        }
         const v = visibleSessions(s);
         // BUG-286 — a refresh errored but a previously-loaded list is in hand:
         // keep the sessions visible, say the refresh failed (never hide them).
@@ -2603,17 +2885,44 @@ function visibleSessions(s) {
   //   still always shows, so real work never vanishes.
   const alwaysIds = new Set(rest.filter((x) =>
     !foldsFromList(x) && !closedAway(x) && (isAlwaysVisible(x) || hasLiveWork(x))).map((x) => x.sessionId));
-  // The pool competing for the budget: everything not already always-in, kept if
-  // it is within the (substance-scaled) recency window OR carries unseen
-  // attention (so an old-but-active session still competes rather than being
-  // folded outright). When the window is lifted by "N more", everything qualifies.
-  // Programmatic rows fold out of the DEFAULT view (a dispatched worker lane, or
-  // an external `claude -p`/SDK session Orchard never launched — clutter the human
-  // never opened); "N more" (windowed === false) reveals them like any other
-  // folded row, and a live/open one already bypassed the pool via alwaysIds above,
-  // so running work is never hidden. `foldsFromList` is the server-owned decision.
-  const pool = rest.filter((x) => !alwaysIds.has(x.sessionId)
-    && (!windowed || (!closedAway(x) && !foldsFromList(x) && (withinRecentWindow(x) || isAttentionSession(x)))));
+  // The pool competing for the budget: everything not already always-in. Folded
+  // programmatic rows (a dispatched worker lane, or an external `claude -p`/SDK
+  // session Orchard never launched) fold out of the DEFAULT view; "N more"
+  // (windowed === false) reveals them like any other folded row, and a live/open
+  // one already bypassed the pool via alwaysIds above, so running work is never
+  // hidden. `foldsFromList` is the server-owned decision.
+  //
+  // Among NON-folded rows the recency window normally gates the windowed pool —
+  // kept if within the (substance-scaled) window OR carrying unseen attention, so
+  // an old seen session folds under "N more" while recent ones show. BUT if a
+  // project would otherwise show the user NO real session at all, gating on the
+  // window surfaces NOTHING: a dispatch-heavy project (trading_volume — thousands
+  // of folded lanes burying a handful of OLD interactive sessions) then renders an
+  // empty list over a huge "N more" of pure lane spam and the user cannot find
+  // their own sessions (BUG-315). So the window gate is LIFTED for non-folded rows
+  // ONLY when the default view would otherwise be empty of real sessions: they
+  // surface (still seat-capped, ranked below any in-window row), out-of-window or
+  // not.
+  const inWindowFn = (x) => !alwaysIds.has(x.sessionId)
+    && (!windowed || (!closedAway(x) && !foldsFromList(x) && (withinRecentWindow(x) || isAttentionSession(x))));
+  const inWindowPool = rest.filter(inWindowFn);
+  // BUG-315 r2 — the trigger is STRUCTURAL: "would the user see zero real
+  // sessions without the backfill?". A real (non-folded) session is already on
+  // screen when it is OPEN/live (it bypassed the pool into `alwaysIds`, which by
+  // construction holds only non-folded rows) OR the user PINNED it (pinned rows
+  // render above the pool and are excluded from `rest`, so they never reach
+  // `inWindowPool`). Counting those as "present" stops the backfill from firing
+  // when the sole recent session is merely open — the regression IV run 01a215ae
+  // caught: a normal project's only recent row, opened, was excluded from
+  // inWindowPool, emptied it, and the backfill wrongly surfaced 4 old rows. Now
+  // the backfill fires only when NOTHING real would show: no always-visible real,
+  // no pinned real, and an empty in-window pool. A project that already shows any
+  // real session by any path is byte-identical.
+  const pinnedReal = pinned.some((x) => !foldsFromList(x));
+  const wouldShowNoReal = alwaysIds.size === 0 && !pinnedReal && inWindowPool.length === 0;
+  const pool = (windowed && wouldShowNoReal)
+    ? rest.filter((x) => !alwaysIds.has(x.sessionId) && !closedAway(x) && !foldsFromList(x))
+    : inWindowPool;
   // Adaptive seat budget: sized by how many pool sessions are genuinely recent,
   // clamped to [MIN_SEATS, MAX_SEATS]. Lifting the window ("N more") hands the
   // budget to s.shown — the progressive reveal.
@@ -2638,17 +2947,32 @@ function visibleSessions(s) {
   //      an hour ago — the reverse would fold the work and keep the clutter.
   //   3. unseen ATTENTION before seen, then recency (a stable sort preserves
   //      recency order among equals).
+  // A FOLD tier leads them all, but only bites when the window is lifted by "N
+  // more": the windowed pool never contains a folded row, so foldRank is a no-op
+  // there. Under "N more" it pulls the user's own (non-folded) sessions to the
+  // FRONT of the reveal instead of leaving them buried beneath thousands of
+  // more-recent dispatch lanes (BUG-315 — first reveal was 25 lanes + 1 real row
+  // dead last). Folded lanes stay reachable, just after the human's own rows.
+  const foldRank = (x) => (foldsFromList(x) ? 1 : 0);
   const windowRank = (x) => (withinRecentWindow(x) ? 0 : 1);
   const briefRank = (x) => (isBriefSession(x) ? 1 : 0);
   const ranked = pool.slice().sort((a, b) =>
-    windowRank(a) - windowRank(b)
+    foldRank(a) - foldRank(b)
+    || windowRank(a) - windowRank(b)
     || briefRank(a) - briefRank(b)
     || (isAttentionSession(b) ? 1 : 0) - (isAttentionSession(a) ? 1 : 0));
   const capped = ranked.slice(0, seats);
   const keep = new Set([...alwaysIds, ...capped.map((x) => x.sessionId)]);
   // Display in recency order — attention priority decides WHICH make the cut,
-  // never the order the user reads the rows in.
-  const shown = rest.filter((x) => keep.has(x.sessionId));
+  // never the order the user reads the rows in. ONE exception (BUG-315): the
+  // user's own (non-folded) rows sort ahead of folded lanes, so a "N more"
+  // reveal shows the handful of real sessions AT THE TOP instead of beneath a
+  // screenful of more-recent dispatch lanes. foldRank is the only key, and the
+  // sort is STABLE, so recency is preserved WITHIN each group; the windowed
+  // default pool carries no folded rows, so this reorders nothing there — it
+  // bites only the lifted reveal, exactly where the lanes would otherwise bury
+  // the user's sessions (live repro: 8 lanes then 6 real; now 6 real then lanes).
+  const shown = rest.filter((x) => keep.has(x.sessionId)).sort((a, b) => foldRank(a) - foldRank(b));
   // FEAT-199 — rows the server has not sent yet (the list was paginated) are
   // hidden too, so the "N more" count and affordance reflect them. `serverTotal`
   // counts every row server-side; subtracting what is in hand is a close, honest
@@ -2845,6 +3169,134 @@ function parseFinderQuery(raw) {
   return { mode: 'scoped', project: project ?? null, name, text: (m[2] ?? '').trim().toLowerCase() };
 }
 
+/*
+ * FEAT-211 — the Discord-style `from:` author filter, parsed from the TEXT
+ * portion of a finder query (after any `#project` scope). The user remembers a
+ * word THEY typed, but the assistant repeats it constantly and buries the hit;
+ * `from:me <word>` restricts message-content search to their own messages,
+ * `from:ai <word>` to the assistant's. Plain text (no `from:` prefix) is
+ * untouched. An unrecognised alias is NOT a filter — it is searched literally,
+ * so a real message that happens to start "from:something" is still findable.
+ */
+const AUTHOR_ALIASES = {
+  me: 'me', i: 'me', mine: 'me', my: 'me', user: 'me', human: 'me',
+  you: 'ai', ai: 'ai', claude: 'ai', assistant: 'ai', llm: 'ai', bot: 'ai', asst: 'ai',
+};
+function authorForToken(tok) {
+  const key = String(tok ?? '').toLowerCase();
+  // hasOwn guard: a bare AUTHOR_ALIASES[key] would resolve inherited keys like
+  // "constructor"/"toString" to Object.prototype members, so `from:constructor foo`
+  // would pass a function as the author. Only own alias keys count.
+  return Object.prototype.hasOwnProperty.call(AUTHOR_ALIASES, key) ? AUTHOR_ALIASES[key] : null;
+}
+/*
+ * Returns { author:'me'|'ai'|null, rest, pending, token }.
+ *  - `pending` is true while the alias is still being typed ("from:", "from:m"):
+ *    no word has been committed yet (no space), so the picker is shown and no
+ *    content search fires.
+ *  - once a space follows ("from:me foo"), author resolves and `rest` is the
+ *    search word.
+ *  - an unknown alias before a space ("from:zzz foo") is not a filter: author
+ *    null, rest = the whole text.
+ */
+function parseAuthorFilter(text) {
+  const t = String(text ?? '');
+  // Case-insensitive `from:` — phone keyboards auto-capitalise the first letter,
+  // so "From:me …" / "FROM:me …" must resolve the filter too (P5); authorForToken
+  // and fromPopOptions already lowercase the token.
+  const m = /^from:(\S*)(?:\s+(.*))?$/i.exec(t);
+  if (!m) return { author: null, rest: t, pending: false, token: '' };
+  const token = m[1];
+  const after = m[2];
+  if (after === undefined) {
+    // No word after the token yet. Offer the picker ONLY while the token could
+    // still become a known alias — empty, an exact alias, or a prefix of one.
+    // A token that can never be an alias ("from:zzz") is NOT pending: it falls
+    // through to a literal search so a real message starting "from:zzz" is found.
+    const author = authorForToken(token);
+    if (author || token === '' || fromPopOptions(token).length > 0) {
+      return { author, rest: '', pending: true, token };
+    }
+    return { author: null, rest: t, pending: false, token };
+  }
+  const author = authorForToken(token);
+  if (!author) return { author: null, rest: t, pending: false, token };
+  return { author, rest: after.trim(), pending: false, token };
+}
+
+/* FEAT-211 — the two author picks, and the aliases that select each. */
+const FROM_OPTS = [
+  { author: 'me', label: 'you', desc: 'messages you typed' },
+  { author: 'ai', label: 'AI', desc: 'the assistant’s replies' },
+];
+let fromPopSel = 0;
+/* The picks still reachable from the partial token after "from:". */
+function fromPopOptions(token) {
+  const t = String(token ?? '').toLowerCase();
+  if (!t) return FROM_OPTS;
+  return FROM_OPTS.filter((o) =>
+    Object.entries(AUTHOR_ALIASES).some(([alias, author]) => author === o.author && alias.startsWith(t)));
+}
+/* The text portion the author filter operates on, or null when a `from:` filter
+ * cannot apply (still typing a #project name, or an unknown project). */
+function authorFilterContext() {
+  const pq = parseFinderQuery(node.findInput.value);
+  if (pq.mode === 'pickProject') return null;
+  if (pq.mode === 'scoped' && !pq.project) return null;
+  return { text: pq.text };
+}
+function hideFromPop() {
+  if (node.fromPop && !node.fromPop.hidden) node.fromPop.hidden = true;
+  fromPopSel = 0;
+}
+function fromPopOpen() { return node.fromPop && !node.fromPop.hidden; }
+function renderFromPop(opts) {
+  const pop = node.fromPop;
+  pop.replaceChildren();
+  pop.append(el('div', { class: 'fp-hint', text: 'Filter by who wrote the message' }));
+  opts.forEach((o, i) => {
+    const row = el('div', { class: `fp-opt${i === fromPopSel ? ' sel' : ''}`, role: 'option',
+      'aria-selected': i === fromPopSel ? 'true' : 'false' });
+    row.append(el('span', { class: 'fp-token', text: `from:${o.author}` }));
+    row.append(el('span', { class: 'fp-desc', text: o.desc }));
+    // mousedown (not click) + preventDefault: keep the input focused so the pick
+    // applies without the blur-close racing it.
+    row.addEventListener('mousedown', (e) => { e.preventDefault(); applyFromPick(o); });
+    pop.append(row);
+  });
+}
+/* Open/refresh the picker when a `from:` token is being typed; hide it otherwise. */
+function updateFromPopover() {
+  if (!node.fromPop) return;
+  const ctx = authorFilterContext();
+  const af = ctx ? parseAuthorFilter(ctx.text) : null;
+  if (!af || !af.pending) return hideFromPop();
+  const opts = fromPopOptions(af.token);
+  if (!opts.length) return hideFromPop();
+  if (fromPopSel >= opts.length) fromPopSel = 0;
+  renderFromPop(opts);
+  node.fromPop.hidden = false;
+}
+/* Pure: given the current finder value and a chosen author, return the value with
+ * the trailing from:<token> replaced by the canonical "from:<author> ". Tolerant
+ * of any case ("FROM:") and of trailing spaces ("from: ") so a stray keystroke can
+ * never produce a duplicated/appended token ("from: from:me "); if no from: token
+ * is present it appends one on a clean word boundary. Exported for the unit suite. */
+function fromPickValue(val, author) {
+  const s = String(val ?? '');
+  const re = /from:\S*\s*$/i;
+  if (re.test(s)) return s.replace(re, `from:${author} `);
+  return `${s}${s === '' || /\s$/.test(s) ? '' : ' '}from:${author} `;
+}
+/* Commit a pick: replace the trailing "from:<partial>" with "from:<author> ". */
+function applyFromPick(o) {
+  node.findInput.value = fromPickValue(node.findInput.value, o.author);
+  hideFromPop();
+  node.findInput.focus();
+  scheduleContentSearch();
+  renderTree();
+}
+
 /** Complete "#partial" to the first matching project. Returns true if it did. */
 function completeProjectScope() {
   const pq = parseFinderQuery(node.findInput.value);
@@ -2885,7 +3337,10 @@ function renderSearch(raw) {
   }
 
   const scopeIds = pq.mode === 'scoped' ? new Set([pq.project.id]) : null;
-  const text = pq.text;
+  // FEAT-211 — titles filter on the bare WORD, not the `from:me`/`from:ai`
+  // prefix. `searchAuthor` ALSO governs which SESSIONS the title list may
+  // surface: under `from:me` an agent-started session is never "me" (see loop).
+  const { rest: text, author: searchAuthor } = parseAuthorFilter(pq.text);
   if (scopeIds && !state.sessions.get(pq.project.id)?.loaded) void loadSessions(pq.project.id);
 
   // FEAT-189 — the dispatched/agent lanes (and external programmatic sessions)
@@ -2908,6 +3363,17 @@ function renderSearch(raw) {
     for (const sess of rows) {
       // An empty scoped query ("#proj ") lists the whole project.
       if (text && !rowTitle(sess).toLowerCase().includes(text)) continue;
+      // FEAT-211 (r12) — under `from:me` an AGENT-started session is never "me":
+      // its TITLE is the orchestrator's dispatch briefing / ticket id, not text
+      // the human typed. The author filter governed message CONTENTS (judgeLine,
+      // the Messages section) but the Sessions/title list ignored it, so
+      // `from:me finish` still surfaced 28 agent lanes titled "You are reviewing
+      // the production plan …" / "Dispatch: ticket=… finish …" — the exact
+      // artifact the user reported. Drop only DECLARED-agent rows (startedBy
+      // 'agent' = provenance record / Dispatch line); a user-started programmatic
+      // session (startedBy 'user', foldByDefault true — the round-6 protected
+      // class) is KEPT, since the human launched and typed in it.
+      if (searchAuthor === 'me' && isAgentStarted(sess)) continue;
       const lane = foldsFromList(sess) ? 1 : 0;
       if (lane) laneMatches++;
       if (lane && !includeLanes) continue;
@@ -2995,6 +3461,7 @@ function projMatchRank(nameLc, text) {
 function closeFinder() {
   node.finder.classList.remove('on');
   node.findInput.value = '';
+  hideFromPop(); // FEAT-211
 }
 
 /* FEAT-147 — scroll a project's group into view after a search-hit reveals it. */
@@ -3062,7 +3529,10 @@ function scheduleContentSearch() {
   contentSearchAbort = null;
   const raw = node.findInput.value.trim();
   const pq = parseFinderQuery(raw);
-  if (pq.mode === 'pickProject' || (pq.mode === 'scoped' && !pq.project) || pq.text.length < CONTENT_SEARCH_MIN) {
+  // FEAT-211 — a `from:` filter gates on the WORD after the author token, and a
+  // half-typed token ("from:", pending) searches nothing (the picker is up).
+  const af = (pq.mode === 'plain' || pq.mode === 'scoped') ? parseAuthorFilter(pq.text) : { rest: '', pending: false };
+  if (pq.mode === 'pickProject' || (pq.mode === 'scoped' && !pq.project) || af.pending || af.rest.length < CONTENT_SEARCH_MIN) {
     state.contentSearch = null;
     return;
   }
@@ -3077,16 +3547,20 @@ async function runContentSearch() {
   const pq = parseFinderQuery(raw);
   if (pq.mode === 'pickProject') return; // Enter completes the scope instead — see keydown
   if (pq.mode === 'scoped' && !pq.project) return say(`no project named “#${pq.name}”`, true);
-  const text = pq.mode === 'scoped' ? pq.text : pq.text;
+  // FEAT-211 — split off any `from:me`/`from:ai` author filter. A still-pending
+  // token means the user is mid-pick: show the picker, don't search.
+  const af = parseAuthorFilter(pq.text);
+  if (af.pending) { updateFromPopover(); return; }
+  const text = af.rest;
   if (text.length < CONTENT_SEARCH_MIN) return say(`type at least ${CONTENT_SEARCH_MIN} characters to search message contents`, true);
   const controller = new AbortController();
   contentSearchAbort = controller;
   const cs = { q: raw, scope: 'all', showTools: true, loading: true, error: null, result: null,
-    scopedProject: pq.mode === 'scoped' ? pq.project : null, visibleGroups: 10, visibleHits: new Map() };
+    scopedProject: pq.mode === 'scoped' ? pq.project : null, author: af.author, visibleGroups: 10, visibleHits: new Map() };
   state.contentSearch = cs;
   renderTree();
   try {
-    cs.result = await api.searchContent(text, cs.scopedProject?.id, controller.signal);
+    cs.result = await api.searchContent(text, cs.scopedProject?.id, af.author ?? undefined, controller.signal);
   } catch (err) {
     if (controller.signal.aborted) return;
     cs.error = err.message;
@@ -3102,7 +3576,8 @@ function renderContentSearch(q) {
   if (!q) return;
   if (parseFinderQuery(q).mode === 'pickProject') return; // suggestions own the pane
   if (!cs || cs.q !== q) {
-    const text = parseFinderQuery(q).text;
+    // FEAT-211 — the search WORD is what follows any `from:` author token.
+    const text = parseAuthorFilter(parseFinderQuery(q).text).rest;
     node.tree.append(el('div', { class: 'search-section', text: 'Messages' }));
     node.tree.append(el('div', { class: 'hint-row cs-hint', text: text.length < CONTENT_SEARCH_MIN
       ? `Type ${CONTENT_SEARCH_MIN} characters to search messages in registered projects.`
@@ -3122,8 +3597,10 @@ function renderContentSearch(q) {
   const shown = r.hits
     .filter((h) => cs.showTools || h.kind === 'prose')
     .filter((h) => cs.scopedProject ? true : (cs.scope === 'all' || h.projectId === state.current.projectId));
+  // FEAT-211 — name the author filter in the count so the restriction is visible.
+  const authorLabel = cs.author === 'me' ? ' from you' : cs.author === 'ai' ? ' from AI' : '';
   node.tree.append(el('div', { class: 'found-l', text:
-    `${shown.length} in ${cs.scopedProject ? `#${cs.scopedProject.name} contents` : 'message contents'} · ${r.tookMs} ms${r.truncated ? ' · more exist — refine the query' : ''}` }));
+    `${shown.length} in ${cs.scopedProject ? `#${cs.scopedProject.name} contents` : 'message contents'}${authorLabel} · ${r.tookMs} ms${r.truncated ? ' · more exist — refine the query' : ''}` }));
   const ctl = el('div', { class: 'cs-ctl' });
   if (!cs.scopedProject) {
     const scope = el('button', { class: 'cs-pill', text: cs.scope === 'all' ? 'all projects' : `only ${currentProject()?.name ?? 'current project'}` });
@@ -3604,7 +4081,7 @@ async function doRename(title, { force = false } = {}) {
   }
   closeRowMenu();
   if (state.current.sessionId === sess.sessionId && state.current.encodedDir === sess.encodedDir) {
-    state.current.title = title;
+    setViewMeta({ title }); // BUG-310 r15 — non-identity meta of the view on screen
     paintCrown();
   }
   renderTree();
@@ -3683,7 +4160,7 @@ async function doClose(next) {
   closeRowMenu();
   // Keep the open session's crown control in step if this row IS the open one.
   if (state.current.sessionId === sess.sessionId && state.current.encodedDir === sess.encodedDir) {
-    state.current.closed = next;
+    setViewMeta({ closed: next }); // BUG-310 r15 — non-identity meta of the view on screen
     paintCrown();
   }
   renderTree();
@@ -3761,13 +4238,25 @@ async function armFork(target, sess) {
   resetOverrides(ovrPending()); // BUG-198 round 2 — a fresh token: the fork-to-be's own bag
   Object.assign(state.overrides, keepArmed);
   selectProject(target.id, { quiet: true });
-  state.current.projectId = target.id;
-  // The source dir must survive: it is where the transcript to stage lives, and
-  // the server copies it into the target project's own store dir.
-  state.current.encodedDir = sess.encodedDir;
-  state.current.sessionId = sess.sessionId;
-  state.current.os = 'linux';
+  // BUG-312 — the staged fork is an honest PENDING-NEW view: it has NO session id
+  // of its own until session-init names the fork's id (exactly like startNew), so
+  // every reader of state.current.sessionId (queue, transcript ownership, busy,
+  // recency, requests rail) sees the truth, not the source's id. The SOURCE coords it
+  // needs to STAGE the copy move to explicit fork fields: state.forkFrom (id) and
+  // state.forkEncodedDir (dir — threaded to startTurn's resumeEncodedDir).
+  // BUG-310 r15 — build the fork view through THE binder (setCurrentView): it flushes
+  // the source's outgoing draft to its own key, swaps to the frozen fork view, and
+  // restores the fork's own f\0 draft (empty unless staged). No in-place mutation.
+  setCurrentView({ ...state.current, projectId: target.id, encodedDir: null, sessionId: null, forkPending: sess.sessionId, os: 'linux' });
+  state.stationSessionId = null; // Finding #2 — don't leak the source's requests into the fork window
+  // Re-arm AFTER the binder — setCurrentView clears forkFrom/forkEncodedDir (a view
+  // change abandons any prior fork); these name THIS fork's source to stage from.
   state.forkFrom = sess.sessionId;
+  state.forkEncodedDir = sess.encodedDir; // SOURCE store dir to stage from (server copies it into the target project's store)
+  // BUG-312 — re-bind the queue to the fork's pending key: openSession above adopted
+  // the SOURCE's s\0 queue key, and the fork's first message does NOT run resetTranscript
+  // (startTurn skips it for a fork), so the re-bind cannot wait for send.
+  adoptQueueRows();
   node.box.hidden = false;
   node.frozen.hidden = true;
   node.agentDone.hidden = true;
@@ -3950,7 +4439,11 @@ async function doCloseCurrent() {
     return;
   }
   node.closeSessBtn.disabled = false;
-  cur.closed = next;
+  // BUG-310 r19 — state.current is frozen; `cur.closed = next` through this alias throws
+  // ("Cannot assign to read only property 'closed'"), the regression this round fixes. Route the
+  // write through setViewMeta — and only when the view still on screen IS this session (the await
+  // above yields; the user may have moved on, in which case the refetch below reconciles the flag).
+  if (state.current.sessionId === cur.sessionId && state.current.encodedDir === cur.encodedDir) setViewMeta({ closed: next });
   paintCloseSessPill();
   // Reflect the change on the row the moment the list is refreshed.
   try { await loadSessions(cur.projectId, { force: true }); } catch { /* best-effort repaint */ }
@@ -4187,6 +4680,20 @@ function paintIntegrations() {
  */
 function effectivePerm() {
   const eff = dockEffective(); // BUG-106 — foreign dock ⟹ fall back to the selected project's predicted posture
+  /*
+   * BUG-293 — a tab that is NOT attached to a running session's stream (opened
+   * parked in history, or before its join lands) has no `state.effective`, and
+   * used to fall through to its own localStorage / the project default — so a
+   * phone could read "require approvals" while the session ran with no
+   * prompts. The server's live mode for that session (published on the
+   * live-sessions route) is the truth there; an attached tab's pushed
+   * effective-config still wins.
+   */
+  const fp = state.followPerm;
+  if (!(eff?.effective && 'permissionMode' in eff.effective) && fp && fp.sessionId && fp.sessionId === state.current?.sessionId && !dockIsForeign()) {
+    const p0 = currentProject();
+    return { mode: fp.mode, source: fp.source ?? 'project', iso: p0?.isolation ?? 'direct', live: true, pendingNextTurn: fp.pendingNextTurn ?? null };
+  }
   if (eff?.effective && 'permissionMode' in eff.effective) {
     return {
       mode: eff.effective.permissionMode,
@@ -4422,42 +4929,175 @@ function setPermissionMode(next, opts = {}) {
   const { mode: current, iso } = effectivePerm();
   if (next === current && !opts.force) return;
 
-  /* ---- not started yet: overrides are the honest mechanism ---- */
-  if (!state.live) {
+  const sid = state.current?.sessionId;
+  /* ---- not started yet (no session id): overrides are the honest mechanism ---- */
+  if (!sid) {
     if (next === 'default' && iso !== 'container') delete state.overrides.permissionMode;
     else state.overrides.permissionMode = next;
-    persistOverrides(); // the armed state survives a reload of the SAME session
-    // An external-follow has no bridge and the terminal owns the live mode, so
-    // be explicit that this only arms the takeover — it does not touch the
-    // running terminal session (the app's cardinal sin is claiming otherwise).
-    const scope = state.followingExternal
-      ? '— armed; applies only if you take over this session from the dashboard, not to your terminal session now'
-      : '— applies when this session starts';
-    say(`${describeMode(next, iso)} ${scope}`, next === 'bypassPermissions' && iso !== 'container');
+    persistOverrides(); // the armed state survives a reload of the SAME (unborn) session
+    say(`${describeMode(next, iso)} — applies when this session starts`, next === 'bypassPermissions' && iso !== 'container');
     paintPerm();
     paintModelBtn();
     drawer.repaintLive?.();
     return;
   }
 
-  /* ---- live: ask the server, claim nothing yet ---- */
+  /*
+   * BUG-313 — a BORN session's permission mode has ONE server owner. The change
+   * ALWAYS goes through the user-gated POST route (never the WS op, never this
+   * browser's localStorage), whether or not this tab holds the live socket. The
+   * server applies it to the live CLI (if it drives one) FIRST and persists only
+   * on acceptance, else persists the chosen next-run posture; the sealed record is
+   * then read by every device. We claim nothing until the server answers.
+   */
   if (permModePending) return say('still waiting on the last permission-mode change', true);
   const requestId = `pm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  if (!send({ type: 'set-permission-mode', requestId, mode: next })) {
-    return say('permission mode unchanged — no live connection, nothing was sent', true);
-  }
   permModePending = { requestId, next };
   permModePending.timer = setTimeout(() => finishPermMode(requestId, false,
-    'the server never confirmed — this session is still running with the old mode'), 6000);
-  say(`asking the running session to switch to ${next}…`);
+    'the server never answered — this session may still be running with the old mode'), 8000);
+  say(`asking the server to switch to ${next}…`);
   paintPerm(); // paints a pending state; aria-pressed stays on the CONFIRMED mode
+  const expectedRev = Number.isInteger(state.followPerm?.rev) ? state.followPerm.rev : undefined;
+  sendPermMode(sid, next, requestId, expectedRev, false);
+}
+
+/*
+ * BUG-313 r5 — POST the mode once, and RECOVER from a stale-rev race exactly once.
+ *
+ * Two devices with the same session open both compare-and-set against the rev they
+ * last saw. If another device moved the record between our read and our write, the
+ * server answers 409 `stale-rev` with the fresh `currentRev`. The earlier code threw
+ * that away (finishPermMode saw only err.message), so this device kept re-sending the
+ * SAME stale expectedRev and the write DEADLOCKED forever (the r4 break). Instead:
+ * adopt the fresh rev the server reported, then re-apply the user's intent ONCE. A
+ * second conflict gives up (no loop) — the server's push (onPermFact) settles the
+ * displayed mode, and followPerm.rev is now fresh so the user's next click succeeds.
+ */
+function sendPermMode(sid, next, requestId, expectedRev, retried) {
+  api.setSessionSettings(sid, { permissionMode: next }, expectedRev)
+    .then((r) => finishPermMode(requestId, true, null, r.permissionModeAppliesFrom ?? (r.liveBridge ? 'now' : 'next-turn'), r.rev))
+    .catch((err) => {
+      const cur = err?.body?.currentRev;
+      const stale = err?.status === 409 && err?.body?.code === 'stale-rev' && Number.isInteger(cur);
+      // Adopt the server's fresh rev through the one writer so the next compare-and-set
+      // targets it. The mode is unchanged (a pure rev advance); the record's own push
+      // settles the displayed mode. cur > our rev, so this is never a rollback.
+      if (stale && state.followPerm && state.followPerm.sessionId === sid) {
+        ingestPermRecord(sid, {
+          mode: state.followPerm.mode,
+          source: state.followPerm.source,
+          pendingNextTurn: state.followPerm.pendingNextTurn,
+          rev: cur,
+        }, 'session-record');
+      }
+      // The request may have been settled already (socket drop, timeout) — only retry
+      // while THIS request is still the one in flight.
+      if (stale && !retried && permModePending && permModePending.requestId === requestId) {
+        say('the mode changed on another device — retrying with the latest…');
+        sendPermMode(sid, next, requestId, cur, true);
+        return;
+      }
+      finishPermMode(requestId, false, err?.message || 'the request failed');
+    });
+}
+
+/*
+ * BUG-313 r7 — THE ONE WRITER of the client's per-session permission state
+ * (`state.followPerm`) and the toggle it renders. The property "a device never
+ * rolls back to an older permission record" broke twice through two different
+ * ingestion points, each needing its own rev guard; enumerating guards never
+ * converges. So every ingestion point now funnels through here and the property
+ * holds BY CONSTRUCTION: the WS push (onPermFact), a POST success (finishPermMode),
+ * a 409 currentRev recovery (sendPermMode), the live-sessions poll (noteFollowPerm),
+ * and the openSession sealed-record GET seed. A record is applied ONLY when it is
+ * strictly newer by `rev` (the server-owned record's monotonic counter, carried on
+ * EVERY read — push, POST, live row, GET), so no delayed or reordered ingestion can
+ * move the displayed mode backward. A null `rec` clears (session teardown / a run
+ * whose live row vanished); a clear never rolls state backward so it needs no gate.
+ *
+ * This is the SINGLE place `state.followPerm` is assigned — `scripts/verify-bug-313
+ * -one-writer.mjs` enforces that statically (the regression check), so a future
+ * edit that adds a bypassing writer fails the suite instead of reopening the bug.
+ *
+ * Returns: 'applied' (wrote a newer/updated record), 'echo' (the same committed
+ * record — state already correct), 'stale' (rejected a strictly-older rev — a
+ * rollback prevented), 'cleared', or 'noop'.
+ */
+function ingestPermRecord(sessionId, rec, source, opts) {
+  // BUG-313 r9 — a PASSIVE resync (reconnect/visibility/bfcache/online re-read, the
+  // live-sessions poll, the openSession sealed-record seed) must leave an ATTACHED tab
+  // (state.live) alone: the attached tab owns the truer effective-config and its live
+  // row + settingsRev poll heal it. Each passive path checked `state.live` only BEFORE
+  // its own async read, so a tab that ATTACHED *during* that await still fell through
+  // here and overwrote followPerm / repainted — a TOCTOU the round-8 IV (01a212a9)
+  // found reachable (the user resumes the on-screen session while a foreground settings
+  // GET is still outstanding). Re-checking live HERE closes it for EVERY async passive
+  // path at once. A USER write (finishPermMode / 409 recovery) is NOT a resync — it is
+  // never flagged, so its supersession detection and its followPerm refresh are intact.
+  if (opts?.resync && state.live) return 'noop-live';
+  const prev = state.followPerm;
+  // A null record clears whatever we hold (session teardown, or a live row that
+  // vanished). Clearing never rolls the displayed mode backward, so no rev gate.
+  if (rec == null) {
+    if (prev === null) return 'noop';
+    state.followPerm = null;
+    paintPerm();
+    return 'cleared';
+  }
+  // We only ever hold the ON-SCREEN session's record. A frame for another session
+  // (a stale socket, a seed landing after the user navigated away) is ignored.
+  const sid = state.current?.sessionId;
+  if (!sessionId || sessionId !== sid || typeof rec.mode !== 'string') return 'noop';
+  const rev = Number.isInteger(rec.rev) ? rec.rev : null;
+  const prevForSid = prev && prev.sessionId === sessionId ? prev : null;
+  // MONOTONIC: never replace a KNOWN rev with a strictly older one. This single
+  // gate is what every prior per-path guard was reaching for.
+  if (prevForSid && Number.isInteger(prevForSid.rev) && rev != null && rev < prevForSid.rev) return 'stale';
+  // The SAME committed record (same mode AND rev): a no-op — UNLESS the caller
+  // carries a next-turn arming the stored record does not. A bare push/poll has
+  // none, so it must never wipe the pending flag a POST success (finishPermMode)
+  // set for the armed-for-next-turn indicator.
+  if (prevForSid && prevForSid.mode === rec.mode && (prevForSid.rev ?? null) === rev) {
+    const incomingPending = rec.pendingNextTurn ?? null;
+    if (incomingPending === null || incomingPending === (prevForSid.pendingNextTurn ?? null)) return 'echo';
+    state.followPerm = { ...prevForSid, pendingNextTurn: incomingPending };
+    paintPerm();
+    return 'applied';
+  }
+  state.followPerm = {
+    sessionId,
+    mode: rec.mode,
+    source: rec.source ?? source ?? 'session-record',
+    pendingNextTurn: rec.pendingNextTurn ?? null,
+    // A record with no rev (older server) keeps the rev we already had so a later
+    // comparison still has an anchor; the common path carries the server's rev.
+    rev: rev != null ? rev : (prevForSid?.rev ?? null),
+  };
+  paintPerm();
+  return 'applied';
+}
+
+/*
+ * BUG-313 — the server pushed a committed permissionMode record for a session this
+ * tab is viewing. Hand it to the one writer; monotonicity and the identical-echo
+ * skip live there. A detached/follower tab shows the true mode at once; an attached
+ * tab keeps its authoritative pushed effective-config (effectivePerm prefers it).
+ */
+function onPermFact(e) {
+  if (typeof e.permissionMode !== 'string') return;
+  ingestPermRecord(e.sessionId, {
+    mode: e.permissionMode,
+    source: 'session-record',
+    pendingNextTurn: null,
+    rev: Number.isInteger(e.rev) ? e.rev : null,
+  }, 'session-record');
 }
 
 /**
  * Settle a live mode change. `ok` comes from the server's ack — never from the
  * fact that we managed to send something.
  */
-function finishPermMode(requestId, ok, why, appliesFrom) {
+function finishPermMode(requestId, ok, why, appliesFrom, rev) {
   if (!permModePending || permModePending.requestId !== requestId) return;
   clearTimeout(permModePending.timer);
   const { next } = permModePending;
@@ -4468,11 +5108,44 @@ function finishPermMode(requestId, ok, why, appliesFrom) {
     paintPerm();
     return;
   }
-  // Mirror into the session's overrides so a reload RESUMES in the accepted mode —
-  // done for both immediate and deferred, since the engine has accepted it either way.
-  if (next === 'default') delete state.overrides.permissionMode;
-  else state.overrides.permissionMode = next;
-  persistOverrides();
+  // BUG-313 — the server now OWNS this fact; do NOT write it to this browser's
+  // localStorage for a born session (that was the second authority the bug was
+  // about). Hand the server-confirmed record to the ONE writer, which records it
+  // in followPerm (with the fresh rev for the next compare-and-set) so a DETACHED
+  // tab — which has no state.effective — reflects the accepted mode at once.
+  const sid = state.current?.sessionId;
+  // MONOTONIC (now by construction): a delayed success response must never roll the
+  // device back to an OLDER record than a push already delivered. ingestPermRecord
+  // returns 'stale' exactly when a later concurrent write SUPERSEDED this one — keep
+  // the newer pushed state and tell the user honestly, rather than restoring a stale
+  // mode/rev (which left two devices inconsistent and seeded the next write a dead rev).
+  const status = sid ? ingestPermRecord(sid, {
+    mode: next,
+    source: 'session-record',
+    pendingNextTurn: appliesFrom === 'next-turn' ? next : null,
+    rev,
+  }, 'session-record') : 'noop';
+  const superseded = status === 'stale';
+  if (sid) {
+    // BUG-313 — the record now owns this born session's mode. Drop any STALE pre-start
+    // arm still sitting in this device's localStorage override, so a later resume from
+    // THIS browser stops carrying it in start.overrides (the server ignores it for a
+    // born session regardless, but keeping it here would re-send a value the user
+    // already superseded). The server record, not localStorage, is the one owner.
+    if ('permissionMode' in state.overrides) {
+      delete state.overrides.permissionMode;
+      persistOverrides();
+    }
+  }
+  if (superseded) {
+    // A later concurrent write already won; the pushed record (kept above) is the truth.
+    // Do NOT paint this stale confirmation into state.effective or followPerm.
+    say('your change was applied, but this session changed on another device since — showing the latest', true);
+    paintPerm();
+    paintModelBtn();
+    drawer.repaintLive?.();
+    return;
+  }
   const iso = state.effective?.isolation ?? currentProject()?.isolation ?? 'direct';
   /*
    * DEFERRED (Codex mid-turn): the engine accepted the change but the RUNNING turn
@@ -4490,10 +5163,15 @@ function finishPermMode(requestId, ok, why, appliesFrom) {
     drawer.repaintLive?.();
     return;
   }
-  // Immediate: the server confirmed and it governs the running session now. An
-  // `effective-config` event may also arrive and will simply agree.
-  if (state.effective?.effective) state.effective.effective.permissionMode = next;
-  else state.effective = { ...(state.effective ?? {}), effective: { permissionMode: next } };
+  // Immediate: the server confirmed and it governs the running session now. Only
+  // touch state.effective when this tab is ATTACHED (state.live); for a detached
+  // tab followPerm (set above) is the read, and an effective-config fan-out would
+  // arrive via the socket if one existed. An `effective-config` event on the
+  // attached tab may also arrive and will simply agree.
+  if (state.live) {
+    if (state.effective?.effective) state.effective.effective.permissionMode = next;
+    else state.effective = { ...(state.effective ?? {}), effective: { permissionMode: next } };
+  }
   say(`${describeMode(next, iso)} · confirmed by the server — in force for this running session`,
     next === 'bypassPermissions' && iso !== 'container');
   paintPerm();
@@ -4754,6 +5432,8 @@ function finishModel(requestId, ok, why) {
   if (value === null) delete state.overrides.model;
   else state.overrides.model = value;
   persistOverrides();
+  // BUG-313 as shipped owns only permissionMode; model keeps its existing live path
+  // (WS set-model + localStorage). Cross-device model sync is BUG-314.
   // FEAT-042: the user CHOSE this, so it becomes the new expectation (a later
   // per-turn report matching it must never flag). The old wire report is now
   // stale — the chip shows the confirmed value until the new model speaks.
@@ -4941,24 +5621,342 @@ const viewedThread = () => state.threads.get(state.viewing) ?? mainThread();
  */
 function draftKey(cur) {
   if (!cur || cur.projectId == null) return null;
-  return cur.sessionId
-    ? `s\x00${cur.encodedDir ?? ''}\x00${cur.sessionId}`
-    : `p\x00${cur.projectId}`;
+  if (cur.sessionId) return `s\x00${cur.encodedDir ?? ''}\x00${cur.sessionId}`;
+  // BUG-312 — an armed/sent-but-not-yet-init fork is a PENDING-NEW view (sessionId
+  // null) with its OWN distinct slot, keyed by the SOURCE id it branches from. This
+  // is DISJOINT from the target project's generic `p\0<project>` new-session draft,
+  // which a fork must never adopt or overwrite (the orchestrator's distinct-identity
+  // call, 2026-11-28). session-init's rekeyPendingDraft moves this `f\0…` draft to the
+  // fork's real `s\0…` id, exactly as it does a `p\0…` new-session draft.
+  if (cur.forkPending) return `f\x00${cur.projectId}\x00${cur.forkPending}`;
+  return `p\x00${cur.projectId}`;
 }
-/** Stash whatever is in the composer under `cur`'s key (empty clears it). */
+/*
+ * BUG-310 r12 / BUG-312 — the DERIVED draft key for the view the composer is on
+ * RIGHT NOW. Read fresh at every save and restore; NOTHING caches it, so no in-place
+ * mutation of state.current can leave the composer bound to a stale key — the defect
+ * behind r9 (renderUnresolvedRoute), r10 (armFork) and the recurring "composer bound
+ * to the wrong view" regressions. BUG-312 removed the ONE fork special case this used
+ * to layer on top of draftKey: an armed/sent fork no longer OVERLOADS
+ * state.current.sessionId with the source id — it is an honest PENDING-NEW view
+ * (sessionId null) carrying state.current.forkPending, so draftKey derives its
+ * `f\0<project>\0<source>` slot by the SAME rule as a `p\0…` new session, with no
+ * fork branch here. draftKeyFor is now a thin alias retained only so the many call
+ * sites need not change.
+ */
+function draftKeyFor(cur) {
+  return draftKey(cur);
+}
+/*
+ * BUG-310 — a draft typed but not sent survives a page RELOAD, kept PER TAB.
+ *
+ * r5 REDESIGN — persist in sessionStorage, not localStorage. Rounds 1–4 used
+ * localStorage, which EVERY tab of one origin shares, so a second tab could wipe,
+ * resurrect or re-key another tab's draft, and a failed quota write could override
+ * the in-memory draft. The user never asked for cross-tab drafts and the app never
+ * had them (before r1 the draft lived only in one tab's heap). sessionStorage is
+ * scoped to one browsing context (tab): it survives a RELOAD of that tab and is
+ * NEVER shared with another tab, so every one of those cross-tab failures is gone
+ * by construction. EXCLUDED by design: a draft is not shared across tabs and does
+ * not survive CLOSING the tab — only reloading it.
+ *
+ * The tab's in-memory `state.drafts` Map is AUTHORITATIVE at runtime; sessionStorage
+ * is only a mirror, read once at boot (loadDrafts) and written best-effort on each
+ * edit (mirrorDrafts). Because the tab is the one and only writer of its own
+ * sessionStorage there is no read-merge-write, no `storage` listener and no
+ * authoritative-read-on-open — those were cross-tab machinery and are gone. A write
+ * that fails (quota / private mode) leaves the Map untouched, so restoreDraft and
+ * the composer still hold the text and an in-tab switch never reverts to older
+ * stored text (the r4 quota finding).
+ *  - saveDraft(cur) records ONE edit of cur's composer (send/clear, a programmatic
+ *    fill); an empty composer deletes the key. r13: TYPING records SYNCHRONOUSLY into
+ *    the Map (recordComposerEdit) under the key derived AT INPUT TIME, and only the
+ *    sessionStorage mirror is debounced (mirrorSoon) — so a keystroke can never be
+ *    deferred into a key for a view the user has since left. `pagehide` and a switch
+ *    call flushDraft, which flushes the pending mirror and, only if this tab's composer
+ *    still differs from `boundComposerText` (a programmatic fill that set the composer
+ *    with no input event — the known sites now record too), saves under cur's own key;
+ *    it never mistakes the not-yet-restored boot composer for a user clear.
+ *  - restoreDraft reads the Map. The cap keeps the DRAFTS_MAX most recently edited
+ *    drafts (Map insertion order, a key re-inserted on every edit = most recent).
+ *
+ * r4 → r12 — ONE OWNER KEY, now by DERIVATION not a cache. The composer belongs to
+ * exactly one key at a time, and that key is `draftKeyFor(state.current)` computed
+ * fresh at every read/write. r4–r11 cached it in `draftBase.key` and moved it with
+ * rekeyDraft; a view change that mutated state.current WITHOUT rebinding (r9
+ * renderUnresolvedRoute, r10 armFork) left the cache stale and wrote into the wrong
+ * session. Deriving removes the cache, so no mutation can strand the binding. The
+ * only identity MOVE left is session-init naming a pending view's real id: the key
+ * derived before the id lands (p\0 / fork f\0) differs from the one after (s\0), so
+ * rekeyPendingDraft moves the Map entry — a view that was already real keeps its
+ * draft put.
+ */
+const DRAFTS_KEY = 'cs.composer-drafts.v1';
+const DRAFTS_MAX = 50; // bound: keep only the most recently edited N drafts — drafts are tiny, but never grow unbounded
+// BUG-310 r6 (Break A) — a single draft larger than this is kept in memory (the box
+// still has it) but EXCLUDED from the sessionStorage mirror. A giant paste that blows
+// the quota must not make every later setItem throw and freeze storage on an old
+// snapshot (a sent/cleared/older draft that then reappears on reload). ~100k chars is
+// orders of magnitude above any real typed message, so excluding it costs nothing real.
+const MIRROR_MAX = 100_000;
+let draftEditTimer = null;
+// BUG-310 r12 — the DIRTY-DETECTION baseline: the exact text the composer was last
+// bound to (what restoreDraft put in, or what saveDraft last wrote out). flushDraft
+// writes only when the composer differs from THIS, which answers the one question a
+// flush needs — "did this tab edit the composer since it was bound to the current
+// view?" — without caching WHICH key the composer belongs to (that stays derived, so
+// no in-place mutation can strand it). It is NOT the Map's stored value: at boot the
+// Map is loaded (loadDrafts) before the composer is ever restored, so comparing to
+// the Map would read an empty composer as "the user cleared it" and wipe the loaded
+// draft (the r12 boot regression). The baseline starts '' = the empty initial composer.
+let boundComposerText = '';
+// BUG-310 r12 — no cached `draftBase`: the composer's key is derived from
+// state.current on demand (draftKeyFor), and the Map is the one source of the text.
+// BUG-310 r9 — the init-window TOKEN machinery (r6 `n\0<N>` keys, r7 memory-only
+// scoping, r8 pendingStartToken/failPendingStartDraft) is REMOVED. It broke in every
+// round it existed: a start abandoned by a project switch inside the init window left
+// pendingStartToken live, so later new-session drafts in that project bound to a
+// memory-only key and were lost on reload (verify 10cd9210 finding a, a regression the
+// token created). The simple model: a project's new-session composer is keyed
+// `p\0<project>` and persisted like any other draft. The round-4 session-init rekey
+// `p\0<project>` → `s\0<id>` still fires while the tab is on that view, so a follow-up
+// typed in the init window moves with its session. ACCEPTED RESIDUAL: if the user
+// switches away inside the init window, the unsent follow-up stays as that project's
+// new-session draft — exactly the pre-BUG-310 behaviour (it was in memory then), the
+// text is visible and unsent, and nothing is lost or resurrected after being sent.
+/**
+ * Tolerant read of this tab's drafts object as `{ key: text }`. Accepts the legacy
+ * `{ key: {text} }` object shape too. Returns {} on garbage, null when
+ * sessionStorage itself is unavailable (private mode).
+ */
+function readDraftsStore() {
+  let raw;
+  try { raw = sessionStorage.getItem(DRAFTS_KEY); } catch { return null; }
+  try {
+    const o = JSON.parse(raw ?? '{}');
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(o)) {
+      const text = typeof v === 'string' ? v : (v && typeof v === 'object' && typeof v.text === 'string' ? v.text : '');
+      if (text) out[k] = text;
+    }
+    return out;
+  } catch { return {}; }
+}
+function loadDrafts() {
+  const store = readDraftsStore();
+  if (store) for (const [k, text] of Object.entries(store)) state.drafts.set(k, text);
+  try { localStorage.removeItem(DRAFTS_KEY); } catch { /* best-effort cleanup of the pre-r5 localStorage copy */ }
+}
+/** Best-effort serialize the authoritative Map to this tab's sessionStorage. */
+function mirrorDrafts() {
+  try {
+    // BUG-310 r6 (Break A) — mirror only the drafts small enough to never be the
+    // thing that blows the quota; the Map (and the box) stay the truth for the rest.
+    const o = {};
+    for (const [k, t] of state.drafts) if (t.length <= MIRROR_MAX) o[k] = t;
+    if (Object.keys(o).length) sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(o));
+    else sessionStorage.removeItem(DRAFTS_KEY);
+  } catch {
+    // The write did NOT land. Never leave a stale snapshot behind — it would restore a
+    // sent/cleared/older draft on the next reload. Drop the mirror entirely so the worst
+    // case is "nothing restored", never "wrong text restored" (the box still has it now).
+    try { sessionStorage.removeItem(DRAFTS_KEY); } catch { /* private mode — nothing we can do */ }
+  }
+}
+/** One edit of one key in the authoritative Map — Map surgery ONLY, no mirror. Bounded, LRU by edit. */
+function putDraft(key, text) {
+  state.drafts.delete(key);               // drop any old position (re-inserts land at the end = most recent)
+  if (text) state.drafts.set(key, text);
+  while (state.drafts.size > DRAFTS_MAX) {
+    const oldest = state.drafts.keys().next().value; // first = least recently edited
+    state.drafts.delete(oldest);
+  }
+}
+/** One edit of one key in the authoritative Map, then mirror synchronously. */
+function writeDraft(key, text) {
+  putDraft(key, text);
+  mirrorDrafts();
+}
+/** The user (or app code on their behalf) EDITED `cur`'s composer: record it now. */
 function saveDraft(cur) {
-  const key = draftKey(cur);
+  clearTimeout(draftEditTimer);
+  draftEditTimer = null;
+  const key = draftKeyFor(cur);   // BUG-310 r12 — derived fresh; never a cached key
   if (!key) return;
-  const v = node.prompt.value;
-  if (v) state.drafts.set(key, v); else state.drafts.delete(key);
+  writeDraft(key, node.prompt.value); // the Map now holds the text for key (the mirror is best-effort)
+  boundComposerText = node.prompt.value; // the composer now agrees with what is stored
 }
-/** Put `cur`'s saved draft back into the composer — empty when there is none. */
+/*
+ * BUG-310 r13 — the TYPED-edit path. The in-memory Map write is SYNCHRONOUS, under the
+ * key derived from state.current AT INPUT TIME, so a keystroke's text is always stored
+ * under the view it was typed in. Only the sessionStorage MIRROR is debounced (it copies
+ * the whole Map and needs no key). Before r13 the ENTIRE save was debounced (saveDraft at
+ * +400ms): leaving project A within that window — after openSession's selectProject had
+ * already moved state.current.projectId to B — made the deferred save AND setCurrentView's
+ * flush derive B's key and store A's text under p\0<B> (cross-provider verify 01a22284,
+ * recorded BROKEN; waiting >400ms before switching made it vanish because the timer had
+ * already saved under A). Recording now, keyed now, removes the timing hazard entirely: no
+ * deferred write can derive a key for a view the text never belonged to. boundComposerText
+ * tracks the composer edit-by-edit, so the later flush is a mirror flush, never a second
+ * key-dependent write. A Map.set of a string reference is O(1) — negligible per keystroke
+ * even for a 100k paste, and IME composition input events just re-store the same key.
+ */
+function recordComposerEdit() {
+  const key = draftKeyFor(state.current);
+  if (!key) return;
+  putDraft(key, node.prompt.value);       // synchronous: the Map holds this text under THIS key now
+  boundComposerText = node.prompt.value;  // baseline tracks the composer edit-by-edit
+  mirrorSoon();                           // only the mirror is deferred; the authoritative Map is already current
+}
+/** Debounce ONLY the sessionStorage mirror — a whole-Map copy that needs no key. */
+function mirrorSoon() {
+  clearTimeout(draftEditTimer);
+  draftEditTimer = setTimeout(() => { draftEditTimer = null; mirrorDrafts(); }, 400);
+}
+/**
+ * Leaving `cur` (switch, pagehide): record its composer ONLY if this tab changed it
+ * since it was bound to this view. BUG-310 r12 — the baseline is `boundComposerText`
+ * (what restoreDraft last put in / saveDraft last wrote), NOT the Map: a programmatic
+ * fill (no input event, composer ≠ bound) is still written, a pure switch with no edit
+ * skips the write, and the boot sequence (Map loaded before the composer is restored)
+ * does NOT read an empty composer as a clear-and-wipe of the loaded draft.
+ */
+function flushDraft(cur) {
+  const hadPendingMirror = draftEditTimer != null;
+  if (hadPendingMirror) { clearTimeout(draftEditTimer); draftEditTimer = null; }
+  const key = draftKeyFor(cur);
+  if (!key) return;
+  // BUG-310 r13 — a TYPED edit is ALREADY in the Map (recorded synchronously at input
+  // time) and boundComposerText tracks it, so composer === bound here: there is nothing
+  // key-dependent left to do, only make sure the debounced mirror of that edit has landed.
+  // A PROGRAMMATIC fill that did not record synchronously (a safety net — the known fill
+  // sites now record) is caught by composer !== bound and saved under cur's own derived key.
+  if (node.prompt.value !== boundComposerText) { saveDraft(cur); return; }
+  if (hadPendingMirror) mirrorDrafts();
+}
+/** Put `cur`'s saved draft back into the composer — the Map is the truth; empty when there is none. */
 function restoreDraft(cur) {
-  const key = draftKey(cur);
-  node.prompt.value = (key && state.drafts.get(key)) || '';
+  const key = draftKeyFor(cur);
+  const text = key ? (state.drafts.get(key) || '') : '';
+  node.prompt.value = text;
+  boundComposerText = text; // the dirty-detection baseline for the view now on screen
   autosize();
 }
-
+/*
+ * BUG-310 r17 — the composer must NOT accept input while it is bound to no view.
+ * A view is bound iff draftKeyFor(state.current) is non-null (projectId set). While
+ * it is null — from boot until the first setCurrentView binds a view (a slow session
+ * deep link, e.g. the phone over Tailscale, keeps this window open for seconds), or
+ * any time a binding is null — text the user typed would be recorded under NO key
+ * (recordComposerEdit returns early on a null key) and then clobbered by the first
+ * restoreDraft. Disabling the composer closes that window BY CONSTRUCTION: no unkeyed
+ * text can ever exist. The HTML ships the textarea disabled, so the window is shut
+ * before this script even runs (no enabled-then-disabled flash on the fast path);
+ * this reflects the binding at every view change. `disabled` (not readOnly) so the
+ * element is also untypeable and skipped in the tab order while unbound.
+ */
+function reflectComposerBinding() {
+  const bound = draftKeyFor(state.current) != null;
+  node.prompt.disabled = !bound;
+  node.prompt.placeholder = bound ? 'Message Claude…' : 'Loading…';
+}
+/**
+ * r12 — a pending view (new-session `p\0…` or armed-fork `f\0…`) got a real session
+ * identity: move its draft's Map entry from the old pending key to the new `s\0…` key,
+ * so a follow-up typed during the init window becomes the SESSION's draft and sending
+ * it clears it. Pure Map surgery — no cached key to rebind, because the composer's key
+ * is derived from `state.current` on demand. Moves the key THIS start owns (the born
+ * key, captured at submit) to the real `s\0…` id, whatever prefix it had:
+ *   - `p\0…` (new session) and `f\0…` (armed/sent fork) — the pending→real transition;
+ *   - `s\0<oldId>` (a plain RESUME whose session-init names a DIFFERENT id — BUG-310 r18).
+ *     The real CLI keeps the id on a resume, so oldKey === newKey and this no-ops; but a
+ *     CLI that renames it (the fake CLI; in principle any resume that returns a new id)
+ *     would otherwise STRAND a follow-up typed before init under `s\0<oldId>`, so sending
+ *     it clears only the new key and the text reappears in the old session after a reload.
+ * The `oldKey === newKey` guard above makes the common same-id resume a no-op.
+ */
+function rekeyPendingDraft(oldKey, newKey) {
+  if (!oldKey || !newKey || oldKey === newKey) return;
+  if (!(oldKey.startsWith('p\x00') || oldKey.startsWith('f\x00') || oldKey.startsWith('s\x00')) || !newKey.startsWith('s\x00')) return;
+  const cached = state.drafts.get(oldKey);
+  state.drafts.delete(oldKey);
+  if (cached) state.drafts.set(newKey, cached);
+  mirrorDrafts();
+}
+/**
+ * BUG-310 r10/r12 — THE one place the composer's view changes. Every site that moves
+ * `state.current` to a DIFFERENT conversation routes through here, so the composer can
+ * never keep showing a view that is no longer on screen. Three steps, in order (the
+ * only ordering constraint is flush-before-restore; both read the key via
+ * `draftKeyFor`, derived fresh from the view they are given):
+ *   1. flush the OUTGOING view's draft to its own derived key — only if this tab
+ *      changed it (restoreDraft set the baseline when it was bound);
+ *   2. move `state.current` to the incoming view;
+ *   3. restore the incoming view's draft (empty if none) into the composer.
+ * Before r10 `renderUnresolvedRoute` (a dead/unresolvable link, incl. Back to a
+ * deleted session) reassigned `state.current` with NEITHER a flush NOR a restore, so
+ * the composer stayed showing the previous session's draft and typing/sending there
+ * stored it under the WRONG key (verify 7104a10a). r12 removed the cached `draftBase`
+ * entirely: the key is now derived, so a bare `state.current = …` can no longer
+ * STRAND a binding — but it still SKIPS the flush/restore, which is why view changes
+ * must route through here (openSession, startNew, renderUnresolvedRoute). The ONLY
+ * legitimate identity change that does NOT pass through here is session-init naming a
+ * brand-new/fork/resume id: the key moves but the view does not, so that goes through
+ * `rekeyPendingDraft`.
+ */
+function setCurrentView(cur) {
+  flushDraft(state.current);          // outgoing: state.current.forkPending still keys it to f\0…
+  // BUG-312 — a view change ABANDONS any armed fork. The outgoing fork draft was just
+  // flushed to its f\0 slot (keyed off state.current.forkPending, which travels on the
+  // outgoing object). When the incoming view drops forkPending it can never be mis-keyed
+  // to the fork slot, so clear the module-level forkFrom/forkEncodedDir too, so a later
+  // submit does not fork from an abandoned source.
+  // armFork re-arms AFTER its own openSession, so this never disarms a fork being set up.
+  //
+  // BUG-310 r19 — the fork identity is ONE fact, and a view change must keep ALL of it or
+  // drop ALL of it, never half. forkPending (on the view) keys the composer's fork draft;
+  // state.forkFrom/forkEncodedDir drive submit()'s fork branch. The regression: selectProject
+  // switches projects with `{ ...state.current, projectId }`, which CARRIES forkPending onto
+  // the incoming view — but this clear ran unconditionally, so the composer still showed the
+  // fork draft while forkFrom was null, and Enter sent a plain new session instead of forking.
+  // So clear the module fork fields ONLY when the incoming view actually drops forkPending;
+  // when forkPending travels, the whole fork identity travels with it (forkFrom always equals
+  // forkPending, so a carried forkPending keeps the correct source).
+  if (!cur.forkPending) { state.forkFrom = null; state.forkEncodedDir = null; }
+  state.current = freezeView(cur);    // BUG-310 r15 — see freezeView: the view is immutable, so a missed in-place mutation THROWS instead of silently mis-keying the composer
+  restoreDraft(state.current);
+  reflectComposerBinding();           // BUG-310 r17 — a bound view enables the composer; an unbound one (projectId null) keeps it disabled
+}
+/*
+ * BUG-310 r15 — `state.current` is IMMUTABLE. It was bypassed THREE times (r9
+ * renderUnresolvedRoute, r10 armFork, r15 selectProject): each changed the view's
+ * identity in place without routing through setCurrentView, so the composer stayed
+ * bound to a view no longer on screen and a draft was mis-keyed, duplicated, or
+ * resurrected after a send. Patching each call site failed three times, so the view
+ * is now frozen at EVERY assignment. The ONLY ways to change it:
+ *   - setCurrentView(next)   — a VIEW change: flush the outgoing draft, swap, restore.
+ *   - rebindViewIdentity(p)  — session-init ONLY: the SAME conversation gains/changes
+ *                              its real id (sessionId/encodedDir/forkPending). The view
+ *                              does not change, so NO flush/restore — the draft MOVE is
+ *                              rekeyPendingDraft's job. projectId may never change here.
+ *   - setViewMeta(p)         — title/closed ONLY: non-identity metadata of the view on
+ *                              screen. No flush/restore (the draft key is unchanged).
+ * Any other write (`state.current.X = …`, Object.assign, delete) now throws in this
+ * strict-mode module — a missed mutation surfaces loudly at its source instead of
+ * silently corrupting a draft key three rounds later.
+ */
+function freezeView(v) { return Object.freeze(v); }
+function rebindViewIdentity(partial) {
+  if ('projectId' in partial) throw new Error('rebindViewIdentity must not change projectId — a project move is a VIEW change (setCurrentView)');
+  state.current = freezeView({ ...state.current, ...partial });
+}
+function setViewMeta(partial) {
+  for (const k of Object.keys(partial)) {
+    if (k !== 'title' && k !== 'closed') throw new Error(`setViewMeta: '${k}' is not a view-meta field (identity moves go through setCurrentView)`);
+  }
+  state.current = freezeView({ ...state.current, ...partial });
+}
 function resetTranscript() {
   clear(node.panes);
   /*
@@ -5009,6 +6007,35 @@ function resetTranscript() {
   showThread('main');
   renderStrip();
   node.jump.hidden = true;
+  /*
+   * FEAT-126 r19 — THE chokepoint for the "Your requests" rail. Every session /
+   * view boundary and every in-place transcript reset passes through here (the
+   * same single-chokepoint guarantee the queue binding below relies on), so the
+   * rail's requests view is cleared and refetched HERE, once, rather than at each
+   * entry point: openSession (switch within a project — finding 1), startNew
+   * (finding 2), viewAgent's transcript-changing paths, fork, delete→reopen,
+   * project switch, the reconnect/fresh-start re-take and the unresolved-route
+   * reset ALL land here, so none can forget. The outgoing session's request +
+   * answer bindings must never show under the incoming view: drop them, paint the
+   * (empty-state) rail now over the just-cleared pane, and refetch for whatever
+   * session is current — null sid (a brand-new session) ⇒ refreshRequests renders
+   * the empty state. refreshRequests reads the displayed session through
+   * requestsSessionId() and discards a response whose session left the screen
+   * while the fetch was in flight (`sid !== requestsSessionId()`), so a fast
+   * A→B→A can never strand A's rows under B.
+   *
+   * FEAT-126 r21 — this chokepoint does NOT clear state.stationSessionId: that
+   * field belongs to the session lifecycle (openSession/startNew clear it on a
+   * switch; the `start` ack sets it), not to the rail. The rail names its session
+   * through requestsSessionId(), which prefers the freshly-set sdk/current id, so
+   * it stays correct without the rail reaching into a lifecycle field.
+   */
+  state.requests = [];
+  state.requestAnswers = [];
+  state.requestUserMessages = [];
+  reqNetShown = REQ_NET_CAP; // FEAT-126 r25 — a new session opens the net at the newest page
+  renderRailRequests();
+  void refreshRequests();
   /*
    * BUG-150 (ARCH-010) — the queue↔session binding is DECLARED here, once.
    * resetTranscript is the single function every session boundary AND every
@@ -6240,8 +7267,7 @@ function paintComposerFor(th) {
     node.frozen.hidden = !frozen;
     node.historyBar.hidden = frozen || !gap;
     if (frozen) paintFrozenBar(frozenFork ? state.pendingFork : null);
-    node.prompt.placeholder = 'Message Claude…';
-    node.prompt.disabled = false;
+    reflectComposerBinding(); // BUG-310 r17 — enable only when a view is bound (never while projectId is null)
     return;
   }
   node.frozen.hidden = true;
@@ -6850,7 +7876,7 @@ node.usageBtn.addEventListener('click', (e) => {
  * Claude Code writes slash commands and their output into the log as XML-ish
  * wrappers. They are machinery, not conversation — a mono caption, not a bubble.
  */
-const CMD_WRAPPER = /^\s*<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>/;
+// CMD_WRAPPER is imported from ./lib/injected-text.js (FEAT-211 single owner).
 
 function commandCaption(text) {
   if (!CMD_WRAPPER.test(text)) return null;
@@ -6876,7 +7902,7 @@ function commandCaption(text) {
  * a system caption naming the real cause instead; a genuine user stop (no
  * flag) still renders as the user's own bubble, so the honest case is intact.
  */
-const INTERRUPT_MARKER_RX = /^\s*\[Request interrupted by user( for tool use)?\]\s*$/;
+// INTERRUPT_MARKER_RX is imported from ./lib/injected-text.js (FEAT-211 single owner).
 const SHUTDOWN_BREAK_TEXT = '[Turn interrupted — the server restarted or shut down mid-turn, not a user stop; the thread resumed from its saved transcript]';
 function shutdownBreakCaption(m, text) {
   if (m.interruptedByShutdown !== true || !INTERRUPT_MARKER_RX.test(text)) return null;
@@ -6884,76 +7910,17 @@ function shutdownBreakCaption(m, text) {
 }
 
 /*
- * BUG-067 — harness-injected user-role lines are NOT the user's words. When a
- * background agent finishes, the "[station] While you were away…" briefing
- * fires (FEAT-057), or a <system-reminder>/<task-notification> is injected, the
- * CLI writes it into the transcript as a role:user entry. Rendering that as a
- * user bubble puts a wall of XML in the user's mouth (the reported symptom).
- *
- * We recognise these by their KNOWN sentinels, matched ONLY at position 0 of
- * the left-trimmed text — so a real user message that merely QUOTES
- * "<task-notification>" (or any sentinel) mid-sentence never matches and keeps
- * its bubble. Leading whitespace is tolerated (the CLI sometimes prefixes a
- * newline) because that does not change authorship; anything before the
- * sentinel means a human wrote around it, which is a real message.
+ * BUG-067 / BUG-168 — harness-injected user-role lines are NOT the user's words.
+ * When a background agent finishes, the "[station] While you were away…" briefing
+ * fires (FEAT-057), or a <system-reminder>/<task-notification> is injected, the CLI
+ * writes it into the transcript as a role:user entry; and the server PREPENDS such
+ * a briefing (plus, on the first turn, the board snapshot) to the user's typed
+ * prompt in ONE role:user entry. The sentinels, the terminator literal, and the
+ * injected-prefix split all live in ONE shared module (public/lib/injected-text.js)
+ * that the server search predicate imports too (ARCH-010): `harnessPrefixSplit`
+ * returns { injected, body } with the human's own words peeled off the prefix.
+ * harnessNotice wraps it with the collapsed one-liner, a render-only concern.
  */
-const HARNESS_SENTINELS = [
-  '[SYSTEM NOTIFICATION - NOT USER INPUT]',
-  '<task-notification>',
-  '<system-reminder>',
-  '[station]',
-];
-
-/*
- * BUG-168 — the server (#withBriefing, src/server/agent-bridge.ts) PREPENDS a
- * "[station] While you were away…" briefing (and, on the first turn, the board
- * snapshot) to the user's typed prompt and the CLI writes ONE role:user entry:
- * injected text first, human's words last. Without a boundary the whole entry was
- * swallowed into the collapsed notice chip and the human's own sentence vanished
- * on any re-read. The server now terminates the injected prefix with this exact
- * sentinel; we split on it, collapse the prefix into the chip, and render the
- * REMAINDER as the normal user bubble (the FEAT-072 queuedCaption peel pattern).
- * Keep this literal byte-identical with the server's BRIEFING_TERMINATOR (the two
- * cannot share a module — the client is a browser file).
- */
-const BRIEFING_TERMINATOR = '⟦STATION-BRIEFING-END⟧';
-/* The known tail line of BOTH briefing kinds (takeBriefing + boardAnswerBriefing),
- * used only to split LEGACY entries written before the terminator existed. */
-const LEGACY_BRIEF_TAIL = '[station] This is a server-recorded fact';
-/* The first-turn board snapshot (FEAT-113) head + the `---` rule the server joins
- * it to the user's prompt with — the legacy first-turn boundary. */
-const BOARD_SNAPSHOT_HEAD = '# Project state (live board snapshot)';
-const BOARD_SNAPSHOT_SEP = '\n\n---\n\n';
-
-/**
- * LEGACY split: entries written before BRIEFING_TERMINATOR existed carry no
- * boundary marker, so recover the user's words heuristically from the KNOWN
- * briefing shape. Returns { prefix, body } when the boundary is found CONFIDENTLY,
- * or null to fall back to collapsing the whole entry (never guess a boundary and
- * risk rendering briefing text as the user's words). `t` is left-trimmed.
- */
-function legacyBriefingSplit(t) {
-  const tailStart = t.lastIndexOf(LEGACY_BRIEF_TAIL);
-  if (tailStart < 0) return null; // not a [station] briefing (e.g. a bare notification) → collapse whole
-  const nl = t.indexOf('\n', tailStart);
-  const afterTail = nl < 0 ? t.length : nl; // through the end of the tail line
-  const rest = t.slice(afterTail).replace(/^\s+/, '');
-  if (!rest) return { prefix: t.slice(0, afterTail), body: '' }; // pure briefing, no user words
-  if (rest.startsWith(BOARD_SNAPSHOT_HEAD)) {
-    // First-turn: a board snapshot sits between the briefing and the user's words,
-    // joined by the `---` rule. The board snapshot itself contains no `---`, so the
-    // FIRST separator after the snapshot head is the true boundary.
-    const sepInRest = rest.indexOf(BOARD_SNAPSHOT_SEP);
-    if (sepInRest < 0) return null; // board snapshot but no separator → can't split confidently
-    const body = rest.slice(sepInRest + BOARD_SNAPSHOT_SEP.length).replace(/^\s+/, '');
-    if (!body) return null; // separator but nothing after it → don't guess
-    // Prefix = everything before the user's words (briefing tail + board snapshot).
-    const boundary = t.length - (rest.length - sepInRest);
-    return { prefix: t.slice(0, boundary).replace(/\s+$/, ''), body };
-  }
-  // Follow-up turn: the user's words follow the briefing tail directly.
-  return { prefix: t.slice(0, afterTail), body: rest };
-}
 
 /**
  * Detect a harness notice. Returns { one, full, body } or null for a real message.
@@ -6961,21 +7928,9 @@ function legacyBriefingSplit(t) {
  * when the entry is a pure briefing with no user prompt.
  */
 function harnessNotice(text) {
-  if (typeof text !== 'string') return null;
-  const t = text.replace(/^\s+/, '');
-  if (!HARNESS_SENTINELS.some((s) => t.startsWith(s))) return null;
-  // New format: the injected prefix is terminated by an explicit sentinel; peel it.
-  const term = t.indexOf(BRIEFING_TERMINATOR);
-  if (term >= 0) {
-    const prefix = t.slice(0, term).replace(/\s+$/, '');
-    const body = t.slice(term + BRIEFING_TERMINATOR.length).replace(/^\s+/, '');
-    return { one: harnessOneLiner(prefix), full: prefix, body };
-  }
-  // Legacy entry (pre-terminator): recover the user's words heuristically, or
-  // collapse the whole entry when the boundary is not confidently found.
-  const split = legacyBriefingSplit(t);
-  if (split) return { one: harnessOneLiner(split.prefix), full: split.prefix, body: split.body };
-  return { one: harnessOneLiner(t), full: text, body: '' };
+  const split = harnessPrefixSplit(text);
+  if (!split) return null;
+  return { one: harnessOneLiner(split.injected), full: split.injected, body: split.body };
 }
 
 /** Best-effort one-liner for the collapsed notice; parses task-notification. */
@@ -7154,6 +8109,29 @@ function cssEscape(s) {
   return String(s).replace(/["\\\]]/g, '\\$&');
 }
 
+/**
+ * FEAT-191 §4 — the per-ticket git FLOW a session of this shape maps to under the
+ * branch-mode pilot, derived from provider + isolation (the SAME rule the host
+ * applies at a ticket's first lane): a Claude direct lane is "branch flow"; a
+ * container or Codex lane is legacy and names WHY ("legacy flow — container/Codex");
+ * any other legacy shape is just "legacy flow". Subtle, meta-line text — not a loud
+ * badge. The live ground truth is the host's branch binding (branch-binding-store);
+ * this label is a shape-derived indicator, not the binding itself.
+ */
+function sessionFlowLabel(provider, isolation) {
+  const prov = String(provider || '').toLowerCase();
+  const iso = String(isolation || '').toLowerCase();
+  // No provider recorded → we cannot derive a flow; assert nothing (the bit is
+  // dropped from the meta line) rather than falsely claim "legacy".
+  if (!prov) return null;
+  const isContainer = iso === 'container';
+  const isCodex = prov === 'openai' || prov === 'codex';
+  const isClaude = prov === 'anthropic' || prov === 'claude';
+  if (isClaude && !isContainer) return 'branch flow';
+  if (isContainer || isCodex) return 'legacy flow — container/Codex';
+  return 'legacy flow';
+}
+
 async function mountSessionConfigCard(th, sess, scope) {
   let rec = null;
   try { rec = await api.sessionConfig(sess.sessionId); } catch { rec = null; }
@@ -7190,11 +8168,16 @@ async function mountSessionConfigCard(th, sess, scope) {
 
   const body = el('div', { class: 'sc-body', hidden: true });
   // Meta line: the facts that are single values, not sources.
+  // FEAT-191 §4 — the per-ticket git FLOW a session of this shape maps to under
+  // the branch-mode pilot. Derived from the record's provider/isolation (ARCH-010:
+  // a Codex/container lane is legacy, a Claude direct lane is branch); it is the
+  // same rule the host applies when it decides a ticket's flow at its first lane.
   const metaBits = [
     rec.model ? `model ${rec.model}` : null,
     rec.provider ? `provider ${rec.provider}` : null,
     rec.isolation ? `isolation ${rec.isolation}` : null,
     `prompt ${rec.mode}`,
+    sessionFlowLabel(rec.provider, rec.isolation),
   ].filter(Boolean);
   body.append(el('div', { class: 'sc-meta', text: metaBits.join('  ·  ') }));
 
@@ -7271,15 +8254,9 @@ function toggleSessCfg(card, head, body) {
  * markdown link, a code snippet, "[queued for review]") never matches, because
  * none of those carry that phrasing.
  */
-const QUEUED_META_RX = /composed while the previous response|queued\b[^\]]*\bago\b/i;
-function queuedCaption(text) {
-  if (typeof text !== 'string') return null;
-  const m = /^\s*\[([^\]]{1,400})\]/.exec(text);
-  if (!m) return null;
-  if (!QUEUED_META_RX.test(m[1])) return null;
-  const body = text.slice(m[0].length).replace(/^\s+/, '');
-  return { caption: m[1].trim(), body };
-}
+// The queued-metadata split now lives in the shared ./lib/injected-text.js
+// (FEAT-211 single owner), so from:me search peels EXACTLY what this caption does.
+const queuedCaption = queuedFramingSplit;
 
 /**
  * The dim queued-metadata caption: a small, right-aligned mono line that sits
@@ -7404,6 +8381,9 @@ function renderMessages(th, messages) {
       // FEAT-126 Step 4 — stamp the server-generated message uuid so a request's
       // declared `source` can deep-link to the exact message that opened it.
       if (n && typeof m.uuid === 'string' && m.uuid) n.dataset.uuid = m.uuid;
+      // FEAT-197 r4 — the server serves each user message WITH its sender (`from`);
+      // the caption is painted from the message itself, never asked for or cached.
+      if (n && m.role === 'user' && m.from && n.classList?.contains('you')) markSender(n, m.from);
       return n;
     };
     for (const b of useful) renderBlockEntry(th, m, b, mark);
@@ -7613,22 +8593,24 @@ async function openSession(p, sess, opts = {}) {
   // FEAT-171 — opening a session (from the drawer, the finder, a route…) puts
   // the phone drawer away so the conversation is what the user sees.
   if (node.win.classList.contains('nav-open')) setNavOpen(false);
-  // BUG-083 — keep the outgoing session's unsent draft before state.current is
-  // reassigned below, so it can be restored if the user returns here.
-  saveDraft(state.current);
   selectProject(p.id, { quiet: true });
   // Opening a session restores ITS OWN armed overrides (skip/plan/model) and
   // nothing else's — a reload must not silently disarm what the user enabled
   // for this session, and a DIFFERENT session must never inherit it.
   restoreOverrides(sess.encodedDir, sess.sessionId);
-  state.current = {
+  // BUG-083 / BUG-310 r10/r12 — the composer's view changes here: flush the outgoing
+  // session's unsent draft to its own key, bind to this session, and restore its
+  // draft (empty if none). The ONE binder (setCurrentView). flushDraft derives the
+  // outgoing key from the view it is handed (still the old state.current), so
+  // selectProject's projectId move above cannot misdirect it.
+  setCurrentView({
     projectId: p.id,
     encodedDir: sess.encodedDir,
     sessionId: sess.sessionId,
     title: rowTitle(sess),
     os: sess.os,
     closed: api.closedOf(sess), // FEAT-168 — drives the crown Close/Reopen control
-  };
+  });
   // BUG-255 r2 — the account indicator for THIS session renders only the server's
   // declared fact; until it arrives (the transcript tail carries it; this re-read
   // races it, newest rev wins) the indicator says "checking…", never a guess from
@@ -7646,6 +8628,8 @@ async function openSession(p, sess, opts = {}) {
   // FEAT-126 — the outgoing session's request bindings must never show under the
   // incoming one; cleared here, refetched once this session's id is known.
   state.requests = [];
+  state.requestAnswers = []; // …and its answer bindings (Questions half)
+  state.requestUserMessages = []; // …and the net's user-message records (r23)
   state.autonomous = { autonomous: false, maxTurns: null, turnsDone: 0, remaining: null, stopReason: null };
   // A newly-opened session starts from a clean status slate — none of the
   // PREVIOUS session's error/detached/reconnecting flags may leak into it.
@@ -7672,7 +8656,8 @@ async function openSession(p, sess, opts = {}) {
   // is still loading is filed under the right key instead of vanishing into the
   // tab's heap. (BUG-217 round 5: and the server's outbox for it is asked for.)
   resetTranscript();
-  restoreDraft(state.current); // BUG-083 — this session's own saved draft (empty if none)
+  // BUG-310 r10 — the draft was already bound + restored by setCurrentView above
+  // (resetTranscript does not touch the composer); no separate restoreDraft here.
   // BUG-087 — capture the transcript-pane scope AFTER resetTranscript bumped it.
   // If the user opens another session before this one's transcript fetch lands,
   // that next open bumps txScope again and the awaited answer below is dropped —
@@ -7775,6 +8760,33 @@ async function openSession(p, sess, opts = {}) {
     // external terminal this tab only follows)? Decided BEFORE the agent
     // summary, because a live session must not get one dumped into its tail.
     const liveRec = await liveRecordFor(sess.sessionId);
+
+    /*
+     * BUG-313 — the LIVENESS-INDEPENDENT read (plan finding 5). liveRecordFor /
+     * noteFollowPerm only sees a session still in the time-windowed live list; a
+     * session idle beyond that window has NO live row, so a second device would
+     * fall back to the project default for a session armed to skip prompts. Read
+     * the sealed per-session record directly and seed followPerm from it when the
+     * live list did not already answer for this session. An attached tab
+     * (state.live) owns the truer effective-config and is left alone.
+     */
+    if (!state.live && state.followPerm?.sessionId !== sess.sessionId) {
+      try {
+        const s = await api.getSessionSettings(sess.sessionId);
+        const rec = s && s.record;
+        if (rec && typeof rec.permissionMode === 'string') {
+          // Through the ONE writer. If the user navigated away OR the tab attached to the
+          // live stream during the await, its on-screen-session / resync-live guards drop
+          // this seed instead of painting a stale mode (BUG-313 r9 TOCTOU).
+          ingestPermRecord(sess.sessionId, {
+            mode: rec.permissionMode,
+            source: 'session-record',
+            pendingNextTurn: null,
+            rev: Number.isInteger(rec.rev) ? rec.rev : null,
+          }, 'session-record', { resync: true });
+        }
+      } catch { /* older server / no route — fall back to today's behaviour */ }
+    }
 
     /*
      * The recorded-agents "N agents ran in this session" stack hangs off the
@@ -7977,11 +8989,23 @@ async function openHistoryWindow(th, sess, at, total, frozen) {
 
 function selectProject(id, { quiet = false } = {}) {
   if (state.current.projectId !== id) {
-    state.current.projectId = id;
-    // BUG-198 — the override bag is NOT cleared here: it belongs to the session
-    // open in the dock (overridesOwner), which a sidebar selection does not change.
-    // Transitions that DO change the session reset it themselves (restoreOverrides,
-    // startNew, armFork, the dead-link route).
+    // BUG-310 r15 — a project switch IS a composer-view change: on a pending-new view
+    // its draft key is p\0<project>, so moving projectId moves WHICH draft the composer
+    // is bound to. Route through THE binder (setCurrentView) so the outgoing project's
+    // half-typed message is flushed to p\0<old> and the incoming project's own pending
+    // draft restored. A bare in-place `state.current.projectId = id` was the THIRD
+    // bypass of setCurrentView (after r9 renderUnresolvedRoute and r10 armFork): a
+    // header click mid-compose re-keyed the composer to p\0<new> with NO flush/restore,
+    // so the text sent cleared only p\0<new> and reappeared as the old project's draft,
+    // came back after a clear, or duplicated across both keys (verify 1a79bf00). The
+    // view is frozen now, so the in-place write is not merely wrong — it throws.
+    // BUG-198 — the override bag is NOT cleared here: it belongs to the session open in
+    // the dock (overridesOwner), which a sidebar selection does not change. Transitions
+    // that DO change the session reset it themselves (restoreOverrides, startNew,
+    // armFork, the dead-link route). setCurrentView keeps the session identity fields
+    // (sessionId/encodedDir) as-is when only projectId moves, so a bare browse of a
+    // foreign project leaves the docked session's own key — and draft — untouched.
+    setCurrentView({ ...state.current, projectId: id });
   }
   paintCrown();
   void refreshRail();
@@ -8134,16 +9158,71 @@ async function refreshOutcomes() {
  * applySnapshot without a refetch. `null` from the API means the route is absent
  * (older server): the section stays hidden and the rail is exactly as before.
  */
+/**
+ * FEAT-126 r20 — THE one owner of the session id the "Your requests" rail is
+ * displaying. The binding store resolves a request by any of the session's ids
+ * (station, sdk, durable — src/server/index.ts `listForIds([sid, s.id,
+ * s.sdkSessionId])`), so which of these refreshRequests fetches by does not
+ * change WHICH rows come back; it only has to name the session on screen. Every
+ * caller (the rail poll, the chokepoint, the fork/new-session re-fetch, the
+ * start ack) reads the id through here, so "the session this fetch is for" and
+ * "the session displayed when it lands" are computed the SAME way — the identity
+ * guard below can therefore drop any response whose session left the screen
+ * while it was in flight, on every path, including ones that never route through
+ * resetTranscript (the fork/session-init hole r19 found).
+ *
+ * FEAT-126 r21 — the sdk id is read FIRST, ahead of the station id. session-init
+ * sets sdkSessionId to the NEW identity (a fork's new id, a new session's first
+ * id) synchronously, but the station id for that identity arrives only later, on
+ * the `start` ack (src/server/index.ts emits session-init via onEvent DURING
+ * startSession, the ack in its .then AFTER — so for the real engine session-init
+ * precedes the ack). Between the two, stationSessionId still names the SOURCE
+ * session; reading it first would make the fork's refetch target the source and
+ * let its guard pass a stale source response. Reading the freshly-set sdk id
+ * first names the session actually on screen on every ordering, so the guard
+ * drops any source fetch still in flight. stationSessionId stays only as the
+ * pre-init fallback (the ack-first fake-engine window, where sdk id is not set
+ * yet). Which id the store is keyed by never changes WHICH rows come back — it
+ * resolves by all of them — so this reorder only picks the FRESH name.
+ */
+function requestsSessionId() {
+  return state.sdkSessionId || state.stationSessionId || state.current.sessionId;
+}
+
 async function refreshRequests() {
   if (state.caps.requests === false) return;
-  const sid = state.stationSessionId || state.sdkSessionId || state.current.sessionId;
-  if (!sid) { state.requests = []; renderRailRequests(); return; }
-  let list;
-  try { list = await api.sessionRequests(sid); }
+  const sid = requestsSessionId();
+  if (!sid) { state.requests = []; state.requestAnswers = []; state.requestUserMessages = []; renderRailRequests(); return; }
+  let res;
+  // FEAT-126 r24 — no `?dir=`: the server derives the transcript store from the
+  // session it owns and the net reads a server-owned typed-send store (Item 2).
+  try { res = await api.sessionRequests(sid); }
   catch { return; /* transient — keep the last honest answer */ }
-  if (list === null) { state.caps.requests = false; return; } // older server — degrade to today's rail
+  // FEAT-126 r20 — the structural paint guard: compare the session this fetch was
+  // FIRED FOR (`sid`) against the session DISPLAYED now (re-read through the same
+  // single owner). A mismatch means a session boundary moved under us while the
+  // fetch was in flight — a fork/session-init identity change, an A→B switch, a
+  // startNew — and these rows belong to a session no longer on screen. Drop them.
+  // This replaces the r19 txScope token (which only the resetTranscript paths
+  // bumped, so the fork path slipped past it): reading the displayed id itself
+  // holds for EVERY path, listed or not. A same-session reset leaves the id
+  // unchanged, so a response fired just before it still paints — correctly, as it
+  // carries that same session's rows (the txScope guard it replaces added nothing
+  // the identity check does not already cover for this rail).
+  if (sid !== requestsSessionId()) return;
+  if (res === null) { state.caps.requests = false; return; } // older server — degrade to today's rail
   state.caps.requests = true;
-  state.requests = list;
+  // FEAT-126 — the endpoint now returns BOTH the request bindings and the answer
+  // bindings (Questions half). Neither carries status; the rail joins live.
+  state.requests = res.requests;
+  state.requestAnswers = res.answers;
+  // FEAT-126 r23 — the "not sorted yet" net source: the session's typed
+  // user-message records (uuid-owned), independent of the DOM window.
+  state.requestUserMessages = res.userMessages ?? [];
+  // FEAT-126 r25 — sends the SERVER store pruned at write (normally 0). These no
+  // longer exist to list; the net surfaces them as a "+N older not shown" note so
+  // the count is honest even when the oldest sends have aged out of the store.
+  state.requestUserMessagesOmitted = Number.isFinite(res.userMessagesOmitted) ? res.userMessagesOmitted : 0;
   renderRailRequests();
 }
 
@@ -9614,14 +10693,133 @@ function renderRailSummary() {
  * go stale. Reads state directly so both renderRail and applySnapshot can repaint
  * it the instant either the board or the running snapshot changes.
  */
+/* FEAT-126 Questions half — the per-DEVICE "seen" fact (spec §3). Whether the user
+ * has opened a question's answer on THIS device is not a shared truth and must not
+ * round-trip to a server store, so it lives in localStorage, bucketed by session and
+ * keyed by seenKey(reqId, answer) (which folds the answer's updatedAt, so a
+ * re-declared answer reverts to answered-new). */
+const REQ_SEEN_KEY = 'cs.reqSeen';
+function seenBucket() {
+  // Prefer the DURABLE sdk id so "seen" survives a server restart (Part 1 identity).
+  return state.sdkSessionId || state.stationSessionId || state.current.sessionId || '';
+}
+function loadReqSeen(bucket) {
+  try {
+    const all = JSON.parse(localStorage.getItem(REQ_SEEN_KEY) ?? '{}');
+    return new Set(Array.isArray(all[bucket]) ? all[bucket] : []);
+  } catch { return new Set(); }
+}
+function markReqSeen(bucket, key) {
+  if (!bucket || !key) return false;
+  try {
+    const all = JSON.parse(localStorage.getItem(REQ_SEEN_KEY) ?? '{}');
+    const set = new Set(Array.isArray(all[bucket]) ? all[bucket] : []);
+    if (set.has(key)) return false;
+    set.add(key);
+    all[bucket] = [...set];
+    localStorage.setItem(REQ_SEEN_KEY, JSON.stringify(all));
+    return true;
+  } catch { return false; }
+}
+
+/* FEAT-126 r23 — classify ONE raw user-message record for the "not sorted" net.
+ * Returns the user's own typed words, or `null` when the record is injected/harness
+ * content (not something the user typed). This mirrors renderBlockEntry's user/text
+ * path exactly — it REUSES the same render peel functions (commandCaption's wrapper
+ * test, the interrupt marker, harnessNotice, queuedCaption) so the net lists what
+ * the transcript renders as the user's OWN bubbles, never a second classifier that
+ * could disagree. Two things the renderer peels into a chip the DOM-reading net
+ * missed only because it read the already-peeled `<p>`: the auto-injected board
+ * snapshot (a `# Project state …` entry the agent never asked for) and a briefing
+ * whose peeled body IS a board snapshot — both excluded here as injected context. */
+function netBubbleText(raw) {
+  if (typeof raw !== 'string') return null;
+  const t = raw.replace(/^\s+/, '');
+  if (!t) return null;
+  // command captions + interrupt markers render as captions, not user bubbles.
+  if (CMD_WRAPPER.test(t)) return null;
+  if (INTERRUPT_MARKER_RX.test(t)) return null;
+  let body = raw;
+  const notice = harnessNotice(raw);
+  if (notice) {
+    if (!notice.body) return null; // pure briefing/notification — no user words
+    body = notice.body;
+  } else {
+    const q = queuedCaption(raw);
+    if (q) { if (!q.body) return null; body = q.body; }
+  }
+  // Auto-injected board snapshot (launch/first-turn context the user never typed).
+  // BUG-288/FEAT-211: a board-ONLY first turn glues the user's typed prompt below the
+  // snapshot (after USER_MESSAGE_BOUNDARY, or the legacy `---` rule). Peel the snapshot
+  // head and keep that typed tail so the net lists the user's FIRST message; return
+  // null only for a pure snapshot with no prompt (same shared split as from:me).
+  while (isBoardSnapshot(body)) {       // loop: a first turn can stack the snapshot (IV cc6dbfa6)
+    const snap = boardSnapshotSplit(body);
+    if (!snap || !snap.body) return null;
+    body = snap.body;
+  }
+  return body;
+}
+
+/* FEAT-126 Questions half — the "not sorted yet" net (spec §4). A typed user
+ * message the agent has NOT turned into any declared request is an UN-OWNED gap,
+ * reported honestly (no fabricated state, ARCH-010 intact). r23: the net reads the
+ * session's user-message RECORDS (`state.requestUserMessages`, uuid-owned, served
+ * by the /requests endpoint from the transcript) — NOT the rendered DOM. The DOM
+ * only ever holds the ~40-message tail window, so a typed message older than it was
+ * invisible and the net rendered empty on exactly the long orchestrator sessions it
+ * exists to serve (the live symptom: the one typed message sat at transcript entry
+ * 59 of 286). Each record is peeled by `netBubbleText` (injected/harness content
+ * dropped) and handed to the PURE `netNotSorted`, which keeps only the uuids NOT in
+ * the declared-request `source` set — an ID-SET DIFFERENCE. Paged for display (the
+ * WA sidebar-cap lesson) with the true total in the head and a "show older" control
+ * that pages back through the rest — the server ships ALL unsorted sends (r25 item 1
+ * removed the silent `.slice(-300)`), so the count is whole and nothing is dropped. */
+const REQ_NET_CAP = 6;
+// FEAT-126 r25 — the net PAGES: the newest `reqNetShown` rows are shown (starting at
+// one REQ_NET_CAP page), and the head's "show older" control reveals the next older
+// page (another REQ_NET_CAP) until the whole record-backed list is visible. View-local,
+// reset on each session switch (resetTranscript) so a new session opens at the newest
+// page. (Replaces r23's binary expand-all, which jumped a long net to its full height.)
+let reqNetShown = REQ_NET_CAP;
+function collectNotSorted() {
+  const bubbles = [];
+  for (const m of state.requestUserMessages ?? []) {
+    const text = netBubbleText(m?.text ?? '');
+    if (text === null) continue; // injected/harness content — not the user's words
+    bubbles.push({ uuid: m?.uuid || null, text });
+  }
+  return netNotSorted(state.requests ?? [], bubbles);
+}
+
 function renderRailRequests() {
   const host = node.railRequests;
   if (!host) return;
+  // FEAT-126 Questions half — the answer join + the per-device seen-set + the net.
+  const answers = state.requestAnswers ?? [];
+  const seen = loadReqSeen(seenBucket());
+  const net = collectNotSorted();
+  // FEAT-126 r25 — show the NEWEST `reqNetShown` rows (net.rows is chronological, so
+  // the newest are the TAIL). "show older" raises reqNetShown by a page. Clamp so a
+  // shrunken net (sends got declared and left the set) never shows a stale page count.
+  const netShown = Math.min(Math.max(reqNetShown, REQ_NET_CAP), Math.max(net.rows.length, REQ_NET_CAP));
+  const netRows = net.rows.slice(Math.max(0, net.rows.length - netShown));
+  const netOmitted = state.requestUserMessagesOmitted ?? 0;
   // FEAT-153 r4 — the requests join is recomputed every repaint by design; gate the
   // clear()+rebuild so an unchanged poll (same bindings, same board statuses, same
   // running lanes) produces no DOM churn. Captures every input the join reads.
   const rqSig = JSON.stringify([
     state.requests ?? [],
+    // FEAT-126 Questions half — answers, the seen-set, and the net are join inputs:
+    // a new/changed answer, a click that marks a question seen, or a newly-loaded
+    // unsorted user message must each repaint. Captured so the gate below sees them.
+    answers.map((a) => [a.reqId, a.summary, a.updatedAt]),
+    [...seen].sort(),
+    netRows.map((n) => [n.anchor, n.text]),
+    net.total,
+    netShown, // FEAT-126 r25 — the "show older" page count repaints the net group
+    netOmitted, // FEAT-126 r25 — the write-pruned "older not shown" tail count
+
     (state.board?.needsYou ?? []).map((x) => [x.id, x.status]),
     (state.board?.queued ?? []).map((x) => [x.id, x.status]),
     (state.board?.inflight ?? []).map((x) => [x.id, x.status]),
@@ -9654,36 +10852,38 @@ function renderRailRequests() {
       const t = node.railNeeds;
       if (t && !t.hidden) t.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     },
-    // Step 4 — jump to the user message that opened this request.
-    onSource: (source) => goToSource(source),
+    // FEAT-126 Questions half — the answer join, the seen-set, and the net.
+    // r25 — `notSortedOmitted` is the write-pruned tail the store can no longer list.
+    answers, seen, notSorted: netRows, notSortedTotal: net.total, notSortedOmitted: netOmitted,
+    // FEAT-126 r25 — "show older" pages back through the net a page at a time. Null
+    // when every row is already shown (the newest page already reaches the oldest row);
+    // write-pruned `omitted` rows no longer exist, so they are never a "show older" target.
+    onNetShowOlder: (netRows.length < net.rows.length)
+      ? () => { reqNetShown = netShown + REQ_NET_CAP; renderRailRequests(); }
+      : null,
+    // FEAT-126 round-18 — the jump feature is removed (the ⤴ controls repeatedly
+    // broke, rounds 13–17; property (c) rescoped to NO-JUMP). A click on an answered
+    // question row still MARKS IT SEEN — the seen fact moved off the deleted jump
+    // click onto a plain row click (a user click owns `seen`, spec §3). Marking
+    // changes the seen-set, so the next repaint flips the row answered-new→seen.
+    onSeen: (q) => {
+      if (q.answer) markReqSeen(seenBucket(), reqSeenKey(q.id, q.answer));
+      renderRailRequests();
+    },
   });
 }
 
-/**
- * FEAT-126 Step 4 — jump to the message that opened a request. The orchestrator
- * declares `source`; a transcript entry carries a server-generated `uuid`
- * (orchard-transcripts.ts) which the user renderer stamps as `data-uuid`, so an
- * exact uuid match scrolls precisely. Because the orchestrator rarely holds that
- * server uuid, we ALSO accept a short quote: the first user bubble whose text
- * contains `source` wins. No match on screen → a quiet no-op (the window renderer
- * may not have this message loaded); never an error, never a wrong jump.
- */
-function goToSource(source) {
-  const s = String(source ?? '').trim();
-  if (!s) return;
-  const pane = node.panes ?? document;
-  let target = pane.querySelector?.(`[data-uuid="${(window.CSS?.escape ? CSS.escape(s) : s)}"]`);
-  if (!target) {
-    for (const b of pane.querySelectorAll?.('.you, [data-uuid]') ?? []) {
-      if ((b.textContent ?? '').includes(s)) { target = b; break; }
-    }
-  }
-  if (target) {
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    target.classList.add('source-flash');
-    setTimeout(() => target.classList.remove('source-flash'), 1600);
-  }
-}
+/* FEAT-126 round-18 — the source-jump (`goToSource`) is REMOVED. The ⤴ jump
+ * controls on request/question/net rows and the paging/pane-switch/rail-close/
+ * not-found machinery that existed only for them broke property (c) again every
+ * round 13–17, so the user rescoped (c) to NO-JUMP. The rows still show their
+ * content (question + answer summary, task state, the not-sorted net) and a
+ * click on an answered question row still marks it seen — the one behaviour that
+ * outlived the jump (see renderRailRequests `onSeen`). The module-scoped `jumpSeq`
+ * supersede counter and its `jumpSeq++` bumps in openSession / viewAgent are gone
+ * with it. To restore jumps later, cancel any in-flight jump at ONE chokepoint
+ * every view/session change passes through (the transcript render/teardown),
+ * rather than per entry point — see the FEAT-126 round-18 Activity entry. */
 
 /**
  * FEAT-066: keep the two persistent board entries — the topbar pill and the
@@ -10329,6 +11529,41 @@ async function refreshSessionAccess() {
 }
 setInterval(() => { if (document.visibilityState === 'visible') void refreshSessionAccess(); }, 5000);
 
+/**
+ * FEAT-191 (C3/§4) — a ref-ledger ALARM card. The branch-mode detection backstop
+ * found a git ref change with no journaled transaction, which BLOCKS land. It reads
+ * as a problem state (the security tint + a ⛔ head), shows the one-line diff, and
+ * offers a USER-ONLY "Clear alarm" button — clearing re-baselines the journal (the
+ * server route refuses an agent caller). Modeled on needsGrantRebuildCard.
+ */
+function needsLedgerAlarmCard(it) {
+  const a = it.ledgerAlarm;
+  const err = el('span', { class: 'nc-err' });
+  const card = el('div', { class: 'needs-card decision ledger-alarm security', 'data-id': it.id, 'data-kind': 'ledger-alarm' },
+    el('div', { class: 'nc-head' },
+      el('span', { class: 'nc-id', text: '⛔ git · ref-ledger' }),
+      el('span', { class: 'nc-sev', text: it.sev || '' })),
+    el('div', { class: 'nc-title', text: it.title }),
+    el('div', { class: 'nc-question', text: it.question || a.summary || '' }));
+  const row = el('div', { class: 'nc-opts' });
+  const b = el('button', { class: 'nc-opt la-clear', type: 'button', text: 'Clear alarm',
+    title: 'Accept the current git ref state as the new journaled baseline, unblocking land. Only you can do this.' });
+  b.addEventListener('click', async () => {
+    for (const x of row.querySelectorAll('button')) x.disabled = true;
+    err.textContent = '';
+    try {
+      const r = await api.clearLedgerAlarm(a.grantKey);
+      say(r?.message || 'ref-ledger alarm cleared — land is unblocked', r?.ok === false);
+    } catch (e) {
+      err.textContent = e.message;
+      for (const x of row.querySelectorAll('button')) x.disabled = false;
+    }
+    void refreshRail(true);
+  });
+  row.append(b);
+  card.append(row, el('div', { class: 'nc-form' }, el('div', { class: 'nc-acts' }, err)));
+  return makeCollapsible(card, it);
+}
 
 function needsCard(it) {
   // FEAT-200: a container access request has its own card, colour and typed decide route.
@@ -10337,6 +11572,8 @@ function needsCard(it) {
   if (it.baseUpdate) return needsBaseCard(it);
   // FEAT-175: a git-grant container rebuild notice has its own card and route.
   if (it.grantRebuild) return needsGrantRebuildCard(it);
+  // FEAT-191: a ref-ledger alarm has its own card and user-only clear route.
+  if (it.ledgerAlarm) return needsLedgerAlarmCard(it);
   // BUG-046: a stalled-work advisory is read-only and actionless — its own row.
   if (it.kind === 'stall') return needsStallRow(it);
   // FEAT-047: a consolidation finding is read-only + dismissible — its own row.
@@ -10695,17 +11932,27 @@ function startNew(projectId) {
   nav.routeGen++; // BUG-252 — a navigation: supersede any pending route resolution
   // FEAT-171 — a new session, like an opened one, puts the phone drawer away.
   if (node.win.classList.contains('nav-open')) setNavOpen(false);
-  saveDraft(state.current); // BUG-083 — keep the outgoing session's draft before we leave it
   selectProject(projectId, { quiet: true });
   // No override — model, effort, budget, permissionMode, allowed/disallowed
   // tools — survives into a new session, same-project or not. Each new
   // session starts honestly from the project's own default; the user
   // re-arms whatever they want per-session.
   resetOverrides(ovrPending()); // BUG-198 round 2 — a fresh pending token: persisted only once ITS session-init names the id
-  state.current = { projectId, encodedDir: null, sessionId: null, title: 'New session', os: 'linux' };
+  // BUG-083 / BUG-310 r10 — the composer's view changes to this project's
+  // new-session view: flush the outgoing draft, bind to `p\0<project>`, restore
+  // that project's pending-new draft (empty if none). The ONE binder.
+  setCurrentView({ projectId, encodedDir: null, sessionId: null, title: 'New session', os: 'linux' });
   state.openProjectId = projectId; // BUG-106 — the pending-new dock is owned by this project
   state.pendingNew = projectId; // FEAT-073 — this drives the derived pending-new row
   state.forkFrom = null;
+  // FEAT-022 / FEAT-126 r21 — a new session must never inherit the previous
+  // session's station id (its autonomous-route key AND, since the rail reads it
+  // via requestsSessionId(), the key the "Your requests" rail would otherwise
+  // refetch under). openSession clears it on a switch (above); clear it here too
+  // for the new-session boundary, so the clear lives with the lifecycle that owns
+  // the field rather than in the rail's resetTranscript chokepoint. Re-learned
+  // from this session's own `start` ack.
+  state.stationSessionId = null;
   // FEAT-073: expand the owning project so its pending-new row is actually on
   // screen (the row lives in the group's kids, hidden while collapsed). Loading
   // its history in the background lets the real row take over seamlessly once the
@@ -10720,7 +11967,7 @@ function startNew(projectId) {
   // BUG-129/BUG-150 — resetTranscript re-binds ownership and restores this
   // project's pending-new filed rows (same key) by construction.
   resetTranscript();
-  restoreDraft(state.current); // BUG-083 — this project's pending-new draft (empty if none)
+  // BUG-310 r10 — draft already bound + restored by setCurrentView above.
   node.box.hidden = false;
   node.frozen.hidden = true;
   node.agentDone.hidden = true;
@@ -10867,6 +12114,12 @@ function stripModel() {
 }
 
 function renderStrip() {
+  renderStripBody();
+  // FEAT-171 r5 — every repaint re-decides which indicator instance is mounted;
+  // a hidden strip, another session or a foreign dock destroys the old one.
+  syncStripMount();
+}
+function renderStripBody() {
   // BUG-106 — the strip describes the OPEN session's live work. When the user has
   // selected a different project in the sidebar, that work is foreign to the view:
   // present nothing (the same absent end-state resetTranscript produces) rather
@@ -10877,6 +12130,7 @@ function renderStrip() {
     node.stripSum.textContent = '';
     node.stripClk.textContent = '—';
     node.strip.hidden = true;
+    node.strip.dataset.kind = '';
     return;
   }
   const model = stripModel();
@@ -10894,10 +12148,15 @@ function renderStrip() {
     node.stripSum.textContent = '';
     node.stripClk.textContent = '—';
     node.strip.hidden = true;
+    node.strip.dataset.kind = '';
     return;
   }
   if (!model.length && state.viewing !== 'main') {
     node.strip.hidden = false;
+    // FEAT-171 r7 — this is a DIFFERENT indicator (a thread navigator, not a
+    // running count); declaring its kind is what lets syncStripMount drop the
+    // running instance when the count reaches 0 inside a subagent thread.
+    node.strip.dataset.kind = 'threads';
     clear(node.stripRows);
     const back = el('button', { type: 'button', class: 'lag main', 'data-thread': 'main', 'aria-current': 'false', title: 'Back to the main thread' },
       el('span', { class: 'ty', text: 'main' }),
@@ -10921,6 +12180,7 @@ function renderStrip() {
     return;
   }
   node.strip.hidden = false;
+  node.strip.dataset.kind = 'running';
   clear(node.stripRows);
 
   /*
@@ -11281,8 +12541,125 @@ function startRunningPolling() {
 }
 
 $('#stripTop').addEventListener('click', function () {
+  // FEAT-171 — on a phone the strip is one line and its rows open as a sheet
+  // over the transcript; the desktop collapse state (.shut) is left untouched.
+  if (phoneLayout()) {
+    syncStripMount();
+    // r5 — THE one writer of "open": this tap, on the instance mounted now.
+    if (stripMount) stripMount.open = !stripMount.open;
+    paintStripSheet();
+    return;
+  }
   const shut = node.strip.classList.toggle('shut');
   this.setAttribute('aria-expanded', shut ? 'false' : 'true');
+});
+/*
+ * FEAT-171 r5 — the sheet is open only because the user just tapped THIS
+ * indicator. Round 3 kept the state as `.sheet-open` on the page-lifetime
+ * #strip node, so it outlived the agent set and the session: hidden at 0
+ * agents, it popped back open at N, and it rode a session switch. Now:
+ *  - the state is `stripMount.open`, a field of the mounted indicator instance;
+ *  - an instance is identified by (layout, session scope, session, project,
+ *    dock owner) and exists only while the strip is SHOWN — the strip hiding
+ *    (count reaches 0, a foreign dock), a session switch, project navigation or
+ *    a layout switch replaces it with a fresh, closed one;
+ *  - only the #stripTop tap sets open = true; the closers set it false;
+ *  - `.sheet-open` / aria-expanded are painted FROM it and never read back.
+ */
+function syncStripMount() {
+  // r7 — the indicator's KIND is part of its identity. renderStripBody, the one
+  // owner of what the strip shows, declares it on the node (data-kind) next to
+  // `hidden`; it is read here, never re-derived. The running kind exists only
+  // while the count is > 0 in EVERY view, so a count of 0 always destroys the
+  // running instance: hidden on the main thread, swapped for the (fresh, closed)
+  // thread-navigator instance inside a subagent thread.
+  const kind = node.strip.dataset.kind || '';
+  const shown = !node.strip.hidden && !!kind && phoneLayout();
+  const key = shown
+    ? [kind, state.snapScope, state.current.sessionId, state.current.projectId, state.openProjectId].join('|')
+    : null;
+  if (key == null) stripMount = null;
+  else if (!stripMount || stripMount.key !== key) stripMount = { key, open: false };
+  paintStripSheet();
+}
+function paintStripSheet() {
+  const open = !!stripMount?.open;
+  node.strip.classList.toggle('sheet-open', open);
+  $('#stripTop').setAttribute('aria-expanded', String(phoneLayout() ? open : !node.strip.classList.contains('shut')));
+}
+function closeStripSheet() {
+  if (stripMount) stripMount.open = false;
+  paintStripSheet();
+}
+/*
+ * Outside tap, Escape, or picking a row puts the sheet away. The scrim is the
+ * strip's own ::before, so a tap on it targets .strip itself — that is outside.
+ * r5 — a scrim tap must ONLY dismiss: the scrim vanishes at pointerdown, so the
+ * rest of the gesture (pointerup / mouse compat events / click) would land on
+ * whatever sat under it (a tool card expanded). The whole gesture is swallowed:
+ * touchstart is cancelled (no compat mouse events, no click on touch), and the
+ * gesture's remaining events are eaten in the capture phase.
+ * r9 — the swallow is scoped to THAT pointer gesture, not to a time window. A
+ * touch gesture whose touchstart was cancelled never produces its click, so a
+ * time-window guard stayed armed after the lift and ate the next keyboard
+ * activation (Enter/Space on the indicator did nothing for ~600ms, r8 P2). Now:
+ * only events of the armed pointerId (or that gesture's mouse compat events and
+ * its pointer click, detail >= 1) are eaten; a keyboard or programmatic click
+ * (detail 0) never is; the next pointerdown or ANY keydown ends the gesture. The
+ * deadline is only a stale-state expiry, never what tells gestures apart.
+ */
+let scrimGesture = null; // { id: pointerId, until: performance.now() expiry } while swallowing
+document.addEventListener('pointerdown', (e) => {
+  scrimGesture = null; // a new gesture: whatever the last one left is over
+  if (!stripMount?.open) return;
+  if (e.target === node.strip || !node.strip.contains(e.target)) {
+    closeStripSheet();
+    if (e.target === node.strip) {
+      e.preventDefault();
+      e.stopPropagation();
+      scrimGesture = { id: e.pointerId, until: performance.now() + 1500 };
+    }
+  }
+}, true);
+// a key press is a new (keyboard) gesture: nothing of the scrim tap applies to it
+window.addEventListener('keydown', () => { scrimGesture = null; }, true);
+document.addEventListener('touchstart', (e) => {
+  if (scrimGesture) e.preventDefault();
+}, { capture: true, passive: false });
+for (const type of ['pointerup', 'pointercancel', 'touchend', 'mousedown', 'mouseup', 'click', 'auxclick', 'contextmenu']) {
+  document.addEventListener(type, (e) => {
+    const g = scrimGesture;
+    if (!g) return;
+    if (performance.now() > g.until) { scrimGesture = null; return; }
+    // another pointer's events are not this gesture's
+    if ((type === 'pointerup' || type === 'pointercancel') && e.pointerId !== g.id) return;
+    // a keyboard / programmatic activation (detail 0) is never the scrim tap's click
+    if (type === 'click' && e.detail === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (type === 'click' || type === 'pointercancel') scrimGesture = null;
+  }, true);
+}
+/*
+ * r7 — Escape on the open sheet closes the sheet and NOTHING else. It is caught
+ * on window in the capture phase, so it runs before every document/element
+ * keydown handler, and it consumes the event — the global Escape ladder
+ * (backToMain last) never sees it. A layer that sits ABOVE the sheet (reply
+ * sheet, settings modal, ticket modal, a sibling route, an open popover) keeps
+ * its own Escape: the event is left alone for the global ladder then.
+ */
+function escLayerAboveStripSheet() {
+  return tvSheetOpen() || drawer.isOpen() || ticketModalOpen() || !!gitView?.isOpen()
+    || gv.open || tv.open || !!document.querySelector('.pop.open');
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !stripMount?.open || escLayerAboveStripSheet()) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  closeStripSheet();
+}, true);
+node.stripRows.addEventListener('click', (e) => {
+  if (stripMount?.open && e.target.closest('.lag')) closeStripSheet();
 });
 
 /**
@@ -11813,11 +13190,60 @@ function isDriving() {
   return !!(state.live && state.ws && state.ws.readyState === WebSocket.OPEN && !state.deliveryRelay);
 }
 
+/*
+ * BUG-301 — connect() is the ONE owner of "which socket is the driving socket".
+ *
+ * The bug: connect() set `state.ws = ws` on every `open` and never closed the
+ * socket it replaced, and its `message` listener applied every frame from ANY
+ * socket it had ever opened to whatever view was on screen (frames carry no
+ * session id the client checks). Enter in session A, open B before A's socket
+ * opened: A's socket opened later, sent A's start, and A's live turns (text,
+ * tools, the turn-outcome line) rendered inside B — while the composer's sends
+ * travelled over whichever socket was `state.ws`. The screen and the send target
+ * disagreed, and the user typed a message for A into a view that sent it to B.
+ *
+ * The rules, all enforced here and nowhere else:
+ *  1. A socket belongs to the VIEW it was opened for (the txScope at connect()).
+ *     If the view changed before it opened, it is retired on open (closed, never
+ *     adopted) and connect() rejects with `superseded` — it never becomes current.
+ *  2. A socket that opens while another is current REPLACES it, and the replaced
+ *     one is retired (`{type:'close'}` then close), never left attached. Except:
+ *     a current socket carrying an unconfirmed start is not displaced — the
+ *     newcomer yields instead (a promptless rejoin must not detach a real start).
+ *  3. A frame is applied ONLY if it arrived on the current socket. A retired or
+ *     superseded socket's frames — including ones already in flight when it was
+ *     closed — are dropped, and its close event cannot tear down the current one.
+ */
+const retiredSockets = new WeakSet();
+function retireSocket(ws) {
+  if (!ws) return;
+  retiredSockets.add(ws);
+  try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'close' })); } catch { /* already gone */ }
+  try { ws.close(); } catch { /* already gone */ }
+}
+function supersededError() {
+  const err = new Error('the session socket was superseded before it opened');
+  err.superseded = true;
+  return err;
+}
+
 function connect() {
+  const scope = state.txScope; // BUG-301 rule 1 — the view this socket is opened for
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(api.wsUrl());
     const fail = () => reject(new Error('the session socket would not open'));
     ws.addEventListener('open', () => {
+      // BUG-301 rule 1 — the view moved on while this socket was opening: it is not
+      // this view's socket. Retire it before it can send or paint anything.
+      if (scope !== state.txScope) { retireSocket(ws); reject(supersededError()); return; }
+      const prev = state.ws && state.ws !== ws ? state.ws : null;
+      // BUG-301 rule 2 (exception) — never displace a socket whose start is still unconfirmed.
+      if (prev && prev.readyState === WebSocket.OPEN && state.pendingStart != null) { retireSocket(ws); reject(supersededError()); return; }
+      // FEAT-197 round 2 — the FIRST frame on every driving socket: who this browser
+      // is (its secret key). The server names the socket in its reply, which it
+      // sends before anything this socket asks for next.
+      try { ws.send(JSON.stringify({ type: 'hello', key: browserKey() })); } catch { /* the close handler takes it */ }
+      if (prev) retireSocket(prev); // BUG-301 rule 2 — replaced, so closed and detached, never left streaming
       state.ws = ws;
       state.live = true;
       state.closingOnPurpose = false;
@@ -11831,6 +13257,20 @@ function connect() {
     });
     ws.addEventListener('error', fail);
     ws.addEventListener('close', () => {
+      if (retiredSockets.has(ws)) return; // BUG-301 rule 3 — a retired socket owns no state
+      /*
+       * FEAT-197 (review F5) — a SUPERSEDED socket closing (a reconnect attempt
+       * that was abandoned, or a refused start, after a newer socket already
+       * took over) must never tear down the live one: before this it cleared
+       * `state.ws`, went idle and failed the new socket's pending answers.
+       */
+      if (state.ws && state.ws !== ws) {
+        // The purpose flag was raised for THIS superseded socket (the live one is
+        // still OPEN, so nobody is closing it): lower it, or a real drop of the
+        // live socket would later be mistaken for a deliberate close.
+        if (state.ws.readyState === WebSocket.OPEN) state.closingOnPurpose = false;
+        return;
+      }
       const wasLive = state.live;
       state.live = false;
       state.ws = null;
@@ -11861,8 +13301,19 @@ function connect() {
       renderTree();
     });
     ws.addEventListener('message', (ev) => {
+      // BUG-301 rule 3 — only the current driving socket's frames reach the view.
+      if (state.ws !== ws) return;
       let e;
       try { e = JSON.parse(ev.data); } catch { return say('malformed event from the server', true); }
+      // FEAT-197 round 2 — the socket's identity (never a session event). An older
+      // server that does not know `hello` answers it with an error: not the user's.
+      if (e?.t === 'hello') return noteHello(e);
+      if (e?.t === 'error' && /^(unknown command hello|hello refused)/.test(String(e.message ?? ''))) return;
+      // FEAT-197 — where this tab is in the session's shared stream, so a drop
+      // can ask for exactly the frames it missed (only frames that were applied).
+      if (e && typeof e.seq === 'number' && typeof e.epoch === 'string') { // (current socket — gated above)
+        state.streamPos = { epoch: e.epoch, seq: e.seq, sessionId: state.sdkSessionId ?? state.current?.sessionId ?? null };
+      }
       onEvent(e, ws); // BUG-198 round 2 — the socket is part of the frame's identity (session-init adoption)
     });
   });
@@ -11899,6 +13350,11 @@ function watch() {
     // BUG-255 r2 — pushes sent while this socket was down (or by a restarted server)
     // were missed: re-read the dock session's declared account fact.
     void refreshAccountFact(dockSessionId());
+    // BUG-313 r8 — likewise for the per-session permissionMode record: a `session-perm`
+    // push fired while THIS watch socket was down (phone asleep/backgrounded/offline)
+    // was missed, and an idle session has no live row for the poll to heal. Re-read the
+    // sealed record so the toggle converges on reconnect with no reload.
+    void refreshPermRecord();
   });
   ws.addEventListener('message', (ev) => {
     let e;
@@ -11908,6 +13364,9 @@ function watch() {
     // BUG-255 r2 — the page-lifetime watch socket is how a tab that is only VIEWING
     // a session hears another tab (or the server) change its account.
     if (e?.t === 'session-account') { if (acceptAccountFact(e)) onAccountFact(e); return; }
+    // BUG-313 r5 — likewise for the per-session permissionMode record: a second device
+    // with this idle session open hears another device's change and converges with no reload.
+    if (e?.t === 'session-perm') return onPermFact(e);
   });
   const retry = () => {
     if (state.watchWs !== ws) return;
@@ -12408,10 +13867,44 @@ const liveKey = (dir, sessionId) => `${dir ?? ''} ${sessionId}`;
  * genuinely finished session (NO bridge AND stale file) matches neither and
  * correctly still shows the summary — the review view.
  */
+/**
+ * BUG-293 — record the server's live permission mode for the session on screen
+ * from a live-sessions list (see effectivePerm). Cleared when the session is no
+ * longer reported live with a mode, so a stale read never outlives the run.
+ */
+function noteFollowPerm(list) {
+  const sid = state.current?.sessionId;
+  if (!sid) return;
+  const row = (list ?? []).find((x) => x.sessionId === sid && typeof x.permissionMode === 'string');
+  if (!row) {
+    // BUG-313 — the live list is time-windowed; a session idle beyond that window
+    // has NO live row. Do NOT wipe a followPerm that openSession seeded from the
+    // sealed per-session record (source 'session-record'): that is the authoritative
+    // liveness-independent read, and its absence from the live list is expected, not
+    // a signal the mode cleared. Only clear a value that was itself derived from a
+    // prior live row (BUG-293: a stale run read must not outlive the run).
+    const prev = state.followPerm;
+    if (prev && prev.sessionId === sid && prev.source === 'session-record') return;
+    ingestPermRecord(sid, null, 'live-poll', { resync: true });
+    return;
+  }
+  // BUG-313 — hand the row to the one writer, carrying the record's monotonic rev
+  // (every row now carries `settingsRev` — the live-bridge row too, r7). A late or
+  // out-of-order poll with an OLDER rev is rejected there, so the poll path can no
+  // longer roll a device back over a push (the r6 break).
+  ingestPermRecord(sid, {
+    mode: row.permissionMode,
+    source: row.permissionModeSource ?? null,
+    pendingNextTurn: row.permissionModePendingNextTurn ?? null,
+    rev: Number.isInteger(row.settingsRev) ? row.settingsRev : null,
+  }, 'live-poll', { resync: true });
+}
+
 async function liveRecordFor(sessionId) {
   if (!sessionId || state.live) return null; // our own bridge already owns the tail
   let list;
   try { list = await api.liveSessions(); } catch { return null; }
+  noteFollowPerm(list); // BUG-293 — a tab opening a running session reads its real mode at once
   const mtimeRec = (list ?? []).find((x) => x.sessionId === sessionId);
   if (mtimeRec) return mtimeRec; // authoritative: already carries drivenByDashboard/busy
   // Not in the mtime list — but a live bridge for this sdk id means the session
@@ -12449,6 +13942,7 @@ async function refreshLive() {
    * only as a fallback when the route is absent (see liveInfo).
    */
   const next = new Map(list.map((x) => [liveKey(x.dir, x.sessionId), x]));
+  noteFollowPerm(list);
   // Following a run we don't drive (opened while it was still live): when the
   // server stops reporting it as busy, the run ended — flip honestly to idle.
   // BUT the mtime list is not the whole story: a session still owned by a live
@@ -12528,6 +14022,15 @@ function startLivePolling() {
   void refreshLive();
   state.liveTimer = setInterval(tick, LIVE_POLL_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshLive(); });
+  // BUG-313 r8 — the phone case: the tab was hidden/backgrounded (or the device asleep,
+  // or offline) when the PC toggled, so the `session-perm` push was missed and an idle
+  // session has no live row to heal it. On every return-to-foreground path, resync the
+  // sealed record through the one writer so the toggle converges with no reload. (The
+  // watch 'open' handler covers a socket that actually dropped; these cover a tab that
+  // stayed technically connected but suspended, and a bfcache restore.)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshPermRecord(); });
+  window.addEventListener('pageshow', () => { void refreshPermRecord(); });
+  window.addEventListener('online', () => { void refreshPermRecord(); });
 }
 
 /** The liveness record for a sidebar row, or null when nothing is writing it. */
@@ -12557,6 +14060,8 @@ function closeSocket() {
   state.resumeOnNextSend = null;
   state.sdkSessionId = null;
   state.effective = null;
+  ingestPermRecord(state.current?.sessionId, null, 'teardown'); // BUG-293 — the live mode read belongs to the outgoing session
+  state.streamPos = null;  // FEAT-197 — so is the stream position
   state.liveTools = null; // FEAT-051 — the live attach report died with the socket
   paintIntegrations();    //            back to the planned (hollow) view
   state.startSnapshot = null;
@@ -12729,6 +14234,23 @@ async function attemptReconnect() {
     return;
   }
 
+  /*
+   * FEAT-197 — FAST PATH first: rejoin the live stream at this tab's own
+   * position and be handed exactly the frames it missed. On success the pane
+   * is already complete (nothing to merge, nothing re-rendered); on any refusal
+   * (replay-gap / nothing-to-reattach / timeout / an unconfirmed send) nothing
+   * was attached and the BUG-278 transcript merge below runs exactly as before.
+   * `inFlight` covers the whole attempt (review F5).
+   */
+  c.inFlight = true;
+  let fast = { ok: false };
+  try { fast = await tryReplayReattach(c); } catch { fast = { ok: false }; }
+  c.inFlight = false;
+  if (reconnectCtl !== c || c.gen !== dropRecoverGen) return;
+  if (fast.ok) { state.dropped = false; paintSessStatus(); armReconnectSettle(); return; }
+  if (state.current.sessionId !== c.sessionId || state.current.projectId !== c.projectId) { disposeReconnect(); return; }
+  if (state.live) { armReconnectSettle(); return; }
+
   // BUG-278 round 9 (design B′) — the server is back. Recovery MERGES the gap into
   // the existing transcript instead of re-opening the session: it performs NO
   // syncUrl / resetTranscript / showThread / scroll write, so it can never move the
@@ -12830,6 +14352,73 @@ function reconnectDropped() {
 }
 
 /** Returns true only when the frame was actually handed to an OPEN socket. */
+/*
+ * FEAT-197 round 2 — who is talking. One live session can have several clients
+ * (a desktop tab and a phone). Identity is the SERVER's, decided per socket,
+ * never a field this page fills in (an independent verify forged both when they
+ * were client fields):
+ *  - connId: the server names each socket in its `hello` reply. A card's
+ *    `control-resolved.by` is the connId of the socket whose answer won; this
+ *    page compares it with the connIds IT was given (`ownConnIds`, one per socket
+ *    it opened — a reconnect gets a new one).
+ *  - sender id: the server's hash of this browser's SECRET key. The key lives in
+ *    localStorage, is sent only in `hello` / the outbox key header, and is never
+ *    broadcast; peers only ever see the hash. The hash is kept beside the key so a
+ *    reload knows its own messages before the first `hello` reply lands.
+ */
+const SENDER_STORE = 'cs.sender.v2';
+const ownConnIds = new Set();
+function senderStore() {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(SENDER_STORE) || 'null'); } catch { /* storage off / malformed */ }
+  if (!v || typeof v.key !== 'string' || !/^[0-9a-f]{32,128}$/.test(v.key)) {
+    // Generated HERE, synchronously check-then-set, so two first tabs cannot each
+    // mint one and leave the other's earlier messages reading as foreign.
+    // getRandomValues works on plain-http origins (a LAN/Tailscale address).
+    const b = new Uint8Array(16);
+    try { crypto.getRandomValues(b); } catch { for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256); }
+    v = { key: [...b].map((x) => x.toString(16).padStart(2, '0')).join(''), id: null };
+    try { localStorage.setItem(SENDER_STORE, JSON.stringify(v)); } catch { /* storage off: this page's key stands for one page */ }
+  }
+  return v;
+}
+let senderMem = null;
+function browserKey() { senderMem ??= senderStore(); return senderMem.key; }
+function mySenderId() { senderMem ??= senderStore(); return senderMem.id; }
+/** The server's `hello` reply for socket `ws`: remember its connId and this browser's public id. */
+function noteHello(e) {
+  if (!e || typeof e.connId !== 'string') return;
+  ownConnIds.add(e.connId);
+  senderMem ??= senderStore();
+  if (typeof e.key === 'string' && /^[0-9a-f]{32,128}$/.test(e.key)) senderMem.key = e.key; // only when we presented none
+  const was = senderMem.id;
+  if (e.sender && typeof e.sender.id === 'string') senderMem.id = e.sender.id;
+  try { localStorage.setItem(SENDER_STORE, JSON.stringify(senderMem)); } catch { /* storage off */ }
+  // A caption painted before this page knew its own id (first visit, cleared
+  // storage) is wrong for its own messages — take those off.
+  if (senderMem.id && senderMem.id !== was) {
+    for (const y of document.querySelectorAll('.you[data-from-id]')) {
+      if (y.dataset.fromId === senderMem.id) { y.querySelector(':scope > .from')?.remove(); delete y.dataset.from; }
+    }
+  }
+}
+/** FEAT-197 — the label shown for a message this browser did NOT send (null when it did, or unknown). */
+function foreignSenderLabel(from) {
+  if (!from || typeof from.label !== 'string' || !from.label) return null;
+  if (from.id && from.id === mySenderId()) return null;
+  return from.label;
+}
+/** FEAT-197 — caption a user bubble with the device it came from. Idempotent. */
+function markSender(bubble, from) {
+  const label = foreignSenderLabel(from);
+  if (!bubble || !label) return;
+  bubble.dataset.from = label;
+  if (typeof from.id === 'string') bubble.dataset.fromId = from.id;
+  let cap = bubble.querySelector(':scope > .from');
+  if (!cap) { cap = el('span', { class: 'from' }); bubble.prepend(cap); }
+  cap.textContent = `from ${label}`;
+}
+
 function send(cmd) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
     say('no live session on this socket', true);
@@ -12870,7 +14459,10 @@ function rollBackPendingSend() {
   pending.el.remove();
   // Give the text back to the composer rather than dropping it — the user
   // should not have to retype a message that silently failed to send.
-  if (!node.prompt.value) node.prompt.value = pending.text;
+  if (!node.prompt.value) {
+    node.prompt.value = pending.text;
+    saveDraft(state.current); // BUG-310 r13 — record the given-back text under THIS view's key now (no deferred/mis-keyed flush)
+  }
   autosize();
 }
 
@@ -12895,12 +14487,13 @@ function rollBackPendingStart() {
   const keepComposer = state.pendingStartKeepComposer;
   state.pendingStart = null;
   state.pendingStartResume = null;
+  state.pendingStartDraftKey = null; // BUG-310 r16 — start abandoned; it owns no pending key now
   state.pendingStartKeepComposer = false;
   // The optimistic bubble startTurn painted is the last top-level `.you` in main
   // (same idiom the reattach path uses to reclaim it into the queue).
   const bs = mainThread().paneEl.querySelectorAll(':scope > .you');
   bs[bs.length - 1]?.remove();
-  if (text && !keepComposer && !node.prompt.value) { node.prompt.value = text; autosize(); }
+  if (text && !keepComposer && !node.prompt.value) { node.prompt.value = text; autosize(); saveDraft(state.current); } // BUG-310 r13 — record the handed-back text under THIS view's key now
   // Close the socket we opened for this refused start; without a server-side
   // session a retry over it only earns "no session on this socket".
   if (state.ws) { state.closingOnPurpose = true; try { state.ws.close(); } catch { /* already gone */ } }
@@ -12943,8 +14536,11 @@ function handleLiveElsewhere(message) {
   const fromStart = state.pendingStart != null;
   const text = fromStart ? state.pendingStart : (state.pendingSend?.text ?? null);
   const resume = state.pendingStartResume;
+  // BUG-302 — the identity of the refused send, read before its bubble goes.
+  const uuid = fromStart ? pendingStartUuid() : (state.pendingSend?.el?.dataset?.uuid || undefined);
   state.pendingStart = null;
   state.pendingStartResume = null;
+  state.pendingStartDraftKey = null; // BUG-310 r16 — start abandoned (live-elsewhere); owns no pending key now
   state.pendingStartKeepComposer = false;
   // Reclaim the optimistic bubble — the turn never began, so nothing was said.
   // Which bubble depends on which path painted it, and guessing wrong would
@@ -12981,7 +14577,7 @@ function handleLiveElsewhere(message) {
   state.sessReconnecting = false;
   if (text && text.trim()) {
     // Not sent by itself (BUG-149): the user's Send now queues it for that session's next pause.
-    enqueueOutbox(text, { origin: 'direct', initial: 'failed', reason: 'another tab is driving this session — Send now queues it for that session’s next pause' });
+    enqueueOutbox(text, { origin: 'direct', initial: 'failed', reason: 'another tab is driving this session — Send now queues it for that session’s next pause', uuid });
   }
   state.liveElsewhere = message;
   say(message, true);
@@ -13119,6 +14715,19 @@ function newSendUuid() {
   });
 }
 
+/**
+ * BUG-302 — the message identity of the start in flight (its bubble carries it, re-stamped if the server replaced
+ * it). Read BEFORE the bubble is removed: whichever path moves this start into the outbox hands the identity on.
+ */
+function pendingStartUuid() {
+  const u = state.pendingStartEl?.dataset?.uuid;
+  return typeof u === 'string' && u ? u : undefined;
+}
+/** BUG-302 — the identity of a send attempt, when it carried exactly one message. */
+function attemptUuid(a) {
+  return a && a.texts?.length === 1 && typeof a.uuid === 'string' && a.uuid ? (a.el?.dataset?.uuid || a.uuid) : undefined;
+}
+
 /** Undo what one attempt painted — only its own bubble. */
 function unwindSendAttempt(a) {
   a.el?.remove?.();
@@ -13142,8 +14751,9 @@ function releaseSocketForRetry(resume) {
 
 /** A `send` the server refused retryably: its text joins the session's outbox, which delivers it. */
 function queueRefusedSend(a, drain, code) {
+  const uuid = attemptUuid(a); // BUG-302 — read before the unwind
   unwindSendAttempt(a);
-  for (const text of a.texts) enqueueOutbox(text, { origin: code === 'outbox-pending' ? 'queued' : 'direct', quiet: true });
+  for (const text of a.texts) enqueueOutbox(text, { origin: code === 'outbox-pending' ? 'queued' : 'direct', quiet: true, uuid });
   setBusy(false);
   paintQueue();
   say(code === 'outbox-pending'
@@ -13152,8 +14762,9 @@ function queueRefusedSend(a, drain, code) {
 }
 
 function keepUnconfirmedSend(a) {
+  const uuid = attemptUuid(a); // BUG-302 — read before the unwind
   unwindSendAttempt(a);
-  for (const text of a.texts) enqueueOutbox(text, { origin: 'direct', initial: 'uncertain', reason: UNCONFIRMED_NOTE, quiet: true });
+  for (const text of a.texts) enqueueOutbox(text, { origin: 'direct', initial: 'uncertain', reason: UNCONFIRMED_NOTE, quiet: true, uuid });
   setBusy(false);
   paintQueue();
   say(`${a.texts.length === 1 ? 'a message' : `${a.texts.length} messages`} could not be confirmed as delivered — kept in the dock, not resent`, true);
@@ -13163,13 +14774,15 @@ function keepUnconfirmedSend(a) {
 function keepUnconfirmedStart() {
   const text = state.pendingStart;
   const resume = state.pendingStartResume;
+  const uuid = pendingStartUuid(); // BUG-302
   state.pendingStart = null;
   state.pendingStartResume = null;
+  state.pendingStartDraftKey = null; // BUG-310 r16 — start unconfirmed → kept in the dock; owns no pending key now
   state.pendingStartKeepComposer = false;
   if (state.pendingStartEl) state.pendingStartEl.remove();
   else { const bs = mainThread().paneEl.querySelectorAll(':scope > .you'); bs[bs.length - 1]?.remove(); }
   state.pendingStartEl = null;
-  if (text) enqueueOutbox(text, { origin: 'direct', initial: 'uncertain', reason: UNCONFIRMED_NOTE, quiet: true });
+  if (text) enqueueOutbox(text, { origin: 'direct', initial: 'uncertain', reason: UNCONFIRMED_NOTE, quiet: true, uuid });
   releaseSocketForRetry(resume);
   say('your message could not be confirmed as delivered — kept in the dock, not resent', true);
   paintQueue();
@@ -13188,9 +14801,11 @@ function keepUnconfirmedStart() {
 function queueRetryableRefusal(drain, code) {
   const text = state.pendingStart;
   const resume = state.pendingStartResume;
+  const uuid = pendingStartUuid(); // BUG-302
   if (!resume || !state.current?.sessionId) { rollBackPendingStart(); return; }
   state.pendingStart = null;
   state.pendingStartResume = null;
+  state.pendingStartDraftKey = null; // BUG-310 r16 — start settled into the server outbox; owns no pending key now
   state.pendingStartKeepComposer = false; // BUG-132: this start is settled either way
   if (state.pendingStartEl) state.pendingStartEl.remove();
   else { const bs = mainThread().paneEl.querySelectorAll(':scope > .you'); bs[bs.length - 1]?.remove(); }
@@ -13206,7 +14821,7 @@ function queueRetryableRefusal(drain, code) {
   state.turnStartedAt = 0;
   state.sessReconnecting = false;
   paintSessStatus();
-  if (text) enqueueOutbox(text, { origin: code === 'outbox-pending' ? 'queued' : 'direct', quiet: true });
+  if (text) enqueueOutbox(text, { origin: code === 'outbox-pending' ? 'queued' : 'direct', quiet: true, uuid });
   say(code === 'outbox-pending'
     ? 'queued behind the messages already waiting — they go in order'
     : adoptQueuedLine(drain) ?? 'message queued — waiting for the previous turn to finish draining; it will send itself');
@@ -13642,6 +15257,13 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       if (acceptAccountFact(e)) onAccountFact(e);
       return;
 
+    case 'session-perm':
+      // BUG-313 r5 — the server's committed permissionMode record, pushed to every
+      // socket. A driving tab keeps its followPerm rev fresh for the next compare-and-set;
+      // a detached/follower tab adopts the mode too (onPermFact decides).
+      onPermFact(e);
+      return;
+
     case 'effective-config':
       // Authoritative: what the SDK was actually spawned with. The drawer
       // reconciles its `overridden` tags against this rather than against
@@ -13719,6 +15341,13 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       if (e.of === 'start') {
         // BUG-187 P2: a new attachment starts with no authoritative pending list.
         state.approvalsComplete = false;
+        // FEAT-197 — a join's stream baseline (review F1): even on an idle session a
+        // later drop has a position to replay from. A replaying ack is followed by
+        // the missed frames, which move the position themselves.
+        if (e.reattached) rejoinTries = 0; // FEAT-197 — joined; a later hold-off starts its backoff afresh
+        if (e.reattached && typeof e.streamEpoch === 'string' && Number.isFinite(e.streamSeq) && !e.replay) {
+          state.streamPos = { epoch: e.streamEpoch, seq: e.streamSeq, sessionId: state.sdkSessionId ?? state.current?.sessionId ?? null };
+        }
         // BUG-278 — re-stamp the optimistic first-turn bubble with the identity the
         // server resolved for it (a replaced duplicate), so recovery reconciles it
         // by the uuid the transcript carries.
@@ -13736,6 +15365,7 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
            */
           state.pendingStart = null;
           state.pendingStartResume = null;
+          state.pendingStartDraftKey = null; // BUG-310 r16 — delivered into the survivor; no fresh identity will init
           state.deliveryRelay = e.sdkSessionId ?? true;
           state.sdkSessionId = null; // no bridge — closing this relay later is routine, never a "drop"
           state.turnStartedAt = 0;
@@ -13834,9 +15464,10 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
             }
             state.pendingStart = null;
             state.pendingStartResume = null;
+            state.pendingStartDraftKey = null; // BUG-310 r16 — reattach: id already on screen, not a fresh birth
             state.pendingStartEl = null;
             setBusy(!!e.busy);
-            say('re-attached — your message was delivered into the running session');
+            say('re-attached — your message was delivered');
             return;
           }
           if (e.busy) {
@@ -13853,10 +15484,14 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
             if (t) {
               // Not handed over (the server delivers nothing into a running turn): the
               // text joins the session's outbox, which sends it at this turn's pause.
+              // BUG-302 — WITH its identity: should this reading ever be wrong (it was, for
+              // every reattach into an idle session after BUG-278 r14), the outbox finds the
+              // message already in the session and never sends it a second time.
+              const uuid = pendingStartUuid();
               if (state.pendingStartEl) state.pendingStartEl.remove();
               else { const bs = mainThread().paneEl.querySelectorAll(':scope > .you'); bs[bs.length - 1]?.remove(); }
               state.pendingStartEl = null;
-              queueMessage(t);
+              queueMessage(t, undefined, { uuid });
             }
             // BUG-160: a promptless reattach (reattachDriving) carries no `t`, so
             // there may be nothing pending — say what is true either way.
@@ -13870,8 +15505,12 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
           }
           state.pendingStart = null;
           state.pendingStartResume = null;
+          state.pendingStartDraftKey = null; // BUG-310 r16 — reattach settled; id already on screen
           return;
         }
+        // NB: the fresh-start success ack deliberately does NOT clear pendingStartDraftKey —
+        // this ack can PRECEDE session-init (ack-first ordering, see the r20 note below), and
+        // session-init still needs the born key to move the draft. session-init consumes it.
         state.pendingStart = null;
         state.pendingStartResume = null;
         const ovr = (e.overridden ?? []).length ? ` · overrides applied: ${e.overridden.join(', ')}` : '';
@@ -13887,8 +15526,50 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       // first id, or a fork's new id replacing its source's)? Captured before the
       // assignment below; a reattach/resume names the id already on screen.
       const identityChanged = state.current.sessionId !== e.sessionId;
+      // BUG-310 r16 — the key the STARTING session owns, captured at submit and carried on
+      // the pending start. This frame can land while the user has navigated AWAY from the
+      // view the start was typed in (a sidebar project-header click during the init window:
+      // the driving socket does not change — BUG-301 — so this session-init still arrives
+      // with state.current pointing at the OTHER view). draftKeyFor(state.current) would then
+      // be the OTHER view's key; the r14-class defect is that the pending→real draft move,
+      // the view rebind, the URL replace, and every surface repaint below would all act on
+      // that innocent view — destroying ITS unsent draft and stamping THIS session's identity
+      // onto it. So the move keys off the born key, and the view/surface writes run ONLY when
+      // the born view is still the one on screen.
+      const bornKey = state.pendingStartDraftKey != null ? state.pendingStartDraftKey : draftKeyFor(state.current);
+      // Still looking at the view this session was born in? True for the legacy/reattach case
+      // (no captured key, or a reattach that only re-names the id already on screen — neither
+      // is a navigated-away birth); otherwise the on-screen view's key must still equal bornKey.
+      const onBornView = !(identityChanged && state.pendingStartDraftKey != null) || draftKeyFor(state.current) === bornKey;
+      if (!onBornView) {
+        // The user navigated away during the init window. Record ONLY the by-id facts this
+        // session owns (keyed by e.sessionId / e.encodedDir, never the on-screen view), move
+        // the starting session's OWN draft + filed rows to its real key, and leave the current
+        // view — its composer, URL, surfaces, requests, nav — entirely untouched.
+        const realKey = `s\x00${e.encodedDir ?? ''}\x00${e.sessionId}`;
+        declareLockedProvider(e.sessionId, e.lockedProvider); // BUG-196 — by session id
+        if (e.sessionId) void refreshAccountFact(e.sessionId); // BUG-255 — by session id
+        adoptPendingOverrides(e.encodedDir ?? null, e.sessionId, fromWs); // BUG-198 — its own bag, over its socket
+        persistOverrides();
+        rekeyPendingDraft(bornKey, realKey); // BUG-310 — the born draft, not the on-screen view's
+        const bornProject = bornKey.startsWith('f\x00') ? bornKey.split('\x00')[1] : bornKey.slice(2);
+        retargetFiledRows(bornKey, realKey, { session: e.sessionId, dir: e.encodedDir ?? undefined, project: bornProject }); // BUG-129 — by born key
+        state.pendingStartDraftKey = null; // consumed — this start is now real
+        say(`${shortPath(e.cwd)} · ${e.model} · ${e.tools.length} tools · ${e.sessionId.slice(0, 8)}`);
+        return;
+      }
+      // The born view is still on screen — the normal case. draftOldKey is the born key (which
+      // here equals draftKeyFor(state.current)); the full identity-adoption body runs below.
+      const draftOldKey = bornKey;
       state.sdkSessionId = e.sessionId;
-      state.current.sessionId = e.sessionId;
+      // BUG-310 r15 — the SAME conversation gains its real id: rebind the frozen view's
+      // identity (sessionId now real; forkPending cleared — BUG-312: a fork with its real
+      // id is no longer a pending fork view, and sessionId wins in draftKey anyway). This
+      // is NOT a view change, so NO flush/restore — the draft MOVE is rekeyPendingDraft's
+      // job below, from draftOldKey (captured above) to the new s\0 key. Nothing between
+      // here and paintProvSurfaces reads state.current.forkPending, so clearing it with
+      // the sessionId (rather than separately below) changes no observable order.
+      rebindViewIdentity({ sessionId: e.sessionId, forkPending: null });
       // BUG-196 — a session made real by its first turn (or reattached) never goes
       // through openSession's transcript-tail fetch, so lockedProvider was never
       // learned and pendingNew stayed set — every provider surface fell back to the
@@ -13905,6 +15586,7 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       // every socket (this one included); re-read too in case that push raced us.
       if (e.sessionId) void refreshAccountFact(e.sessionId);
       state.pendingNew = null; // a running session is no longer a switchable pending-new view
+      // (BUG-312 forkPending clear folded into the rebindViewIdentity above)
       paintProvSurfaces();
       // FEAT-051: the CLI's own tool report is the ground truth for which MCP
       // servers ACTUALLY attached (mcp__<name>__… tools) — repaint the strip.
@@ -13921,8 +15603,19 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       // the copy) adopts the declared dir; a reattach of the id on screen keeps
       // the dir it was opened from. The project dir is only the fallback for an
       // older server that does not declare one.
-      if (e.encodedDir && (identityChanged || !state.current.encodedDir)) state.current.encodedDir = e.encodedDir;
-      if (!state.current.encodedDir) state.current.encodedDir = state.sessions.get(state.current.projectId)?.encodedDir ?? null;
+      // BUG-310 r15 — compute the view's dir, then rebind the frozen identity ONCE (same
+      // conversation, no view change → no flush/restore). Was two in-place writes.
+      let nextDir = state.current.encodedDir;
+      if (e.encodedDir && (identityChanged || !nextDir)) nextDir = e.encodedDir;
+      if (!nextDir) nextDir = state.sessions.get(state.current.projectId)?.encodedDir ?? null;
+      if (nextDir !== state.current.encodedDir) rebindViewIdentity({ encodedDir: nextDir });
+      // BUG-310 r4/r12 / BUG-312 — a pending view (new session `p\0…`, or an armed/sent
+      // fork `f\0…` — both captured in draftOldKey before sessionId was assigned above)
+      // now has a real session id: move its draft to the real `s\0…` key so a follow-up
+      // typed during the init window becomes the session's draft. BUG-312 removed the
+      // post-send residual: a fork's init-window follow-up is an `f\0…` draft (sessionId
+      // was null, forkPending set) that rekeys here, not a stranded `s\0<source>` draft.
+      rekeyPendingDraft(draftOldKey, draftKeyFor(state.current));
       adoptPendingOverrides(state.current.encodedDir, e.sessionId, fromWs); // BUG-198 round 2 — only ITS OWN pending bag, over ITS socket
       persistOverrides(); // a pre-start armed toggle now has a session id to belong to
       /*
@@ -13966,6 +15659,28 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       // syncUrl suppression hid this; r7 removed that global window, so gate the write
       // on the identity change it was actually added for.
       if (identityChanged) syncUrl('replace');
+      // FEAT-126 r21 — a NEW identity (a fork's new id replacing its source, or a
+      // new session's first id) does NOT route through resetTranscript, so the
+      // rail's "Your requests" chokepoint never ran: the OUTGOING session's request
+      // + answer rows are still on screen under the new view. Clear them and refetch
+      // HERE, once. session-init has JUST set sdkSessionId + current.sessionId to the
+      // new identity (above), and requestsSessionId() reads the sdk id first, so the
+      // refetch names the new session even though stationSessionId still points at
+      // the source until the forthcoming `start` ack delivers this session's own id.
+      // The station id is NOT touched here: it belongs to the session lifecycle, and
+      // the ack sets it. (r20 nulled it here and stranded a real NEW session whose
+      // ack had ALREADY delivered the station id BEFORE session-init — the fake
+      // ack-first ordering — hiding its Autonomous control until reload.)
+      // refreshRequests' identity guard (sid !== requestsSessionId()) drops any
+      // source /requests fetch still in flight so it can never repaint under the
+      // new view; the fork shows its OWN requests promptly instead of the source's.
+      if (identityChanged) {
+        state.requests = [];
+        state.requestAnswers = [];
+        state.requestUserMessages = [];
+        renderRailRequests();
+        void refreshRequests();
+      }
       // BUG-195 — the session is now ACTIVE and real. Setting state.current.sessionId
       // above makes the derived pending-new row (pendingNewFor) vanish, but the real
       // row is not yet in this project's s.list — it was fetched at startNew, before
@@ -13978,6 +15693,7 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       // open session shows immediately via visibleSessions' alwaysIds. Not a poll —
       // it hangs off the live event that already marks the session real.
       void refreshCurrentProjectSessions();
+      state.pendingStartDraftKey = null; // BUG-310 r16 — consumed; this start is now real
       say(`${shortPath(e.cwd)} · ${e.model} · ${e.tools.length} tools · ${e.sessionId.slice(0, 8)}`);
       return;
     }
@@ -14467,7 +16183,40 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
        * the un-acked text has been reclaimed into durable storage.
        */
       if (e.code === 'live-elsewhere') {
+        if (state.replayWait) { const w = state.replayWait; state.replayWait = null; w.resolve({ ok: false, why: 'live-elsewhere' }); }
+        /*
+         * FEAT-197 (review F3) — a promptless JOIN held off only while another
+         * device's confirmed delivery lands (BUG-191). Transient: close quietly
+         * and join again shortly — never settle into read-only for good.
+         */
+        if (e.retryable && state.pendingStart == null && !state.pendingSend) {
+          state.pendingStartResume = null;
+          if (state.ws) {
+            state.closingOnPurpose = true;
+            try { state.ws.close(); } catch { /* already gone */ }
+            state.ws = null;
+            state.live = false;
+          }
+          scheduleRejoin();
+          paintSessStatus();
+          return;
+        }
         handleLiveElsewhere(e.message);
+        return;
+      }
+      /*
+       * FEAT-197 — a reconnect asked for the frames it missed and the server no
+       * longer holds them all (or it is a new bridge). Nothing was attached; the
+       * caller falls back to re-reading the transcript (the BUG-278 path).
+       */
+      if (e.code === 'replay-gap') {
+        if (state.ws) {
+          state.closingOnPurpose = true;
+          try { state.ws.close(); } catch { /* already gone */ }
+          state.ws = null;
+          state.live = false;
+        }
+        if (state.replayWait) { const w = state.replayWait; state.replayWait = null; w.resolve({ ok: false, why: 'replay-gap' }); }
         return;
       }
       /*
@@ -14478,6 +16227,7 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
        * simply had nothing to attach to. (No pendingStart to reclaim — promptless.)
        */
       if (e.code === 'nothing-to-reattach') {
+        if (state.replayWait) { const w = state.replayWait; state.replayWait = null; w.resolve({ ok: false, why: 'nothing-to-reattach' }); }
         state.pendingStartResume = null;
         state.followingLive = false;
         if (state.ws) {
@@ -14617,7 +16367,12 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       // is sent: rather than paint an unreconcilable bubble that would DUPLICATE
       // against its stored copy, skip the optimistic bubble and let the transcript
       // append render the message (a beat later, never doubled).
-      if (e.uuid) { const b = youBubble(mainThread(), e.text); if (b) b.dataset.uuid = e.uuid; }
+      if (e.uuid) {
+        // FEAT-197 — with several clients a replayed frame can name a bubble that is already on screen.
+        const have = mainThread().paneEl.querySelector(`.you[data-uuid="${CSS.escape(e.uuid)}"]`);
+        const b = have ?? youBubble(mainThread(), e.text);
+        if (b) { b.dataset.uuid = e.uuid; markSender(b, e.from); }
+      }
       if (state.viewing === 'main') scrollDown();
       state.turnStartedAt = Date.now();
       state.turnStartUnknown = false; // BUG-033: the server started it just now — the clock is real
@@ -14627,8 +16382,106 @@ function onEvent(e, fromWs = null) { // BUG-198 round 2 — fromWs: the driving 
       return;
     }
 
+    /*
+     * FEAT-197 — a message was accepted into this session, from ANY of its
+     * clients. The sender already shows it (its bubble carries this uuid — the
+     * ack that re-stamps it arrives first on that socket), so an existing
+     * bubble is only captioned; every other client paints it. A QUEUED one is
+     * behind a running turn: it gets its bubble but starts no clock (review F10).
+     */
+    case 'user-turn': {
+      if (e.sessionId && state.sdkSessionId && e.sessionId !== state.sdkSessionId) return;
+      const main = mainThread();
+      const have = e.uuid ? main.paneEl.querySelector(`.you[data-uuid="${CSS.escape(e.uuid)}"]`) : null;
+      if (have) { markSender(have, e.from); return; }
+      const b = youBubble(main, e.text, e.attachments);
+      if (b && e.uuid) b.dataset.uuid = e.uuid;
+      markSender(b, e.from);
+      if (state.viewing === 'main') scrollDown();
+      if (!e.queued) {
+        if (Number.isFinite(e.turnStartedAt) && e.turnStartedAt > 0) { state.turnStartedAt = e.turnStartedAt; state.turnStartUnknown = false; }
+        else if (!state.busy) { state.turnStartedAt = 0; state.turnStartUnknown = true; }
+        setBusy(true);
+      }
+      return;
+    }
+
+    /*
+     * FEAT-197 — a card was settled, on whichever client answered first (or by
+     * the deadline / an abort). AUTHORITATIVE (review F4): it closes this tab's
+     * copy even while this tab's own answer is in flight — unless it was THIS
+     * tab's answer that won (`by`), whose own ack settles it as before.
+     */
+    case 'control-resolved':
+      settleResolvedElsewhere(e);
+      return;
+
+    /*
+     * FEAT-197 — the end of a reconnect replay: every frame this tab missed has
+     * now been applied, and the server says what is true NOW. This, not the
+     * ack, is where the recovery is done (review F11).
+     */
+    case 'replay-complete': {
+      if (Number.isFinite(e.turnStartedAt) && e.turnStartedAt > 0) { state.turnStartedAt = e.turnStartedAt; state.turnStartUnknown = false; }
+      setBusy(!!e.busy);
+      state.dropped = false;
+      state.sessReconnecting = false;
+      if (state.replayWait) { const w = state.replayWait; state.replayWait = null; w.resolve({ ok: true, count: e.count }); }
+      paintSessStatus();
+      paintComposerFor(viewedThread());
+      return;
+    }
+
     default:
       return;
+  }
+}
+
+/**
+ * FEAT-197 — another client (or the deadline) settled card `e.requestId`.
+ * Approval cards live in `state.asks`; question/plan cards in
+ * `decisionsByRequest`. A pending answer of THIS tab is dropped with its timer
+ * (its late ack then finds nothing and changes nothing), so a resolved card can
+ * never be re-armed.
+ */
+function settleResolvedElsewhere(e) {
+  // FEAT-197 round 2 — `by` is the server-minted connId of the winning socket.
+  // Our own answer won only if the server named one of OUR sockets AND this page
+  // is still waiting for that answer's ack (which then settles the card). Every
+  // other case closes the card here: no frame can leave a card open and armed.
+  const ours = !!e.by && ownConnIds.has(e.by);
+  const pending = state.pendingAnswers.get(e.requestId);
+  if (ours && pending) return;
+  if (pending) { clearTimeout(pending.timer); state.pendingAnswers.delete(e.requestId); }
+  // An own answer whose ack was lost (the socket dropped) is still ours: say so.
+  const elsewhere = ours ? 'here' : e.by ? 'on another device' : 'by Orchard (no answer in time, or the turn ended)';
+  const box = state.asks.get(e.requestId);
+  if (box) {
+    state.asks.delete(e.requestId);
+    box.dataset.done = e.outcome === 'allowed' ? 'allowed' : 'denied';
+    box.dataset.resolvedElsewhere = '1';
+    for (const b of box.querySelectorAll('.acts button')) b.remove();
+    const v = box.querySelector('.verdict');
+    if (v) v.textContent = `${e.outcome === 'allowed' ? 'allowed' : 'denied'} ${elsewhere}`;
+    setTimeout(() => {
+      box.remove();
+      if (!node.asks.childElementCount) node.asks.hidden = true;
+    }, 4000);
+  }
+  const card = state.decisionsByRequest.get(e.requestId);
+  if (card && !card.answered) {
+    card.answered = true; // the tool-result that follows must not call it unanswered
+    settleDecisionOwner(card);
+    const what = e.kind === 'plan' ? (e.outcome === 'allowed' ? 'Plan approved' : 'Plan rejected') : 'Answered';
+    if (card.node) {
+      // Not markUnanswered: it WAS answered, just not here.
+      card.node.dataset.resolvedElsewhere = '1';
+      card.node.dataset.state = 'answered';
+      for (const i of card.node.querySelectorAll('input, button, textarea')) i.disabled = true;
+      card.node.querySelector('.qeyebrow')?.replaceChildren(el('span', { text: ours ? 'Answered' : e.by ? 'Answered on another device' : 'Settled' }));
+      const acts = card.node.querySelector('.qacts');
+      if (acts) acts.replaceChildren(el('span', { class: 'qverdict', text: `${what} ${elsewhere}.` }));
+    }
   }
 }
 
@@ -14729,7 +16582,7 @@ function dropRequest(nonce) {
  * `uncertain` (it may already have arrived) or `failed` (with the reason) —
  * such a row is never sent until the user says so.
  */
-function enqueueOutbox(text, { origin = 'queued', initial, reason, quiet = false, attachments } = {}) {
+function enqueueOutbox(text, { origin = 'queued', initial, reason, quiet = false, attachments, uuid } = {}) {
   const t = typeof text === 'string' ? text : '';
   const atts = Array.isArray(attachments) ? attachments : [];
   if (!t.trim() && !atts.length) return null; // BUG-150 D: nothing durable for a blank row (FEAT-177: unless it carries attachments)
@@ -14739,6 +16592,9 @@ function enqueueOutbox(text, { origin = 'queued', initial, reason, quiet = false
     ...(atts.length ? { attachments: atts } : {}),
     ...(initial ? { initial } : {}),
     ...(reason ? { reason } : {}),
+    // BUG-302 — the identity of the send this row stands in for. The server's outbox never hands over a row whose
+    // identity the session already holds, so moving a maybe-delivered send here can never deliver it twice.
+    ...(typeof uuid === 'string' && uuid ? { uuid } : {}),
     // The session settings a server-side resume would use (the tab owns them today).
     overrides: sessionOverrides({ resuming: true }) ?? null,
     templateIds: drawer.startTemplateIds?.() ?? null,
@@ -14751,7 +16607,7 @@ function enqueueOutbox(text, { origin = 'queued', initial, reason, quiet = false
     const row = { id: null, nonce: req.nonce, text: t, origin, state: 'pending', reason: 'not saved — copy it out before reloading', createdAt: Date.now(), local: true };
     state.queueUnfiled.push(row);
     if (queueKey && req.session) {
-      void api.outboxCreate(req).then((r) => {
+      void api.outboxCreate(req, browserKey()).then((r) => { // FEAT-197 — the server derives the device tag from the key
         const i = state.queueUnfiled.indexOf(row);
         if (i !== -1) state.queueUnfiled.splice(i, 1);
         if (r?.view) applyOutboxView(r.view, { quiet: true });
@@ -14765,8 +16621,8 @@ function enqueueOutbox(text, { origin = 'queued', initial, reason, quiet = false
   return req;
 }
 
-function queueMessage(text, attachments) {
-  if (!enqueueOutbox(text, { attachments })) return;
+function queueMessage(text, attachments, { uuid } = {}) {
+  if (!enqueueOutbox(text, { attachments, uuid })) return;
   const n = state.queue.filter((q) => q.state === 'queued' || q.state === 'pending' || q.state === 'sending').length;
   say(`message queued — ${n} waiting; it sends at the next pause (Edit or Discard it in the dock)`);
 }
@@ -14785,7 +16641,7 @@ async function flushPending() {
         const req = e?.req;
         if (!req?.session || !req.project) continue; // a new session without an id yet — retargetQueue fills it in
         let r;
-        try { r = await api.outboxCreate(e.discard ? { ...req, discard: true } : req); }
+        try { r = await api.outboxCreate(e.discard ? { ...req, discard: true } : req, browserKey()); }
         catch (err) {
           const why = err?.status === 404 ? 'the server does not know this session yet — Orchard keeps trying'
             : err?.status === 409 ? 'the server already holds a different message under this id — move this one to the composer and send it again'
@@ -14830,7 +16686,12 @@ async function refreshOutbox() {
 let startsBusy = false;
 async function refreshStarts() {
   const pid = state.current?.projectId;
-  if (!pid || state.current?.sessionId || !queueKey || startsBusy) return;
+  // BUG-312 — a fork is a pending-new view OF the target project, but it must NOT
+  // adopt that project's generic new-session start-outbox rows (those belong to the
+  // project's own `+new` view, not to this branch). Skip the fetch for a fork; the
+  // fork's OWN init-window queued rows render via rebuildQueue's `mine` filter (keyed
+  // on the fork's f\0 queueKey), and retargetQueue moves them to s\0 at session-init.
+  if (!pid || state.current?.sessionId || state.current?.forkPending || !queueKey || startsBusy) return;
   startsBusy = true;
   try {
     const v = await api.outboxStarts(pid);
@@ -14895,7 +16756,10 @@ function rebuildQueue() {
   }
   for (const r of v?.recent ?? []) known.add(r.nonce);
   // BUG-253: first messages of this project that did not start a session (new-session view only).
-  const sv = !sid && state.startOutbox && state.startOutbox.projectId === state.current?.projectId ? state.startOutbox : null;
+  // BUG-312 — never render the target project's start-outbox rows in a fork view (a
+  // fork does not own the project's generic new-session starts); its own rows come
+  // from the `mine` filter below, keyed on the fork's f\0 queueKey.
+  const sv = !sid && !state.current?.forkPending && state.startOutbox && state.startOutbox.projectId === state.current?.projectId ? state.startOutbox : null;
   for (const r of sv?.rows ?? []) rows.push({ ...r, local: false });
   const store = pendingStore();
   const mine = Object.values(store)
@@ -14970,22 +16834,33 @@ function importLegacyRows(k) {
 
 /**
  * A new session just got its id (session-init): its filed requests were under
- * `p\0<project>` with no session — point them at the session and send them.
- * Called ONLY from the session-init frame, never inferred from a key mismatch.
+ * `p\0<project>` (a plain new session) or `f\0<project>\0<source>` (a fork, BUG-312)
+ * with no session — point them at the session and send them. Called ONLY from the
+ * session-init frame, never inferred from a key mismatch.
  */
-function retargetQueue() {
-  const k = draftKey(state.current);
-  if (!queueKey || !k || k === queueKey || !queueKey.startsWith('p\x00') || !k.startsWith('s\x00')) return;
-  const target = outboxTarget();
+// BUG-310 r16 — move the FILED rows under one pending key (`p\0…`/`f\0…`) onto a real
+// `s\0…` session key, re-pointing each row's outbox target. Keyed by the EXPLICIT born
+// key, never state.current — so session-init can retarget the STARTING session's own rows
+// even when the user has navigated to another view during the init window. Pure data move:
+// touches no live-queue binding (queueKey) and repaints nothing; the caller owns those.
+function retargetFiledRows(fromKey, toKey, target) {
+  if (!fromKey || !toKey || fromKey === toKey) return false;
+  if (!(fromKey.startsWith('p\x00') || fromKey.startsWith('f\x00')) || !toKey.startsWith('s\x00') || !target) return false;
   const store = pendingStore();
   let moved = false;
   for (const e of Object.values(store)) {
-    if (e?.key !== queueKey || !e.req || !target) continue;
+    if (e?.key !== fromKey || !e.req) continue;
     Object.assign(e.req, target);
-    e.key = k;
+    e.key = toKey;
     moved = true;
   }
   if (moved) writePendingStore(store);
+  return moved;
+}
+function retargetQueue() {
+  const k = draftKey(state.current);
+  if (!queueKey || !k || k === queueKey || !(queueKey.startsWith('p\x00') || queueKey.startsWith('f\x00')) || !k.startsWith('s\x00')) return;
+  retargetFiledRows(queueKey, k, outboxTarget());
   queueKey = k;
   void flushPending();
   void refreshOutbox();
@@ -15063,10 +16938,11 @@ function undoQueueDiscard() {
 async function saveQueueEdit(item, text) {
   if (text === item.text) return true;
   if (!text.trim()) { say('an empty message cannot be queued — use Discard to remove it', true); return false; }
-  return outboxAct(item, (sid, id) => api.outboxEdit(sid, id, text), {
+  return outboxAct(item, (sid, id) => api.outboxEdit(sid, id, text, browserKey()), {
     onConflict: () => {
       node.prompt.value = node.prompt.value ? `${node.prompt.value}\n\n${text}` : text;
       autosize();
+      saveDraft(state.current); // BUG-310 r13 — the edited words are now this view's draft; record under its key now
       say('that message had already been sent, so the edit was not applied — your edited words are in the message box', true);
     },
   });
@@ -15111,6 +16987,7 @@ async function moveRowToComposer(item) {
     if (!ok) return;
   }
   node.prompt.value = node.prompt.value ? `${node.prompt.value}\n\n${item.text}` : item.text;
+  saveDraft(state.current); // BUG-310 r13 — the words are now this view's draft; record under its key now
   rebuildQueue();
   paintQueue();
   autosize();
@@ -15345,6 +17222,14 @@ async function submit() {
   const attachments = attRefsForSend();
   if (!text && !attachments.length) return;
 
+  // BUG-310 r14 — capture the key this text was typed under ONCE, now, before
+  // ANY state mutation below (notably the fork branch clearing state.forkFrom,
+  // which re-points draftKeyFor from the armed-fork `f\0…` key to the source
+  // session's `s\0…` key). The send-clear must drop exactly THIS key — the one
+  // the sent words lived under — never a key re-derived after the view moved,
+  // or a fork send would delete the SOURCE session's own unsent draft.
+  const sentKey = draftKeyFor(state.current);
+
   // Bare /model: the CLI's interactive picker is terminal chrome the SDK
   // cannot ship, and burning a turn to print usage text helps no one — the
   // app's own model popover IS that selection UI. With an argument
@@ -15352,6 +17237,7 @@ async function submit() {
   if (text === '/model') {
     node.prompt.value = '';
     autosize();
+    saveDraft(state.current); // BUG-310 — the composer is cleared; drop its draft so a reload is empty
     node.modelBtn.click();
     return say('the model picker is this session’s /model — "/model <name>" sends straight to the CLI');
   }
@@ -15396,10 +17282,28 @@ async function submit() {
     node.prompt.value = '';
     autosize();
     attClear();
+    saveDraft(state.current); // BUG-310 — the text is committed to the queue; drop its draft so a reload is empty
     return;
   }
 
-  if (state.live && state.ws) {
+  // BUG-301 — the composer sends only to the session on screen. The driving
+  // socket's session (learned from ITS session-init) must be the view's; if they
+  // ever disagree, refuse and keep the text rather than send it somewhere else.
+  if (state.live && state.ws && state.sdkSessionId && state.current?.sessionId && state.sdkSessionId !== state.current.sessionId) {
+    return say('not sent — this tab’s connection belongs to a different session than the one on screen; reopen the session to re-sync', true);
+  }
+
+  // BUG-310 r19 — the live socket drives the OPEN session (state.openProjectId's). If the
+  // view on screen belongs to a DIFFERENT project — a pending-new or fork view (sessionId
+  // null, so the BUG-301 guard above, which needs a current.sessionId, cannot see it)
+  // reached by switching projects while the open session was still initialising — that
+  // socket is NOT this view's. A `send` into it delivers the on-screen view's text into the
+  // foreign open session and clears the on-screen draft (observed: a message typed in B's
+  // new-session composer delivered into A's session, and p\0B cleared). The submit must
+  // target the identity of state.current, so skip the live path when the dock is foreign;
+  // the start gate below starts/forks the on-screen view's OWN session (and startTurn
+  // refuses to destroy the foreign history still visible on screen rather than mis-deliver).
+  if (state.live && state.ws && !dockIsForeign()) {
     /*
      * MID-TURN SENDS QUEUE — they do not pretend. The server refuses a send
      * while a turn runs, and the old code painted the bubble anyway: the
@@ -15430,6 +17334,7 @@ async function submit() {
       node.prompt.value = '';
       autosize();
       attClear();
+      saveDraft(state.current); // BUG-310 — committed to the queue; drop its draft so a reload is empty
       return;
     }
     const bubbleEl = youBubble(mainThread(), text, attachments);
@@ -15440,6 +17345,7 @@ async function submit() {
     state.lastTurnPrompt = text; // BUG-031: what the provider-error Retry re-sends
     node.prompt.value = '';
     autosize();
+    saveDraft(state.current); // BUG-310 — sent; drop its draft so a reload is empty
     state.turnStartedAt = Date.now();
     state.turnStartUnknown = false; // BUG-033: this tab started this turn — the clock is real
     setBusy(true);
@@ -15454,22 +17360,27 @@ async function submit() {
   // resuming it (which this machine cannot do).
   if (state.forkFrom) {
     const from = state.forkFrom;
-    const dir = state.forkEncodedDir; // BUG-090: server-supplied SOURCE dir for a needs-fork branch
+    const dir = state.forkEncodedDir; // BUG-090/BUG-312: SOURCE dir to stage from (explicit fork field)
+    // BUG-312 — the sent text's draft is dropped by startTurn under `sentKey` (the
+    // fork's own `f\0…` slot, captured at the top of submit). forkFrom is cleared here
+    // so a second Enter in the init window does NOT re-enter this branch and re-fork;
+    // state.current.forkPending is LEFT set so a follow-up typed before session-init
+    // still keys to the fork's f\0 slot, which session-init then rekeys to s\0<forkId>.
     state.forkFrom = null;
     state.forkEncodedDir = null;
-    return startTurn(text, { resumeSessionId: from, fork: true, resumeEncodedDir: dir ?? undefined, attachments });
+    return startTurn(text, { resumeSessionId: from, fork: true, resumeEncodedDir: dir ?? undefined, attachments, sentKey });
   }
 
   // A re-armed session wins: resume the exact SDK session that dropped.
   if (state.resumeOnNextSend) {
     const resume = state.resumeOnNextSend;
     state.resumeOnNextSend = null;
-    return startTurn(text, { resumeSessionId: resume, attachments });
+    return startTurn(text, { resumeSessionId: resume, attachments, sentKey });
   }
   const resume = state.current.sessionId && state.current.os !== 'windows' && !state.sdkSessionId
     ? state.current.sessionId
     : undefined;
-  await startTurn(text, { resumeSessionId: resume, attachments });
+  await startTurn(text, { resumeSessionId: resume, attachments, sentKey });
 }
 
 /*
@@ -15488,6 +17399,70 @@ async function submit() {
  * ANOTHER tab is not detached and comes back `live-elsewhere`, so a genuine
  * second tab keeps following read-only.
  */
+/*
+ * FEAT-197 (review F3) — re-try a promptless join that was held off by another
+ * device's in-flight delivery. Bounded: a few short tries, then the ordinary
+ * "send to resume" path stands.
+ */
+let rejoinTimer = null;
+let rejoinTries = 0;
+function scheduleRejoin() {
+  if (rejoinTimer) return;
+  if (rejoinTries >= 5) { rejoinTries = 0; return; }
+  rejoinTries++;
+  const scope = state.txScope;
+  const sess = { sessionId: state.current?.sessionId, encodedDir: state.current?.encodedDir, displayTitle: state.current?.title, os: state.current?.os };
+  rejoinTimer = setTimeout(() => {
+    rejoinTimer = null;
+    if (scope !== state.txScope || !sess.sessionId || state.current?.sessionId !== sess.sessionId) { rejoinTries = 0; return; }
+    void reattachDriving(sess);
+  }, 1500 * rejoinTries);
+}
+
+/*
+ * FEAT-197 — the reconnect FAST PATH. A tab that dropped mid-turn knows its
+ * position in the session's shared stream (`state.streamPos`). It asks for a
+ * promptless join WITH that position: the server either hands back exactly the
+ * frames it missed, then `replay-complete` (recovered in place — no transcript
+ * re-read, no repaint), or refuses with `replay-gap` / `nothing-to-reattach`
+ * without attaching, and the caller falls back to the BUG-278 transcript path.
+ * Skipped while this tab holds an UNCONFIRMED send or start (review F6): only
+ * the transcript can settle those honestly.
+ */
+async function tryReplayReattach(c, timeoutMs = 8000) {
+  const pos = state.streamPos;
+  if (!pos || !pos.epoch || !Number.isFinite(pos.seq)) return { ok: false, why: 'no-position' };
+  if (pos.sessionId && pos.sessionId !== c.sessionId) return { ok: false, why: 'other-session' };
+  if (state.pendingStart != null || state.pendingSend || state.sendAttempts.size) return { ok: false, why: 'unconfirmed-send' };
+  const p = state.projects.find((x) => x.id === c.projectId);
+  if (!p || state.live) return { ok: false, why: 'not-applicable' };
+  const scope = state.txScope;
+  let ws;
+  try { ws = await withTimeout(connect(), timeoutMs); } catch { return { ok: false, why: 'connect' }; }
+  if (scope !== state.txScope || state.ws !== ws) {
+    try { ws.close(); } catch { /* gone */ }
+    return { ok: false, why: 'superseded' };
+  }
+  const result = await new Promise((resolve) => {
+    const timer = setTimeout(() => { if (state.replayWait?.resolve === done) state.replayWait = null; resolve({ ok: false, why: 'timeout' }); }, timeoutMs);
+    function done(r) { clearTimeout(timer); resolve(r); }
+    state.replayWait = { resolve: done };
+    send({
+      type: 'start', projectId: p.id, resumeSessionId: c.sessionId,
+      resumeEncodedDir: c.encodedDir ?? undefined,
+      replay: { epoch: pos.epoch, sinceSeq: pos.seq },
+    });
+  });
+  if (!result.ok && state.ws === ws) {
+    // A timed-out attempt is abandoned deliberately — never left half-attached.
+    state.closingOnPurpose = true;
+    try { ws.close(); } catch { /* gone */ }
+    state.ws = null;
+    state.live = false;
+  }
+  return result;
+}
+
 async function reattachDriving(sess) {
   const p = currentProject();
   if (!p || !sess?.sessionId) return;
@@ -15498,7 +17473,12 @@ async function reattachDriving(sess) {
   paintSessStatus();
   let ws;
   try { ws = await connect(); }
-  catch { state.sessReconnecting = false; paintSessStatus(); return; }
+  catch {
+    // BUG-301 — a superseded connect after a switch belongs to the view we left:
+    // never touch the new view's reconnecting state.
+    if (scope === state.txScope) { state.sessReconnecting = false; paintSessStatus(); }
+    return;
+  }
   // Switched away (or a real send opened its own socket) while connecting — this
   // one is not ours to keep; close it rather than drive a session off-screen.
   if (scope !== state.txScope || state.ws !== ws) {
@@ -15529,7 +17509,7 @@ async function reattachDriving(sess) {
  * entered message"). The flag rides on state so the refusal path (which runs
  * later, from the socket) can honour it without re-deriving who started the turn.
  */
-async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepComposer, attachments, continueFrom } = {}) {
+async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepComposer, attachments, continueFrom, sentKey } = {}) {
   const p = currentProject();
   if (!p) return;
   // BUG-252 — starting a session is a navigation too: a link still resolving must
@@ -15550,7 +17530,7 @@ async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepCo
     // resetTranscript re-binds ownership + restores them by construction, so
     // nothing queued in this fresh start is left un-filed.
     resetTranscript();
-    state.current.title = titleFrom(text);
+    setViewMeta({ title: titleFrom(text) }); // BUG-310 r15 — non-identity meta of the view on screen
   }
   /*
    * BUG-149: keep the ELEMENT, not just the intention to find it again. The
@@ -15575,7 +17555,22 @@ async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepCo
   // replaced a duplicate). Recovery reconciles this bubble by that uuid.
   const startUuid = newSendUuid();
   if (startedBubble && startUuid) startedBubble.dataset.uuid = startUuid;
-  if (!keepComposer) { node.prompt.value = ''; autosize(); attClear(); }
+  if (!keepComposer) {
+    node.prompt.value = ''; autosize(); attClear();
+    // BUG-310 r14 — drop the draft under the key the sent text was typed under.
+    // `sentKey` is captured at the very top of submit(), BEFORE the fork branch
+    // clears state.forkFrom, so for a fork send it is the armed-fork `f\0…` key —
+    // NOT the source session's `s\0…` key that draftKeyFor(state.current) would
+    // now re-derive (which would wrongly delete the source's own unsent draft).
+    // The handoff caller (continueFrom) passes no sentKey → fall back as before.
+    if (sentKey) { writeDraft(sentKey, ''); boundComposerText = node.prompt.value; }
+    else saveDraft(state.current); // BUG-310 — sent; drop its draft (new session's pending-new key, or the resumed session's) so a reload is empty
+    // BUG-310 r9 — a brand-new session's composer stays bound to `p\0<project>` while
+    // its start is in flight. A follow-up typed before session-init is the project's
+    // new-session draft; session-init's rekey (while the tab is still on this view)
+    // moves it onto `s\0<dir>\0<id>` with the session. If the user switches away first,
+    // it stays as the project's new-session draft (accepted residual).
+  }
   node.box.hidden = false;
   node.frozen.hidden = true;
   node.agentDone.hidden = true;
@@ -15585,9 +17580,13 @@ async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepCo
   // new session's connect() is near-instant and never a resume, so it is not
   // labelled reconnecting (nothing to reattach to).
   if (resumeSessionId) { state.sessReconnecting = true; paintSessStatus(); }
+  // BUG-301 — the view this start was typed in. connect() refuses to hand back a
+  // socket once that view is gone, so a start can never ride into another view.
+  const origin = { ...state.current };
   try {
     await connect();
   } catch (err) {
+    if (err?.superseded) return keepUnsentStart(origin, text, { keepComposer, continueFrom, attachments });
     state.sessReconnecting = false;
     paintSessStatus();
     return say(err.message, true);
@@ -15603,6 +17602,15 @@ async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepCo
   state.pendingStartEl = startedBubble ?? null;
   state.pendingStartResume = resumeSessionId ?? null; // so a pre-turn refusal (BUG-029) can re-arm the SAME resume
   state.pendingStartKeepComposer = !!keepComposer; // BUG-132: this text is not the composer's — the rollback must not put it there
+  // BUG-310 r16 — the key THIS start owns, in the SAME tick as pendingStart. `sentKey` was
+  // captured at submit() top (before the fork branch cleared state.forkFrom), so it is the
+  // armed-fork `f\0…` key for a fork send and the `p\0…` new-session key for a fresh start —
+  // the exact key session-init must move to the real `s\0…` id, WHATEVER view is on screen
+  // when init lands. The handoff caller passes no sentKey → derive from the view (its own
+  // fresh pending key). NOT cleared by the success `start` ack (which can precede session-init,
+  // the ack-first ordering) nor by clearPendingDelivery (a nav whose born session still inits);
+  // only consumed by session-init and dropped on the abandon paths.
+  state.pendingStartDraftKey = sentKey ?? draftKeyFor(state.current);
   const templateIds = drawer.startTemplateIds();
   // BUG-198 round 2 — a start that BIRTHS a session (new, or a fork) carries this
   // bag: bind it to a pending token + this socket so only ITS session-init adopts it.
@@ -15626,6 +17634,30 @@ async function startTurn(text, { resumeSessionId, fork, resumeEncodedDir, keepCo
     overrides: sessionOverrides({ resuming: !!resumeSessionId, forking: !!fork }), // BUG-196 round 4 — a resume never carries a provider
   });
   renderTree();
+}
+
+/*
+ * BUG-301 — a start whose socket opened after the user had left its view was
+ * never sent (connect() retired the socket). Its text is the user's, so it is put
+ * back where they typed it — that session's composer draft (or the composer
+ * itself when that session is on screen again) — and they are told. It is never
+ * sent from, or into, the view now on screen.
+ */
+function keepUnsentStart(origin, text, { keepComposer, continueFrom, attachments } = {}) {
+  if (keepComposer || continueFrom || !text) return; // not composer text (a queue retry / a handoff label)
+  const key = draftKey(origin);
+  if (!key) return;
+  if (draftKeyFor(state.current) === key) { // BUG-310 r4/r12 — the composer's derived key
+    const cur = node.prompt.value;
+    node.prompt.value = cur.trim() ? `${cur}\n${text}` : text;
+    autosize();
+    saveDraft(state.current); // BUG-310 — the restored text is now this composer's draft; persist it
+  } else {
+    const prev = state.drafts.get(key); // the Map is the truth
+    writeDraft(key, prev && prev.trim() ? `${prev}\n${text}` : text); // BUG-310 — an edit of that session's draft
+  }
+  const where = origin.title ? `“${origin.title}”` : 'that session';
+  say(`not sent — you left ${where} before its connection opened; your message is back in its composer${attachments && attachments.length ? ' (re-attach any files)' : ''}`, true);
 }
 
 /** The session-scope overrides that are legal to send with `start`. */
@@ -15682,6 +17714,11 @@ function autosize() {
 }
 
 node.prompt.addEventListener('input', autosize);
+// BUG-310 — keep this session's draft in step with the composer as the user types,
+// so an abrupt reload (no switch first) restores it. r13: the in-memory Map write is
+// SYNCHRONOUS under the key derived NOW (recordComposerEdit); only the sessionStorage
+// mirror is debounced. `pagehide` below flushes the pending mirror synchronously.
+node.prompt.addEventListener('input', () => { try { recordComposerEdit(); } catch { /* nicety */ } });
 
 /* -------------------------------------------------- "/" command palette */
 /*
@@ -15730,6 +17767,7 @@ function pickSlash(c) {
   hideSlashPop();
   node.prompt.focus();
   autosize();
+  saveDraft(state.current); // BUG-310 r13 — record the slash prefix under THIS view's key now
 }
 
 node.prompt.addEventListener('input', updateSlashPop);
@@ -15778,13 +17816,26 @@ $('#forkBtn').addEventListener('click', () => {
   const keepArmed = { ...state.overrides };
   resetOverrides(ovrPending());
   Object.assign(state.overrides, keepArmed);
+  // BUG-312 — like armFork, the frozen-bar fork becomes an honest PENDING-NEW view:
+  // the SOURCE id/dir move to explicit fork fields and state.current.sessionId goes
+  // null until session-init names the fork's own id. The source dir (for staging) is
+  // captured BEFORE encodedDir is nulled.
+  // BUG-310 r15 — build the fork view through THE binder (setCurrentView): it flushes
+  // the source's outgoing draft to its own key, swaps to the frozen fork view, and
+  // restores the fork's own f\0 draft. No in-place mutation of the frozen view.
+  const srcDir = pf ? pf.resumeEncodedDir : state.current.encodedDir; // capture before the view change nulls encodedDir
+  const forkView = { ...state.current, sessionId: null, encodedDir: null, forkPending: sid }; // keys the draft/queue to the fork's own f\0 slot
+  if (!pf) forkView.os = 'linux';
+  state.stationSessionId = null; // Finding #2 — don't leak the source's requests into the fork window
+  if (pf) state.pendingFork = null;
+  setCurrentView(forkView);
+  // Re-arm AFTER the binder — setCurrentView clears forkFrom/forkEncodedDir (a view
+  // change abandons any prior fork); these name THIS fork's source to stage from.
   state.forkFrom = sid;
-  if (pf) {
-    state.forkEncodedDir = pf.resumeEncodedDir;
-    state.pendingFork = null;
-  } else {
-    state.current.os = 'linux';
-  }
+  state.forkEncodedDir = srcDir;
+  // BUG-312 — re-bind the queue to the fork's pending key (the view was the source's
+  // s\0 key until now); the composer's f\0 draft was already restored by setCurrentView.
+  adoptQueueRows();
   node.box.hidden = false;
   node.frozen.hidden = true;
   node.prompt.focus();
@@ -16843,6 +18894,9 @@ function paintModelPop() {
         if (o.v === null) delete state.overrides[field];
         else state.overrides[field] = o.v;
         persistOverrides();
+        // BUG-313 as shipped owns only permissionMode; model/effort keep their existing
+        // localStorage-override path. Cross-device model/effort sync is BUG-314.
+
         const live = dockEffective()?.effective;
         say(live
           ? `${field}: ${o.v ?? 'project default'} — applies to the NEXT session; the one running keeps ${live[field] ?? 'its current value'}`
@@ -16888,6 +18942,7 @@ function paintModelPop() {
     if (dockLive()) { setModelLive(v); return; } // BUG-106 — only a live session IN VIEW takes a live change
     if (v === null) delete state.overrides.model; else state.overrides.model = v;
     persistOverrides();
+    // BUG-313 as shipped owns only permissionMode; model keeps its localStorage path (BUG-314).
     const live = dockEffective()?.effective;
     say(live
       ? `model: ${v ?? 'project default'} — applies to the NEXT session; the one running keeps ${live.model ?? 'its current value'}`
@@ -17423,6 +19478,12 @@ function syncLayout() {
   }
   wasPhone = phone;
   paintFold();
+  // FEAT-171 — the running sheet never survives a layout switch (r5: the
+  // indicator instance itself is dropped; syncStripMount mounts a fresh, closed
+  // one if the new layout shows it), and aria-expanded reports the layout's own
+  // open state
+  stripMount = null;
+  syncStripMount();
 }
 syncLayout();
 window.addEventListener('resize', syncLayout);
@@ -17510,9 +19571,29 @@ async function startScratch() {
   state.expanded.add(p.id);
   startNew(p.id);
 }
-node.findInput.addEventListener('focus', () => void loadAllSessionsFull());
-node.findInput.addEventListener('input', () => { scheduleContentSearch(); renderTree(); });
+node.findInput.addEventListener('focus', () => { void loadAllSessionsFull(); updateFromPopover(); });
+node.findInput.addEventListener('input', () => { updateFromPopover(); scheduleContentSearch(); renderTree(); });
+// FEAT-211 — a late blur hide, so a mousedown pick (which preventDefaults the
+// blur) still lands before the popover closes.
+node.findInput.addEventListener('blur', () => setTimeout(hideFromPop, 120));
 node.findInput.addEventListener('keydown', (e) => {
+  // FEAT-211 — while the from: picker is open it owns the arrows/Enter/Escape.
+  if (fromPopOpen()) {
+    const opts = fromPopOptions(parseAuthorFilter(authorFilterContext()?.text ?? '').token);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!opts.length) return;
+      fromPopSel = (fromPopSel + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length;
+      renderFromPop(opts);
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (opts.length) applyFromPick(opts[Math.min(fromPopSel, opts.length - 1)]);
+      return;
+    }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideFromPop(); return; }
+  }
   if (e.key !== 'Enter') return;
   e.preventDefault();
   // "#partial" + Enter completes the project scope; a completed query searches.
@@ -17665,6 +19746,10 @@ window.addEventListener('pagehide', () => {
     localStorage.setItem(READMARK_KEY, JSON.stringify(Object.fromEntries(state.readMarks)));
     localStorage.setItem(BOOKMARK_KEY, JSON.stringify(Object.fromEntries(state.bookmarks)));
   } catch { /* full/private */ }
+  // BUG-310 r3 — flush a still-debounced EDIT (a reload inside the input debounce
+  // must keep it). flushDraft writes nothing if this tab changed nothing, so an
+  // idle tab's reload never wipes another tab's draft or resurrects a sent one.
+  try { flushDraft(state.current); } catch { /* nicety */ }
 });
 
 /* ═══════════════════════════════════ in-app guide reader (FEAT-075) ═══════
@@ -19260,6 +21345,16 @@ function heroPills(t, v, kind) {
   }
   if (v.severity && v.severity !== 'not_recorded') pill(`tp-sev sev-${v.severity.slice(0, 3)}`, `${v.severity} severity`);
   else pill('tp-sev tp-none', 'Severity not recorded');
+  // FEAT-191 §4 — the per-ticket git FLOW, shown ONLY when the record carries one
+  // (absent = undecided, so no pill). The flow is owned by the ticket record and
+  // surfaced on the payload by the server (ARCH-010), never re-derived here.
+  if (t.flow === 'branch' || t.flow === 'legacy') {
+    pill(`tp-flow tp-flow-${t.flow}`,
+      t.flow === 'branch' ? 'branch flow' : 'legacy flow',
+      t.flow === 'branch'
+        ? 'FEAT-191 pilot: this ticket commits on its own ticket/<id> branch and lands to main as one squash commit'
+        : 'this ticket uses the legacy mixed-tree flow (container/Codex, or a board-state ticket)');
+  }
   return pills;
 }
 
@@ -20209,10 +22304,23 @@ async function transcriptReadable(dir, id) {
 function renderUnresolvedRoute(p, route, res) {
   selectProject(p.id, { quiet: true });
   resetOverrides(OVR_NONE); // BUG-198 round 2 — no session here: owns nothing, never adopted (selectProject no longer clears)
-  state.current = { projectId: p.id, encodedDir: null, sessionId: null, title: null, os: null };
+  // BUG-310 r10 — a dead/unresolvable link (incl. Back to a deleted session) is a
+  // view boundary: route it through the ONE binder like openSession/startNew.
+  // Before r10 this bare assignment skipped the flush/restore, so the dead-link view
+  // kept showing the PREVIOUS session's draft and typing/sending here stored it
+  // under the wrong key (verify 7104a10a). The unresolved view belongs to project p
+  // and its composer is a would-be new message in p, so it binds to p's new-session
+  // key `p\0<project>` — the SAME key startNew(p) uses, so dead-link → New session is
+  // seamless — after flushing the outgoing session's draft to its own key.
+  setCurrentView({ projectId: p.id, encodedDir: null, sessionId: null, title: null, os: null });
   followCurrent(false);
   clearPendingDelivery(); // BUG-079: a link that resolves to no session is still a boundary
   closeSocket();
+  // FEAT-126 r21 — this boundary owns no session, so the previous session's
+  // station id must not survive to be refetched under it by the rail (which reads
+  // requestsSessionId()). Cleared here with the other lifecycle "never inherit"
+  // state, not in resetTranscript's rail chokepoint.
+  state.stationSessionId = null;
   resetTranscript();
   renderTree();
   const short = `${route.sessionId.slice(0, 8)}…`;
@@ -20319,6 +22427,7 @@ async function boot() {
   loadExpanded(); // the user's working set of open projects survives reloads
   loadSeen();
   loadMarks(); // FEAT-118 — read-marks and bookmarks survive a reload
+  loadDrafts(); // BUG-310 — unsent composer drafts survive a reload (before applyRoute opens its session)
   // A project restored as expanded must get its list NOW — without this its
   // kids sit empty until the background sweep happens to reach it.
   for (const id of state.expanded) if (state.projects.some((p) => p.id === id)) void loadSessions(id);
@@ -20331,7 +22440,7 @@ async function boot() {
       const first = state.projects[0];
       state.expanded.add(first.id);
       selectProject(first.id, { quiet: true });
-      state.current.title = null;
+      setViewMeta({ title: null });
       paintCrown();
       renderTree();
       await loadSessions(first.id);
@@ -20401,6 +22510,10 @@ async function boot() {
     // raw command text and that every item stays within the hard length cap.
     isoLabel, restLabel, runningAgentCount, truncFine, MAX_FINE, currentProject,
     backToMain, applyAppend, refreshLive, menu, visibleSessions, rowTitle,
+    // BUG-313 — the watch-socket (re)connect + the gap-resync, exposed so a verify
+    // script can drive the REAL watch-socket-drop-misses-push path (a phone whose
+    // socket was down when the PC toggled) and assert convergence on reconnect.
+    watch, refreshPermRecord,
     // FEAT-154: the session-row builder + its ground-truth lifecycle resolver,
     // exposed so a verify script can drive the REAL state→indicator mapping and
     // the waiting > running > error > finished > idle precedence directly.
@@ -20442,6 +22555,11 @@ async function boot() {
     // overrides the same way the model popover and skip-perms toggle do.
     persistOverrides, paintModelBtn, paintModelPop, sessionOverrides,
     refreshRail, renderRail,
+    // FEAT-126 (round-11): the "not sorted yet" net reader, exposed so a verify
+    // script can drive the REAL collectNotSorted (DOM → the pure netNotSorted).
+    // The source jump (goToSource) was removed in round-18 (property (c) rescoped
+    // to no-jump), so nothing to export for it.
+    collectNotSorted,
     // FEAT-153: the board grid + answer mount, so a verify script can drive the
     // real grid render, the current-session partition, and the click→answer flow.
     renderBoardGrid, boardGridModel, currentSessionTicketIds, openAnswer, closeAnswer,
@@ -20456,6 +22574,11 @@ async function boot() {
     // the route and assert on what it rendered without re-deriving the rules.
     // `ticketDetailNode` is the REUSABLE renderer FEAT-053's modal should call.
     tv, showTickets, navTickets, loadTicketRows, ticketDetailNode,
+    // FEAT-191 — the session-header flow indicator + the per-ticket flow label
+    // rule + the ref-ledger alarm card, exposed so a verify script can drive the
+    // REAL render (sc-meta flow bit, needsLedgerAlarmCard) and the pure label
+    // mapping without re-deriving the provider/isolation rule here.
+    mountSessionConfigCard, sessionFlowLabel, needsLedgerAlarmCard,
     // The redesign (docs/analysis/ticket-board-redesign-plan.md): the view model
     // that normalises a migrated record and a legacy prose ticket into one shape,
     // exposed so a verify script can assert what the BANDS were built from

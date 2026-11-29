@@ -11,7 +11,7 @@
   "reported": "2026-11-28",
   "reported_by": "agent",
   "owner": "unassigned",
-  "work_state": "open",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -39,6 +39,21 @@
       "same_provider": true,
       "fallback_reason": "openai-quota-window",
       "note": "IV mx1fjj4o on committed bytes. REACHABLE: with CLAUDE_STATION_SURVIVE=0 a direct Claude session escapes agents.slice (spawnProcess set only under survivalEnabled(); agent-bridge/claude-runtime never call agentSpawnArgs). Cross-provider owed."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "63f8b6c7-0dd8-42ea-86b9-cfe61e1a07fe",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:13:29.622Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "7a47c4e019fafed59f0b26961de86a9dc47585d058f58c6f8af86b2285247504",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
     }
   ],
   "verification_class": "plan+review",
@@ -198,3 +213,18 @@ Agent work runs inside a capped systemd user slice. A runaway agent is throttled
 
 ### 2026-11-29 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic run 428c678b-eadf-4120-bd78-5e2fac5a84ae — VERDICT: BROKEN — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — IV mx1fjj4o on committed bytes. REACHABLE: with CLAUDE_STATION_SURVIVE=0 a direct Claude session escapes agents.slice (spawnProcess set only under survivalEnabled(); agent-bridge/claude-runtime never call agentSpawnArgs). Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 63f8b6c7-0dd8-42ea-86b9-cfe61e1a07fe — VERDICT: HOLDS — mixed-state candidate 7a47c4e019fa — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain finish-10, r8)
+- **Fix (r8):** closes IV run 428c678b (REACHABLE): with `CLAUDE_STATION_SURVIVE=0` a direct Claude CLI was the SDK's plain child of the server and escaped agents.slice. `src/server/agent-bridge.ts` (iso==='direct', survival off, provider≠openai, slice configured + systemd-run available) now hands the SDK a scope-only `spawnClaudeCodeProcess` built by the shared `agentSpawnArgs` chokepoint (stderr drained, abort signal passed). Opt-out `CLAUDE_STATION_AGENT_SLICE=''` keeps the plain spawn.
+- **regressed-from:** this lane's earlier "Decided, NO action (per directive)" entry on the SURVIVE=0 path. The IV showed it reachable, so it is fixed now.
+- **Test:** NEW `scripts/verify-feat-217-survive0.mjs`. Real server, real SDK, fake CLI recording `/proc/self/cgroup`. Legs S0 / OPT / ON. The discriminator is CLI-own-scope vs server-cgroup, because the lane itself runs in an agents.slice scope. **PASS 8/8** on the fixed tree.
+- **Must-FAIL:** HEAD agent-bridge.ts gives **FAIL 2/3** on S0: the CLI shares the server's cgroup.
+- **Anti-regressions** (fixed tree):
+  - verify-bug-196-matrix 0, verify-feat-217-pathways 0, verify-bug-278-resume-uuid 0.
+  - verify-bug-091-host-spawn 1: the codex PATH-order check. It is **pre-existing**: it fails identically on a HEAD export.
+  - verify-feat-065-delivery 1: its harness treats the advisory memory-unify ENOENT frame as fatal. It is **pre-existing**: it fails identically on a HEAD export.
+- **IV:** mx29wfcb-428b67ea, run 63f8b6c7, **HOLDS** (same-provider: OpenAI weekly quota exhausted). Adversarial: hung-CLI scoped/plain parity 4/4. The IV did not test a real OOM at 10G, the real claude binary, or user-stop abort of a mid-turn scoped CLI.
+- **Risk bucket:** session-lifecycle. A cross-provider verify is still owed. The fix takes effect only after the user restarts the service.

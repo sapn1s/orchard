@@ -61,8 +61,11 @@ export interface EffectiveConfig {
    *  - 'project'           — the project's stored setting (or the plain default)
    *  - 'live-change'       — a `set-permission-mode` command changed it AFTER
    *                          the session started, and the CLI accepted it
+   *  - 'session-record'    — BUG-313: the server-owned per-session settings record
+   *                          seeded it on a resume-relaunch (the value the user last
+   *                          chose, surviving across detach/reattach and devices)
    */
-  permissionModeSource: 'session-override' | 'container-default' | 'project' | 'live-change';
+  permissionModeSource: 'session-override' | 'container-default' | 'project' | 'live-change' | 'session-record';
   /**
    * A live permission-mode change the engine ACCEPTED but that is not in force
    * yet: made mid-turn on an engine with no mid-turn switch (Codex), it governs
@@ -165,6 +168,15 @@ export interface QuestionAnswer {
   /** Free text the user typed instead of / alongside an option ("Other"). */
   other?: string | null;
 }
+
+/**
+ * FEAT-197 — which client/device a message came from: `id` is a hash the
+ * SERVER derived from the sending connection's own secret browser key, `label`
+ * the device class of that connection's own User-Agent (sender-tags.ts
+ * senderOf — the only producer). Never read from a client field. Display
+ * metadata only — it is NEVER part of the prompt the model sees.
+ */
+export interface SenderTag { id: string; label: string }
 
 export type StationEvent =
   /** Session is live. Carries the real SDK session_id, which is what resume/fork need. */
@@ -275,7 +287,39 @@ export type StationEvent =
    * queued rows (`ids`). A driving tab paints `text` as the user's bubble and
    * goes busy; the rows leave every tab's dock as it next reads the outbox.
    */
-  | { t: 'outbox-turn'; sessionId: string; text: string; ids: string[] }
+  | { t: 'outbox-turn'; sessionId: string; text: string; ids: string[]; uuid?: string; attachments?: AttachmentRef[]; from?: SenderTag }
+  /**
+   * FEAT-197 — a client of this session sent a message directly (an idle
+   * `send`, or a prompt-bearing reattach) and the session accepted it.
+   * Broadcast to EVERY attached client (and ringed, so a reconnecting client
+   * replays it): a client that already shows a bubble with this `uuid` (the
+   * sender's optimistic one) does nothing; every other paints it and goes busy.
+   * `queued` = the session held it behind a running turn (BUG-159).
+   */
+  | { t: 'user-turn'; sessionId: string | null; text: string; uuid?: string; attachments?: AttachmentRef[]; queued?: boolean; from?: SenderTag; turnStartedAt: number | null }
+  /**
+   * FEAT-197 — a control request (approval / question / plan) was SETTLED —
+   * answered by one client (first answer wins), refused by the deadline, or
+   * aborted. Every attached client closes its copy of the card.
+   */
+  /**
+   * FEAT-197 — the end of a reconnect replay (to the reconnecting client only):
+   * every missed frame has been sent; `busy`/`turnStartedAt` are the CURRENT
+   * truth. Snapshots follow it, so current state is what the client ends on.
+   */
+  | { t: 'replay-complete'; count: number; busy: boolean; turnStartedAt: number | null; streamSeq: number }
+  /**
+   * `by` = the server-minted connId of the socket whose answer won (absent for
+   * the deadline / an abort / any other settle). A client compares it with the
+   * connIds its own `hello` replies gave it — never with anything it chose.
+   */
+  | { t: 'control-resolved'; requestId: string; kind: 'approval' | 'question' | 'plan'; outcome: 'allowed' | 'denied'; by?: string }
+  /**
+   * FEAT-197 round 2 — reply to a client `hello`, to that socket only: its
+   * server-minted `connId`, its sender identity, and `key` ONLY when the server
+   * minted a new browser key (the browser stores it; it is never broadcast).
+   */
+  | { t: 'hello'; connId: string; sender: SenderTag; key?: string }
   | {
       t: 'turn-end';
       subtype: string;
@@ -443,7 +487,7 @@ export type StationEvent =
        * sent or started; the tab hands the prompt to the outbox, which delivers
        * it once the container is ready.
        */
-      code?: 'live-elsewhere' | 'nothing-to-reattach' | 'runtime-check-pending' | 'outbox-pending' | 'client-outdated' | 'rebuild-hold' }
+      code?: 'live-elsewhere' | 'nothing-to-reattach' | 'replay-gap' | 'runtime-check-pending' | 'outbox-pending' | 'client-outdated' | 'rebuild-hold' }
   /**
    * A `send` carried `targetAgentId`, and the Agent SDK has no channel for it.
    *
@@ -573,7 +617,22 @@ export type ClientCommand =
        * `resumeSessionId` is set (a resume is not a cross-provider move).
        */
       continueFrom?: { sessionId: string; encodedDir?: string };
+      /**
+       * FEAT-197 — a RECONNECTING client's position in the session's shared
+       * stream. Promptless reattach only: the server hands back exactly the
+       * frames after `sinceSeq`, or refuses with `replay-gap` (no attach) when
+       * it cannot, so the client falls back to the transcript.
+       */
+      replay?: { epoch: string; sinceSeq: number };
     }
+  /**
+   * FEAT-197 round 2 — the first frame a browser sends on a socket. `key` is its
+   * SECRET browser key (from an earlier `hello` reply); absent or malformed, the
+   * server mints one and returns it. The reply (`t:'hello'`) names this socket
+   * (`connId`) and its sender identity. There is no `from` on `send`/`start` and
+   * no `by` on an answer: identity is the connection's, never a client field.
+   */
+  | { type: 'hello'; key?: string }
   | {
       type: 'send';
       prompt: string;

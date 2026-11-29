@@ -137,6 +137,14 @@ export interface SessionMeta {
    * `foldsFromDefaultList` in session-provenance.mjs.
    */
   entrypoint: string | null;
+  /**
+   * FEAT-211 — for native codex rows only: `session_meta.payload.originator`,
+   * the codex CLI's own launcher declaration (`codex-tui` = interactive human,
+   * anything else = agent). Absent/`undefined` on Claude sessions. The `from:me`
+   * author filter reads it as declared provenance. See `laneSessionForAuthorFilter`
+   * in session-provenance.mjs.
+   */
+  codexOriginator?: string | null;
   warnings: string[];
 }
 
@@ -635,7 +643,7 @@ const cwdProbeCache = new Map<string, string | null>();
  * so the cache stays bounded by the live file set. A file that cannot be
  * stat'd is read uncached (and any stale entry dropped), never served stale.
  */
-const headFactsCache = new Map<string, { sig: string; facts: { sessionId: string | null; cwd: string | null } }>();
+const headFactsCache = new Map<string, { sig: string; facts: { sessionId: string | null; cwd: string | null; entrypoint: string | null; firstUserText: string | null } }>();
 
 function headFactsStatSig(filePath: string): string | null {
   // Shared with every other per-file memo in this module — see fileIdentitySig().
@@ -652,7 +660,7 @@ function headFactsStatSig(filePath: string): string | null {
  * uncached `readSessionHeadFacts` stays the primitive and the source of truth —
  * this only skips redundant re-reads, so results are byte-identical to it.
  */
-export function readSessionHeadFactsCached(filePath: string): { sessionId: string | null; cwd: string | null } {
+export function readSessionHeadFactsCached(filePath: string): { sessionId: string | null; cwd: string | null; entrypoint: string | null; firstUserText: string | null } {
   const sig = headFactsStatSig(filePath);
   if (sig === null) {
     headFactsCache.delete(filePath);
@@ -662,13 +670,13 @@ export function readSessionHeadFactsCached(filePath: string): { sessionId: strin
   // Always hand back a FRESH object, never the one held in the cache: a caller
   // that mutated the result would otherwise poison the entry and every later
   // read would serve the mutated value (independent-verify BROKEN, run 180052d9).
-  if (hit && hit.sig === sig) return { sessionId: hit.facts.sessionId, cwd: hit.facts.cwd };
+  if (hit && hit.sig === sig) return { sessionId: hit.facts.sessionId, cwd: hit.facts.cwd, entrypoint: hit.facts.entrypoint, firstUserText: hit.facts.firstUserText };
   // Cache ONLY a read that actually succeeded. A transient open/read failure
   // (ok=false) is returned to the caller but never memoised, so the very next
   // call retries the read instead of replaying a stale null (run dd04fb58).
   const { facts, ok } = readSessionHeadFactsChecked(filePath);
   if (ok) headFactsCache.set(filePath, { sig, facts });
-  return { sessionId: facts.sessionId, cwd: facts.cwd };
+  return { sessionId: facts.sessionId, cwd: facts.cwd, entrypoint: facts.entrypoint, firstUserText: facts.firstUserText };
 }
 
 /** Drop all memoised session metadata. Exposed for tests / forced refresh. */
@@ -768,7 +776,7 @@ export function listSessionStubs(encodedDir: string, opts: ScanOptions = {}): Se
  * value exists anywhere readSessionMeta would look (→ id caller falls back to
  * the stem, as readSessionMeta does).
  */
-export function readSessionHeadFacts(filePath: string): { sessionId: string | null; cwd: string | null } {
+export function readSessionHeadFacts(filePath: string): { sessionId: string | null; cwd: string | null; entrypoint: string | null; firstUserText: string | null } {
   return readSessionHeadFactsChecked(filePath).facts;
 }
 
@@ -787,43 +795,146 @@ export function readSessionHeadFacts(filePath: string): { sessionId: string | nu
  */
 function readSessionHeadFactsChecked(
   filePath: string,
-): { facts: { sessionId: string | null; cwd: string | null }; ok: boolean } {
+): { facts: { sessionId: string | null; cwd: string | null; entrypoint: string | null; firstUserText: string | null }; ok: boolean } {
   let fd: number | null = null;
   let sessionId: string | null = null;
   let cwd: string | null = null;
+  // BUG-315 — two fold-classification inputs captured from the SAME bytes the
+  // sessionId/cwd scan already reads, so the paginated pool can classify fold for
+  // EVERY candidate (server-declared `nonFoldedIds`) without the full
+  // readSessionMeta parse FEAT-199 avoids (canonicalSessionIndex head-reads every
+  // file regardless):
+  //   • `entrypoint` — the launch channel, re-emitted on every entry (so it sits
+  //     on the first entry alongside sessionId/cwd).
+  //   • `firstUserText` — the FIRST real user prompt, capped EXACTLY as
+  //     readSessionMeta's `firstUserMessage`. This is the input `looksAgentDispatched`
+  //     needs: a legacy dispatch lane (no provenance record, no programmatic
+  //     entrypoint) folds ONLY by its `Dispatch:` opening message, so WITHOUT this
+  //     the pool classifier disagreed with the per-row classifier exactly on those
+  //     lanes and over-counted them as real — the round-5 two-break root cause
+  //     (IV run 01a215dc). Capturing it closes that divergence: one classifier,
+  //     complete inputs. SHORT-CIRCUIT: the scan stops as soon as the fold is
+  //     determinable — a programmatic entrypoint already decides fold, so sdk-cli
+  //     lanes and (small) normal files pay nothing beyond their existing scan.
+  let entrypoint: string | null = null;
+  let firstUserText: string | null = null;
   try {
     fd = fs.openSync(filePath, 'r');
     const size = fs.fstatSync(fd).size;
-    if (size === 0) return { facts: { sessionId, cwd }, ok: true };
-    // Scan one sampled region; return true once BOTH facts are in hand so the
-    // bigger reads are skipped as soon as nothing more can be learned.
-    const scanInto = (buf: Buffer, dropFirst: boolean, dropLast: boolean): boolean => {
+    if (size === 0) return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
+    // Scan a region into the running facts. BUG-315 r7 — this is the ONE reader
+    // of the fold-bearing facts (`firstUserText`, `entrypoint`); both the pool
+    // classifier and the per-row fold consume ITS output (server/index.ts), so it
+    // must read them EXACTLY, never from a position that can corrupt them:
+    //   • NO mid-buffer short-circuit. A `Dispatch:`/sdk lane whose FIRST user
+    //     entry carries no `entrypoint` while the NEXT entry does (late-entrypoint)
+    //     needs the whole buffer scanned — stopping the instant `firstUserText` is
+    //     found would freeze `entrypoint` at null and classify the lane non-folded,
+    //     disagreeing with a fuller parse. So scan every line of the given buffer.
+    //   • `firstUserText` is captured ONLY when `captureFirstUser` is set — the
+    //     caller passes it for byte-0-anchored reads and NEVER for the tail sample,
+    //     because a tail holds LATER user messages that would shadow the true first
+    //     (tail-shadow): the first real user prompt must come from a contiguous
+    //     scan from the start, never from a sampled tail.
+    const scanInto = (buf: Buffer, dropFirst: boolean, dropLast: boolean, captureFirstUser: boolean): void => {
       for (const line of linesFromSample(buf, dropFirst, dropLast)) {
         const e = parseLine(line);
         if (!e) continue;
         if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
         if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
-        if (sessionId && cwd) return true;
+        if (!entrypoint && typeof e.entrypoint === 'string' && e.entrypoint) entrypoint = e.entrypoint;
+        if (captureFirstUser && firstUserText === null && isRealMessage(e) && e.type !== 'assistant') {
+          const text = contentToText(e.message?.content, FIRST_MESSAGE_CHARS * 4);
+          if (isRealUserPrompt(e, text)) firstUserText = normaliseTitle(text).slice(0, FIRST_MESSAGE_CHARS);
+        }
       }
-      return false;
     };
-    // Fast path: in every normal file both are on the first entry.
+    const isProgrammatic = (): boolean => {
+      const ep = entrypoint as string | null; // only assigned inside scanInto; narrow the true runtime type
+      return typeof ep === 'string' && ep.trim() !== '' && ep !== 'cli';
+    };
+    // Fast path: in every normal file the first user prompt AND the entrypoint sit
+    // in the first entries. The file-size distribution is decisive here — the real
+    // store has NO files ≤ 32 KB and averages ~650 KB, so reading only this 32 KB
+    // window (not the whole file) is what keeps the whole-store head scan within
+    // the FEAT-199 budget.
     const FAST = 32 * 1024;
     if (size <= FAST) {
-      scanInto(readRange(fd, 0, size), false, false);
-      return { facts: { sessionId, cwd }, ok: true };
+      scanInto(readRange(fd, 0, size), false, false, true);
+      return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
     }
-    if (scanInto(readRange(fd, 0, FAST), false, true)) return { facts: { sessionId, cwd }, ok: true };
-    // Mirror readSessionMeta's sampling for an oversized first entry.
+    scanInto(readRange(fd, 0, FAST), false, true, true);
+    // Fold-bearing facts are COMPLETE once the first user prompt is in hand: the
+    // `entrypoint` is re-emitted on every entry, so 32 KB of entries without one
+    // means the field is ABSENT (a legacy transcript), not merely late — and the
+    // whole buffer was scanned, so a late entrypoint on the entry after the first
+    // prompt was already captured. The common case (every dispatch/sdk lane, every
+    // modern session, every legacy real with an early prompt) stops here: ONE read.
+    if (firstUserText !== null && sessionId && cwd) {
+      return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
+    }
+    // A programmatic entrypoint already DECIDES fold; the first user prompt cannot
+    // change it, so a delayed one is not worth paying to find.
+    if (isProgrammatic() && sessionId && cwd) {
+      return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
+    }
+    // Escalate: either an oversized first entry hid sessionId/cwd, or the first
+    // user prompt sits past the fast window (a delayed-first-prompt transcript).
     if (size <= DEFAULT_HEAD_BYTES + DEFAULT_TAIL_BYTES) {
-      scanInto(readRange(fd, 0, size), false, false);
-      return { facts: { sessionId, cwd }, ok: true };
+      scanInto(readRange(fd, 0, size), false, false, true);
+      return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
     }
-    if (scanInto(readRange(fd, 0, DEFAULT_HEAD_BYTES), false, true)) return { facts: { sessionId, cwd }, ok: true };
-    scanInto(readRange(fd, size - DEFAULT_TAIL_BYTES, DEFAULT_TAIL_BYTES), true, false);
-    return { facts: { sessionId, cwd }, ok: true };
+    scanInto(readRange(fd, 0, DEFAULT_HEAD_BYTES), false, true, true);
+    if (firstUserText !== null && sessionId && cwd) {
+      return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
+    }
+    if (isProgrammatic() && sessionId && cwd) {
+      return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
+    }
+    // The tail is read ONLY to recover a still-missing sessionId/cwd (an oversized
+    // first entry) — NEVER firstUserText (tail-shadow: a tail holds later user
+    // messages, not the first). `captureFirstUser` is false here on purpose.
+    if (sessionId === null || cwd === null) {
+      scanInto(readRange(fd, size - DEFAULT_TAIL_BYTES, DEFAULT_TAIL_BYTES), true, false, false);
+    }
+    // EXACT fallback (BUG-315 r6). The bounded samples above can STRADDLE a legacy
+    // dispatch lane whose first real user prompt sits in the un-sampled middle:
+    // e.g. a ~900 KB transcript whose `Dispatch:` charter follows a large injected
+    // preamble (IV run 01a215fc, delayed-first-prompt: bytes=900667 →
+    // firstUserText=null → the lane classified NON-folded and surfaced among the
+    // user's real sessions). Folding on "unknown" is NOT an option — hiding a real
+    // session is strictly worse than one stray lane — so when the fold STILL hinges
+    // on the first prompt (sessionId known, entrypoint NON-programmatic,
+    // firstUserText still unfound) we stream the file from the start and stop at the
+    // first real user message, giving this classifier the SAME input a full
+    // readSessionMeta parse (DEFAULT_FULL_MAX_BYTES cap) would. Only large files
+    // (> head+tail) that defeated BOTH bounded samples AND are not already
+    // fold-decided reach here, so the FEAT-199 hot path pays nothing.
+    if (firstUserText === null && sessionId && !isProgrammatic()) {
+      for (const line of iterLinesFrom(fd, 0, size, DEFAULT_FULL_MAX_BYTES, true)) {
+        const e = parseLine(line);
+        if (!e) continue;
+        // Capture `entrypoint` along the way (BUG-315 r8 — makes the reader EXACT).
+        // Streaming from byte 0 we pass every entry BEFORE the delayed first prompt,
+        // so an sdk-cli/sdk-ts lane whose opening entries declare the field — but
+        // whose first USER entry does not, and whose entrypoint-bearing entries sit
+        // past the 256 KB head sample — is folded exactly as a full parse would,
+        // instead of reading entrypoint=null and surfacing as a stray lane. The
+        // bounded samples above only saw the un-anchored head/tail; this is the one
+        // start-anchored contiguous scan, so it is the right place to read it.
+        if (!entrypoint && typeof e.entrypoint === 'string' && e.entrypoint) entrypoint = e.entrypoint;
+        if (isRealMessage(e) && e.type !== 'assistant') {
+          const text = contentToText(e.message?.content, FIRST_MESSAGE_CHARS * 4);
+          if (isRealUserPrompt(e, text)) {
+            firstUserText = normaliseTitle(text).slice(0, FIRST_MESSAGE_CHARS);
+            break;
+          }
+        }
+      }
+    }
+    return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: true };
   } catch {
-    return { facts: { sessionId, cwd }, ok: false };
+    return { facts: { sessionId, cwd, entrypoint, firstUserText }, ok: false };
   } finally {
     if (fd !== null) {
       try {
@@ -1604,6 +1715,16 @@ export interface CanonicalSessionEntry {
   mtimeMs: number;
   fileBytes: number;
   cwd: string | null;
+  // BUG-315 — the launch channel from the same cheap head read (null when the
+  // head did not carry one). Lets the paginated pool classify fold for every
+  // candidate without a full parse.
+  entrypoint: string | null;
+  // BUG-315 r5 — the first real user prompt (capped as readSessionMeta's
+  // firstUserMessage) from the same head read, so the pool fold classifier sees
+  // the `Dispatch:` fact for a record-less, entrypoint-less legacy lane. null
+  // when the head carried no user prompt (→ classifier treats it as non-dispatch,
+  // the safe SHOW direction).
+  firstUserText: string | null;
   messages?: number; // EXACT real-message count (lazy; filled only on a twin collision)
   messagesExact?: boolean; // always true once filled (exact full parse); kept for callers
   droppedCopies: { encodedDir: string; sessionId: string }[];
@@ -1635,6 +1756,8 @@ export function canonicalSessionIndex(
         mtimeMs: stub.mtimeMs,
         fileBytes: stub.fileBytes,
         cwd: facts.cwd,
+        entrypoint: facts.entrypoint,
+        firstUserText: facts.firstUserText,
         droppedCopies: [],
       };
       const arr = copiesById.get(id);

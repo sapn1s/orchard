@@ -702,11 +702,17 @@ export function responseFormatSection(opts?: {
   // in a rules document is worse than the tokens it saves, and a truncated
   // "close the fence" rule would teach exactly the failure it warns about. The
   // doc's own comment holds the core under ~4.6 KB (round 14 added the in-block
-  // prose shape); verify:feat-084 pins the composed section at <= 6300, so this
+  // prose shape); verify:feat-084 pins the composed section at <= 6500, so this
   // leaves real headroom and the core is never truncated mid-rule. Raised from
   // 6000 by FEAT-149 (the re-state-the-handoff-after-cleanup clause, +~197 bytes)
-  // so the whole core is still delivered rather than truncated mid-rule.
-  const maxChars = Math.max(200, opts?.maxChars ?? 6400);
+  // so the whole core is still delivered rather than truncated mid-rule. Raised
+  // again to 6600 by FEAT-126 (the Questions half): two sentences teaching the
+  // `kind:"question"` request + `req=/summary=` answer binding (~160 bytes). The
+  // binding is a user-requested new capability that agents will not emit unless
+  // it is defaulted into the injected core (the adoption risk the parent names),
+  // so paying ~160 bytes here is the trade the ticket decided — still under cap,
+  // core delivered whole. Growing past this is a decision, not an accident.
+  const maxChars = Math.max(200, opts?.maxChars ?? 6600);
   const parts = [
     // The literal `Response Format (orchard-digest)` is load-bearing: the FEAT-084
     // suite asserts on it to prove the fold landed and landed LAST. Layer 2 is

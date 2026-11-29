@@ -12,6 +12,23 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { capGateOutput, hostGateBanner, hostLeakGatePath, ownProjectArgs, passReport } from './leak-gate-host.ts';
+import { checkPrePushHook } from '../../scripts/lib/pre-push-hook.mjs';
+import { mintPanelToken, refAccountingDir, PANEL_TOKEN_ENV } from '../../scripts/lib/ref-accounting.mjs';
+
+/**
+ * FEAT-191 actor=user — every git this module runs is the USER's git-panel git (index.ts gates each
+ * mutating action with requireUserCaller before calling here). It carries a host-sealed panel token
+ * bound to THIS server's (pid, start time); the branch-mode reference-transaction checker accepts it
+ * only when that pid is the git process's direct non-git parent, so a ref change made through the
+ * panel is accounted as the user's, and an agent (never a direct child of the server) cannot use it.
+ */
+let panelToken: string | null | undefined;
+function panelEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (panelToken === undefined) {
+    try { panelToken = mintPanelToken({ accountingDir: refAccountingDir(process.env) }); } catch { panelToken = null; }
+  }
+  return panelToken ? { ...base, [PANEL_TOKEN_ENV]: panelToken } : base;
+}
 
 export class GitError extends Error {
   readonly status: number;
@@ -23,7 +40,7 @@ function git(cwd: string, args: string[], timeoutMs = 15_000, env?: NodeJS.Proce
   return new Promise((resolve) => {
     execFile('git', ['-C', cwd, ...args],
       // execFile has no shell and pipes stdout/stderr by definition.
-      { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: env ?? process.env },
+      { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: panelEnv(env ?? process.env) },
       (error, stdout, stderr) => resolve({
         code: error ? (typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : -1) : 0,
         out: stdout ?? '',
@@ -64,7 +81,7 @@ const NET_CONF = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=15']
 function netGit(cwd: string, args: string[], timeoutMs = 60_000): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve) => {
     const child = spawn('git', ['-C', cwd, ...NET_CONF, ...args], {
-      env: NET_ENV,
+      env: panelEnv(NET_ENV),
       detached: true,                       // own process group => reap grandchildren too
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -413,7 +430,33 @@ function runCommitLeakGate(hostPath: string, message: string): { ok: boolean; de
   }
 }
 
-/** Commit the index exactly as staged; never stages working-tree files. */
+/**
+ * BUG-272 — if `.leakgate-allow` has uncommitted changes (untracked or modified) that are not
+ * already staged, stage THAT ONE FILE so a user-initiated commit includes the agent-written
+ * waiver the gate must evaluate from the index. Returns a human note for the commit result when
+ * it did so (so an agent-written waiver is never silently committed), else null. Best-effort:
+ * never throws, never stages anything but `.leakgate-allow`.
+ */
+async function foldInPendingAllowlist(hostPath: string): Promise<string | null> {
+  const st = await git(hostPath, ['status', '--porcelain', '--', '.leakgate-allow']);
+  if (st.code !== 0 || !st.out.trim()) return null;
+  // Porcelain XY: index status in col 0, worktree status in col 1. Already fully staged
+  // (worktree clean, col 1 == ' ') needs no action; otherwise stage it.
+  const line = st.out.split('\n').find((l) => l.trim()) ?? '';
+  const worktreeDirty = line.length > 1 && line[1] !== ' ';
+  if (!worktreeDirty) return null;
+  const add = await git(hostPath, ['add', '--', '.leakgate-allow']);
+  if (add.code !== 0) return null;
+  // Count the effective waiver lines now staged (non-blank, non-comment) for the flag.
+  const show = await git(hostPath, ['show', ':.leakgate-allow']);
+  const entries = show.code === 0
+    ? show.out.split('\n').filter((l) => l.trim() && !l.trimStart().startsWith('#')).length
+    : 0;
+  return `commit: auto-included .leakgate-allow (agent-written leak-gate waivers, ${entries} entr${entries === 1 ? 'y' : 'ies'}) — review these waivers; they ship in this commit (BUG-272).`;
+}
+
+/** Commit the index exactly as staged, plus a pending `.leakgate-allow` the user is approving
+ *  (BUG-272 foldInPendingAllowlist); never stages any other working-tree file. */
 export async function commit(hostPath: string, input: string | { title?: unknown; description?: unknown; message?: unknown }): Promise<{ committed: string; status: GitStatus; leakGate: string }> {
   const title = (typeof input === 'string' ? input : String(input.title ?? input.message ?? '')).trim();
   const description = (typeof input === 'string' ? '' : String(input.description ?? '')).trim();
@@ -421,6 +464,13 @@ export async function commit(hostPath: string, input: string | { title?: unknown
   const before = await statusOf(hostPath);
   if (!before.repo) throw new GitError(409, 'not a git repository');
   if (!before.dirty) throw new GitError(409, 'nothing to commit — the working tree is clean');
+  // BUG-272 — a project orchestrator resolves a leak-gate refusal by WRITING `.leakgate-allow`
+  // waiver lines (agents never stage or commit). The gate reads the allowlist from the git INDEX
+  // and this commit records only the staged index, so an agent-written-but-unstaged `.leakgate-allow`
+  // would neither take effect for the gate below nor be committed. Since the USER initiated this
+  // commit, fold a pending `.leakgate-allow` (ONLY that file) into it and flag it, so the
+  // to-be-committed set the gate evaluates includes exactly the waivers the user is approving.
+  const allowNote = await foldInPendingAllowlist(hostPath);
   const staged = await git(hostPath, ['diff', '--cached', '--quiet', '--exit-code']);
   if (staged.code === 0) throw new GitError(409, 'nothing staged to commit');
   // FEAT-130 — fail-closed leak gate before the commit is created.
@@ -429,7 +479,7 @@ export async function commit(hostPath: string, input: string | { title?: unknown
   const c = await git(hostPath, ['commit', '-m', title, ...(description ? ['-m', description] : []), '--']);
   if (c.code !== 0) throw new GitError(500, `git commit failed: ${c.err || c.out}`);
   const sha = (await git(hostPath, ['rev-parse', '--short', 'HEAD'])).out.trim();
-  return { committed: sha, status: await statusOf(hostPath), leakGate: gate.detail };
+  return { committed: sha, status: await statusOf(hostPath), leakGate: allowNote ? `${allowNote}\n${gate.detail}` : gate.detail };
 }
 
 /** git push; first push of a branch gets -u origin <branch>. */
@@ -437,7 +487,13 @@ export async function push(hostPath: string): Promise<{ pushed: true; detail: st
   const s = await statusOf(hostPath);
   if (!s.repo) throw new GitError(409, 'not a git repository');
   if (!s.remoteUrl) throw new GitError(409, 'no remote named origin — create the GitHub repo first');
-  const args = s.upstream ? ['push'] : ['push', '-u', 'origin', s.branch ?? 'HEAD'];
+  // ARCH-023 — the pre-push hook IS the push leak gate (it scans exactly the pushed range).
+  // Refuse rather than push unscanned when it is missing, and pin git to the hooks dir that was
+  // just checked, so an inherited core.hooksPath cannot point the push at a different one.
+  const hook = checkPrePushHook(hostPath);
+  if (!hook.ok || !hook.path) throw new GitError(409, `push refused — ${hook.reason} (ARCH-023: nothing is pushed without the pre-push leak gate)`);
+  const pushArgs = s.upstream ? ['push'] : ['push', '-u', 'origin', s.branch ?? 'HEAD'];
+  const args = ['-c', `core.hooksPath=${path.dirname(hook.path)}`, ...pushArgs];
   const r = await netGit(hostPath, args, 60_000);
   if (r.code !== 0) throw new GitError(502, `git push failed: ${r.err || r.out}`);
   return { pushed: true, detail: (r.err || r.out).trim().slice(0, 500), status: await statusOf(hostPath) };

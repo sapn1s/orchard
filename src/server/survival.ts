@@ -44,6 +44,8 @@ import * as outcomes from './outcomes.ts';
 import { RequestFloor } from './request-floor.mjs';
 
 import { dataDir, dataDirMode, ensureDir, isInside, projectRoot } from '../lib/paths.ts';
+// FEAT-217 — the shared agents.slice chokepoint (memory cap + validated MemoryMax).
+import { agentSpawnArgs, stopScopeUnit } from './agent-slice.ts';
 /*
  * ARCH-001: this module no longer decides liveness. It OWNS the broker records
  * and the transport; the verdict about what they mean comes from the one
@@ -546,12 +548,34 @@ export function spawnSurvivable(
   // -started session. A user-started session is launched at normal weight — the
   // `--property` is simply omitted, so the scope keeps systemd's default 100.
   const LANE_CPU_WEIGHT = 20; // vs the server's default 100 (~5:1 under contention)
-  const runArgs = [
-    '--user', '--scope', '--quiet', '--collect',
-    `--unit=claude-station-host-${key}`,
-    ...(meta.lowPriority ? [`--property=CPUWeight=${LANE_CPU_WEIGHT}`] : []),
-    process.execPath, HOST_SCRIPT, controlPath,
-  ];
+  // MEMORY CONTAINMENT — every session host scope joins `agents.slice`, the
+  // host-wide RAM+swap cap (MemoryHigh/MemoryMax/MemorySwapMax, installed as a
+  // user drop-in), and carries its own per-session MemoryMax plus OOMPolicy=kill.
+  // So a runaway session is throttled then OOM-killed by the KERNEL inside the
+  // slice, instead of filling host RAM+swap and freezing the desktop/Brave; and
+  // OOMPolicy=kill tears down the WHOLE scope (broker + CLI + its Bash/test/Docker
+  // children) on an OOM event, never a half-dead broker. The Orchard SERVER stays
+  // OUTSIDE agents.slice (it runs under app.slice/claude-station.service); only
+  // these transient host scopes join it. Both are env-overridable (validated in
+  // agent-slice.ts: a garbage/empty MemoryMax warns loudly and falls back to the
+  // 10G default rather than failing the launch or going silently uncapped); an
+  // EMPTY slice opts out of slice membership (non-systemd host, or a deploy
+  // without the slice drop-in) — `alwaysScope` keeps the scope forming for
+  // restart protection, just uncapped. The leaf unit name is unchanged
+  // (`claude-station-host-${key}.scope`), so every discovery site that keys on
+  // that name or on cgroup-leaf identity is unaffected by the new parent.
+  //
+  // FEAT-199 — the CPUWeight spread below is the exact text the r12 proof
+  // reconstructs the refuted always-append from; keep it verbatim.
+  const plan = agentSpawnArgs(process.execPath, [HOST_SCRIPT, controlPath], {
+    unitName: `claude-station-host-${key}`,
+    collect: true,
+    alwaysScope: true,
+    extraProps: [
+      ...(meta.lowPriority ? [`--property=CPUWeight=${LANE_CPU_WEIGHT}`] : []),
+    ],
+  });
+  const runArgs = plan.args;
   // `systemd-run --user --scope` must reach the per-user systemd manager, which
   // needs XDG_RUNTIME_DIR (the user-bus socket dir) and, on some setups,
   // DBUS_SESSION_BUS_ADDRESS. The SDK hands us `{...process.env}`, so inside a
@@ -570,7 +594,7 @@ export function spawnSurvivable(
   // Capture systemd-run's own stderr so a scope-creation failure is diagnosable
   // (fd2 is the launcher's until it execs the broker in-place; after that it is
   // the broker's stderr, which is rare and equally worth surfacing).
-  const launcher = spawn('systemd-run', runArgs, {
+  const launcher = spawn(plan.command, runArgs, {
     cwd: o.cwd ?? process.cwd(),
     env: runEnv as NodeJS.ProcessEnv,
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -1062,7 +1086,46 @@ export function reapHost(statusPath: string): void {
   try { st = JSON.parse(fs.readFileSync(statusPath, 'utf8')) as HostStatus; } catch { return; }
   if (!st || !Number.isInteger(st.hostPid)) return;
   if (!pidAlive(st.hostPid)) return;
+  // GRACEFUL first: SIGTERM the broker so it drains the CLI's current turn and
+  // exits, emptying the scope cgroup (`--collect` reaps the unit). This is the
+  // cooperative teardown the broker is purpose-built for — unchanged.
   try { process.kill(st.hostPid, 'SIGTERM'); } catch { /* already gone */ }
+  // FEAT-217 r4 — BACKSTOP against the same single-pid-stop leak the broker
+  // timeout had: a scope stays active while ANY process is in its cgroup, so if
+  // the broker exits but a grandchild (a lane's Bash/test/Docker child) outlives
+  // it, the scope — and its memory/swap reservation in agents.slice — leaks with
+  // no session attached. Once the broker is GONE but the scope is still active we
+  // stop the WHOLE unit. We never hard-stop while the broker is still alive (that
+  // would truncate a long graceful drain); a wedged broker is stopped only at a
+  // generous hard cap. Deterministic unit name from the status file's key.
+  scheduleScopeReapBackstop(statusPath, st.hostPid);
+}
+
+function scheduleScopeReapBackstop(statusPath: string, hostPid: number): void {
+  if (!systemdRunAvailable()) return; // no user systemd → there is no scope to stop
+  const key = path.basename(statusPath).replace(/\.json$/, '');
+  if (!key) return;
+  const unit = `claude-station-host-${key}.scope`;
+  // r5: read at CALL time so env overrides apply, and tear the scope down via the
+  // shared async stopScopeUnit (SIGTERM→SIGKILL→stop) — the old blocking
+  // `spawnSync stop` stalled the event loop ~10s and hung ~90s on a TERM-ignorer.
+  const graceMs = Number(process.env.ORCHARD_HOST_REAP_GRACE_MS ?? 15_000);
+  const maxMs = Number(process.env.ORCHARD_HOST_REAP_MAX_MS ?? 600_000);
+  const killGraceMs = Number(process.env.ORCHARD_HOST_REAP_KILL_GRACE_MS ?? 5_000);
+  let elapsed = 0;
+  const isActive = (): string => {
+    try { return spawnSync('systemctl', ['--user', 'is-active', unit], { encoding: 'utf8', timeout: 5_000 }).stdout.trim(); }
+    catch { return 'unknown'; }
+  };
+  const tick = () => {
+    elapsed += graceMs;
+    const active = isActive();
+    if (active !== 'active' && active !== 'activating') return;         // scope already gone — nothing to clean
+    if (!pidAlive(hostPid)) { stopScopeUnit(unit, killGraceMs); return; } // broker gone, scope lingers → orphan: tear it down
+    if (elapsed >= maxMs) { stopScopeUnit(unit, killGraceMs); return; }   // wedged broker: hard cap
+    const t = setTimeout(tick, graceMs); t.unref?.();
+  };
+  const t0 = setTimeout(tick, graceMs); t0.unref?.();
 }
 
 /**

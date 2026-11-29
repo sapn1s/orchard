@@ -239,3 +239,125 @@ export function foldsFromDefaultList({ sessionId, entrypoint, firstUserMessage, 
   if (looksAgentDispatched(firstUserMessage)) return true;
   return isProgrammaticEntrypoint(entrypoint);
 }
+
+/**
+ * The codex CLI's interactive terminal UI. `session_meta.payload.originator`
+ * equal to this is a HUMAN at a codex prompt; every other non-empty value
+ * (`orchard`, `claude-station`, `codex_exec`, `probe`, …) is a non-interactive
+ * / agent launch. A missing/blank originator is unknown and NOT treated as an
+ * agent (errs toward showing — never hide a row on an absent field).
+ */
+export const INTERACTIVE_CODEX_ORIGINATOR = 'codex-tui';
+
+/**
+ * True when a codex rollout declares a launcher OTHER than the interactive TUI.
+ *
+ * NOT a `from:me` agent signal (FEAT-211 r11, IV 64b6dcc3). Orchard launches the
+ * user's OWN dashboard codex-engine sessions with originator `orchard` /
+ * `claude-station` — the SAME values an agent-dispatched codex lane carries — so
+ * a non-`codex-tui` originator does NOT imply "agent". Real human session
+ * 01a06236 (a registered project, 31 typed turns, originator `orchard`, no record) was
+ * dropped from `from:me` when this was used to fold — a contract-(2) break.
+ * `laneSessionForAuthorFilter` no longer consults it; agent codex lanes are
+ * separated from human dashboard codex sessions by the briefing-opener text (the
+ * lane's first turn is a dispatch briefing; the human's is prose). `codex-tui`
+ * remains the one unambiguous POSITIVE human marker, used by callers that want it.
+ */
+export function isAgentCodexOriginator(originator) {
+  return (
+    typeof originator === 'string' &&
+    originator.trim() !== '' &&
+    originator !== INTERACTIVE_CODEX_ORIGINATOR
+  );
+}
+
+/**
+ * FEAT-211 (round 10) — the BOUNDED text fallback the charter sanctions for
+ * record-less sessions whose declared provenance (record / Dispatch line / codex
+ * originator) is silent, yet whose first user message is unmistakably an AGENT
+ * briefing: a prompt template no human types verbatim as their opening turn.
+ *
+ * These are sessions launched by OTHER agents whose transcripts Orchard's finder
+ * indexes but which carry no Orchard provenance record — e.g. a sibling project's
+ * resume-intel agents (`CANDIDATE FACTS …`), board-tool's JSON re-prompt (`YOUR
+ * PREVIOUS ANSWER WAS REJECTED …`) and ticket agents (`CONSEQUENCES OF THE GIVENS
+ * …`), independent-verify and failure-prediction runs. Under `from:me` their
+ * user-role turns are the agent's own words, never the human's.
+ *
+ * SAFETY: each pattern is anchored at the start AND distinctive enough that a
+ * genuine human first message cannot match it (verified against the real store —
+ * the round-6 protected class of record-less human dashboard sessions opens with
+ * the Orchard board snapshot or ordinary prose like "green leather bag 5 slots",
+ * none of which match here). This list is the acknowledged whack-a-mole the
+ * charter accepts as a fallback ONLY; the count of sessions relying on it is
+ * reported, and the durable signals (record + codex originator) carry the rest.
+ */
+const AGENT_BRIEFING_OPENERS = [
+  /^YOUR PREVIOUS ANSWER WAS REJECTED\b/,
+  /^CONSEQUENCES OF THE GIVENS\b/,
+  /^THE CANDIDATE\b/,
+  /^CANDIDATE FACTS\b/,
+  /^CANDIDATE \(facts only\b/i,
+  /^You are an INDEPENDENT VERIFIER\b/i,
+  /^You are a dispatched worker\b/i,
+  /^FAILURE PREDICTION\b/,
+  /^You are reviewing the (production )?plan\b/i,
+  /^You are converting ONE ticket\b/i,
+  /^You are an? independent\b/i,
+  /^You are a PRE-FILTER\b/i,
+  /^You are reviewing\b/i,
+  /^Rewrite this (explanation so a non-expert|so a busy reader)\b/i,
+  // FEAT-211 r11 — agent codex review lanes that reached from:me via their Orchard
+  // twin's first turn once the (unsound) originator fold was removed (IV 64b6dcc3,
+  // the user's own `from:me finish` leaks). Distinctive dispatch briefings.
+  /^You are a fidelity checker\b/i,
+  /^You are a maintainer of this product\b/i,
+  // r11 IV (20b54c50) flagged a bare /^You are evaluating\b/ as able to match
+  // ordinary human prose ("You are evaluating this too slowly…"). A real-store
+  // walk (26,588 sessions) showed the only real matches are the LLM-judge template
+  // "You are evaluating {two,three} versions of …" — so anchor to that measured
+  // distinctive form, dropping the human-prose collision with zero loss of real
+  // agent coverage.
+  /^You are evaluating (two|three) versions\b/i,
+];
+
+export function looksAgentBriefing(firstUserMessage) {
+  if (typeof firstUserMessage !== 'string') return false;
+  const s = firstUserMessage.trimStart();
+  if (!s) return false;
+  return AGENT_BRIEFING_OPENERS.some((re) => re.test(s));
+}
+
+/**
+ * FEAT-211 — should this session contribute NO "me" text under the `from:me`
+ * author filter? TRUE for any session an AGENT started, decided from DECLARED
+ * provenance first, then the bounded text fallback:
+ *
+ *   1. an explicit 'agent' RECORD (dispatch/verify lane) — always wins;
+ *   2. the legacy `Dispatch:` first-message declaration;
+ *   3. a record-less session whose first user message is a known agent-briefing
+ *      opener (the bounded fallback; see `looksAgentBriefing`).
+ *
+ * The codex `originator` is DELIBERATELY NOT a signal here (FEAT-211 r11, IV
+ * 64b6dcc3): Orchard launches the user's OWN dashboard codex sessions with
+ * originator `orchard` / `claude-station`, the same values an agent codex lane
+ * carries, so folding on it dropped a real 31-turn human session (01a06236) from
+ * from:me — a contract-(2) break. An agent codex lane is separated from a human
+ * dashboard codex session by its briefing opener (the lane's first turn is a
+ * dispatch briefing, recorded on its Orchard twin; the human's is prose), caught
+ * by the same bounded `looksAgentBriefing` fallback (3).
+ *
+ * DELIBERATELY NARROWER than `foldsFromDefaultList`: it does NOT fold on a bare
+ * programmatic `entrypoint`, because a record-less `sdk-ts` session is just as
+ * often a genuine human Orchard dashboard/container session (which DOES type
+ * "me" text) as an agent lane — folding those silently drops the human's words
+ * (the round-6 regression, independent-verify 9c5f1e06). Declared provenance and
+ * the agent-briefing fallback separate the two without that collateral.
+ */
+export function laneSessionForAuthorFilter({ sessionId, firstUserMessage, record } = {}) {
+  const rec = record ?? (sessionId ? readSessionProvenance(sessionId) : null);
+  if (rec && STARTED_BY_VALUES.has(rec.startedBy)) return rec.startedBy === 'agent';
+  if (looksAgentDispatched(firstUserMessage)) return true;
+  if (looksAgentBriefing(firstUserMessage)) return true;
+  return false;
+}

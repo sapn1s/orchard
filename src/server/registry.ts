@@ -497,6 +497,8 @@ export interface GitWriteSetting {
   release?: GitWriteSettingInput['release'];
   /** FEAT-190 — per-repo cross-repo opt-out map (keyed by the target repo's git common dir). */
   repoOverrides?: GitWriteSettingInput['repoOverrides'];
+  /** FEAT-191 — the per-project branch-mode pilot grant; persisted so it survives a sealed save. */
+  branchMode?: GitWriteSettingInput['branchMode'];
   /** r1 legacy shape only; never written any more. */
   permanent?: boolean;
   /** FEAT-164 option A — HMAC by the one writer (scripts/lib/git-write-seal.mjs); unsealed = none. */
@@ -566,6 +568,13 @@ export function setGitWritePolicy(projectId: string, value: GitWriteSettingInput
   // sends a new one, and keep it across a revoke (it is inert while mode is none).
   const keepOverrides = cur && typeof cur === 'object' && cur.repoOverrides && typeof cur.repoOverrides === 'object' ? cur.repoOverrides : undefined;
   const overrides = value && value.repoOverrides !== undefined ? value.repoOverrides : keepOverrides;
+  // FEAT-191 — preserve the branch-mode pilot grant across a save unless the caller sends a new one,
+  // and keep it across a revoke (inert while commit is false). Without this the sealed `next` object
+  // dropped branchMode on every save, so branch mode could never be persisted and the pilot could
+  // never be turned on. Mutual exclusivity with release.opt_in is enforced at the PUT route
+  // (validatePolicyInput) and again fail-closed on read (normalizeGitWrite).
+  const keepBranchMode = cur && typeof cur === 'object' && cur.branchMode && typeof cur.branchMode === 'object' ? cur.branchMode : undefined;
+  const branchMode = value && value.branchMode !== undefined ? value.branchMode : keepBranchMode;
   // FEAT-190 — ALWAYS store a release object carrying an explicit `opt_in`, so the reader can tell a
   // NEW record from a legacy one (normalizeGitWrite). CRITICAL (IV run 93ad10c2 BROKEN): when the
   // caller does NOT specify release intent, `opt_in` PRESERVES the record's CURRENT effective mode
@@ -577,8 +586,8 @@ export function setGitWritePolicy(projectId: string, value: GitWriteSettingInput
     ? value.release.opt_in
     : prev.mode === 'release';
   const next: GitWriteSetting = value
-    ? { commit: value.commit, push: value.commit && value.push, scope: value.scope, release: { ...(keepRelease || {}), ...(value.release || {}), opt_in: relOptIn }, ...(overrides ? { repoOverrides: overrides } : {}) }
-    : { commit: false, push: false, scope: prev.scope, ...(keepRelease ? { release: keepRelease } : {}), ...(overrides ? { repoOverrides: overrides } : {}) };
+    ? { commit: value.commit, push: value.commit && value.push, scope: value.scope, release: { ...(keepRelease || {}), ...(value.release || {}), opt_in: relOptIn }, ...(overrides ? { repoOverrides: overrides } : {}), ...(branchMode ? { branchMode } : {}) }
+    : { commit: false, push: false, scope: prev.scope, ...(keepRelease ? { release: keepRelease } : {}), ...(overrides ? { repoOverrides: overrides } : {}), ...(branchMode ? { branchMode } : {}) };
   next.grantedAt = new Date().toISOString();
   next.grantedVia = String(opts.via || 'user');
   // FEAT-164 option A (S1): the one writer seals; every load verifies (sealGateOnLoad).

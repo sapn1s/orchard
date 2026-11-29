@@ -295,6 +295,13 @@ export interface RuntimeStartConfig {
   gitGrantKey?: string;
   gitRepoPath?: string;
   /**
+   * FEAT-191 — the host-recorded per-ticket branch binding for a branch-mode session (default
+   * absent). When present, the runtime injects ORCHARD_AGENT=1 + ORCHARD_TICKET and the guards
+   * enforce the ticket branch/worktree. Set by the Phase-2 worktree lifecycle via the
+   * branch-binding store; the runtime also falls back to reading the store by declared session id.
+   */
+  branchBinding?: import('../branch-binding-store.ts').BranchBinding | null;
+  /**
    * FEAT-129 round 4 — the repo path as the CLI itself sees it, when that differs
    * from `gitRepoPath` (a container session's `/workspace/<id>`). The file lock
    * maps targets under it back onto the host repo before keying, so container and

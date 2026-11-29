@@ -21,10 +21,13 @@
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { isMainThreadEntry } from './jsonl.ts';
 import { countable } from './transcript.ts';
 import { translateItem } from './codex-native.ts';
+// FEAT-211 — the ONE owner of injected-vs-human-typed user text, shared with the
+// client renderer (public/app.js). See public/lib/injected-text.js (ARCH-010).
+import { humanTypedText } from '../../public/lib/injected-text.js';
 
 export interface SearchHit {
   encodedDir: string;
@@ -63,9 +66,61 @@ export interface SearchTarget {
   encodedDir?: string;
   sessionId?: string;
   format?: 'claude' | 'codex-rollout';
+  /**
+   * FEAT-211 — true when this session is a dispatched/agent lane (the server's
+   * `foldByDefault` fact). A lane's `user`-role entries are station dispatch
+   * briefings and task-notifications, NOT text the human typed, so the `from:me`
+   * author filter drops every match in a lane session. See judgeLine.
+   */
+  laneSession?: boolean;
+}
+
+/**
+ * FEAT-211 — the author filter from a `from:me` / `from:ai` finder query.
+ * 'me'  = only text the HUMAN typed (user-role prose, minus the machinery below).
+ * 'ai'  = only the assistant's messages.
+ */
+export type AuthorFilter = 'me' | 'ai';
+
+export interface JudgeOptions {
+  author?: AuthorFilter;
+  /** True when the containing session is a dispatched lane (SearchTarget.laneSession). */
+  laneSession?: boolean;
+}
+
+/**
+ * FEAT-211 — the human-typed words in a `user`-role entry, or null when the entry
+ * is machinery the CLI/station injects as a "user" turn. Two STRUCTURAL flags are
+ * judged here (they live on the entry object, not in the text): a compact-
+ * continuation summary (`isCompactSummary`) and a `promptSource:"system"` turn
+ * (task-notifications et al). Everything else — tool_result-only entries with no
+ * prose, slash-command/`!bash` wrappers, `[Request interrupted …]` markers, and
+ * the station/system notices and first-turn board snapshot the station PREPENDS —
+ * is classified from the TEXT by `humanTypedText`, the ONE shared definition the
+ * client renderer also uses (public/lib/injected-text.js, ARCH-010). When a
+ * station briefing PREFIXES a real typed prompt, humanTypedText returns only the
+ * human remainder, so `from:me` matches the human's words and not the injected
+ * prefix.
+ *
+ * Station DISPATCH briefings with no terminator are `promptSource:"sdk"` and are
+ * INDISTINGUISHABLE per-entry from a message typed into Orchard's web composer, so
+ * they are excluded at the SESSION level instead — they live only in dispatched
+ * LANE sessions (laneSession), which the `from:me` filter drops wholesale.
+ */
+function humanTypedProse(e: Record<string, any>, prose: string): string | null {
+  if (e.isCompactSummary === true) return null;         // compact-continuation summary
+  if (e.promptSource === 'system') return null;         // task-notifications et al
+  return humanTypedText(prose);                          // shared text classifier (peels injected prefixes)
 }
 
 const MAX_RAW_MATCHES = 2000; // rg matches judged before we stop reading
+// FEAT-211 — when an author filter is active it discards most matched lines (the
+// assistant may repeat the queried word thousands of times, burying the human's
+// single hit past position MAX_RAW_MATCHES). Capping the scan at MAX_RAW_MATCHES
+// would then truncate away the very hit the filter exists to surface, so a filtered
+// scan may read far more raw matches before the safety ceiling stops it. The scan
+// still ends early once maxHits KEPT hits are collected (or rg exhausts the store).
+const MAX_RAW_MATCHES_FILTERED = 50000;
 const MAX_HITS = 300;         // judged hits returned
 const SNIPPET_RADIUS = 90;
 
@@ -237,7 +292,7 @@ function bestMatch(text: string, ql: string, q: string): { at: number; score: nu
 }
 
 /** Judge one rg-matched line. Returns null for noise. */
-export function judgeLine(lineText: string, q: string): Omit<SearchHit, 'encodedDir' | 'sessionId' | 'line'> | null {
+export function judgeLine(lineText: string, q: string, opts: JudgeOptions = {}): Omit<SearchHit, 'encodedDir' | 'sessionId' | 'line'> | null {
   let e: Record<string, any>;
   try { e = JSON.parse(lineText); } catch { return null; }
   if (!isMainThreadEntry(e)) return null;
@@ -245,7 +300,26 @@ export function judgeLine(lineText: string, q: string): Omit<SearchHit, 'encoded
   const timestamp = typeof e.timestamp === 'string' ? e.timestamp : null;
   const ql = q.toLowerCase();
 
+  // FEAT-211 — author filter. 'ai' keeps only the assistant's messages. 'me'
+  // keeps only text the human typed: a user-role entry that is NOT CLI/station
+  // machinery (isHumanTypedUserEntry) and NOT inside a dispatched lane session
+  // (where every user-role entry is an injected briefing/notification). For 'me'
+  // we also match ONLY in prose — never tool payloads — since a tool_result is
+  // not something the human wrote.
+  const author = opts.author;
+  if (author === 'ai' && role !== 'assistant') return null;
   const prose = proseOf(e);
+  if (author === 'me') {
+    if (role !== 'user' || opts.laneSession) return null;
+    // Match ONLY within the human-typed remainder — an injected station/snapshot
+    // prefix is peeled off, so a word in that prefix is never a from:me hit.
+    const human = humanTypedProse(e, prose);
+    if (human === null) return null;
+    const pm = bestMatch(human, ql, q);
+    if (pm) return { role, timestamp, kind: 'prose', score: pm.score, ...snippetAround(human, pm.at, q.length) };
+    return null;
+  }
+
   const pm = bestMatch(prose, ql, q);
   if (pm) return { role, timestamp, kind: 'prose', score: pm.score, ...snippetAround(prose, pm.at, q.length) };
 
@@ -257,20 +331,46 @@ export function judgeLine(lineText: string, q: string): Omit<SearchHit, 'encoded
 }
 
 /** Judge a native Codex rollout line after translating it exactly as import/open does. */
-export function judgeCodexLine(lineText: string, q: string): Omit<SearchHit, 'encodedDir' | 'sessionId' | 'line'> | null {
+export function judgeCodexLine(lineText: string, q: string, opts: JudgeOptions = {}): Omit<SearchHit, 'encodedDir' | 'sessionId' | 'line'> | null {
   let raw: any;
   try { raw = JSON.parse(lineText); } catch { return null; }
   if (raw?.type !== 'response_item') return null;
   const entry = translateItem(raw.payload);
   if (!entry) return null;
-  return judgeLine(JSON.stringify({ type: entry.type, timestamp: raw.timestamp, message: { content: entry.content } }), q);
+  return judgeLine(JSON.stringify({ type: entry.type, timestamp: raw.timestamp, message: { content: entry.content } }), q, opts);
+}
+
+/**
+ * Split a byte stream into lines on '\n' ONLY (FEAT-211). node:readline also
+ * breaks on U+2028 / U+2029 (line/paragraph separators), which are LEGAL raw
+ * inside a JSON string and routinely arrive in text the user pastes. rg emits
+ * those bytes verbatim inside a matched line's JSON, and a .jsonl transcript
+ * line can carry them too — so readline tears a record apart (JSON.parse fails,
+ * the match is silently dropped) and miscounts transcript lines (deep-link lands
+ * on the wrong message). rg terminates its events with a literal '\n' and
+ * escapes any '\n' inside the matched text as `\n`, so a '\n'-only split is exact.
+ * A StringDecoder keeps multibyte UTF-8 sequences intact across chunk boundaries.
+ */
+async function* lineStream(stream: NodeJS.ReadableStream): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8');
+  let buf = '';
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    buf += decoder.write(chunk);
+    let idx: number;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      yield buf.slice(0, idx);
+      buf = buf.slice(idx + 1);
+    }
+  }
+  buf += decoder.end();
+  if (buf.length) yield buf;
 }
 
 /**
  * Search the given store dirs (absolute paths) for a fixed string `q`.
  * Spawns one rg over all dirs; kills it once enough raw matches were judged.
  */
-export async function searchStore(q: string, targets: Array<string | SearchTarget>, opts: { maxHits?: number; signal?: AbortSignal } = {}): Promise<SearchResult> {
+export async function searchStore(q: string, targets: Array<string | SearchTarget>, opts: { maxHits?: number; signal?: AbortSignal; author?: AuthorFilter } = {}): Promise<SearchResult> {
   const t0 = Date.now();
   const maxHits = Math.min(opts.maxHits ?? MAX_HITS, MAX_HITS);
   const existingTargets = targets.filter((target) => {
@@ -334,8 +434,15 @@ export async function searchStore(q: string, targets: Array<string | SearchTarge
     if (opts.signal?.aborted) return abandon();
     opts.signal?.addEventListener('abort', abandon, { once: true });
 
-    const rl = readline.createInterface({ input: rg.stdout });
-    rl.on('line', (l) => {
+    // Split rg's --json stdout on '\n' ONLY — never via node:readline, which
+    // also breaks on U+2028/U+2029. rg writes those bytes raw inside a matched
+    // line's JSON string (legal JSON), so readline would tear the match event
+    // apart and the JSON.parse below would drop it — making every message the
+    // user typed that carries a pasted line/paragraph separator unfindable
+    // (FEAT-211). See lineStream above.
+    const decoder = new StringDecoder('utf8');
+    let buf = '';
+    const handleLine = (l: string) => {
       if (settled) return;
       let ev: any;
       try { ev = JSON.parse(l); } catch { return; }
@@ -345,7 +452,11 @@ export async function searchStore(q: string, targets: Array<string | SearchTarge
       // in done() ranks the whole set before the maxHits cut (a cap DURING
       // collection would rank only a scan-order prefix and miss the best hit — r4).
       // For any other query, keep the original early-stop at maxHits (r5 perf).
-      if (raw > MAX_RAW_MATCHES || (!rankAcrossAll && hits.length >= maxHits)) {
+      // FEAT-211 — an author-filtered scan uses a much larger raw ceiling: the
+      // filter drops most lines, so MAX_RAW_MATCHES would starve it and hide the
+      // buried human/assistant hit the filter is meant to dig out.
+      const rawCeiling = opts.author ? MAX_RAW_MATCHES_FILTERED : MAX_RAW_MATCHES;
+      if (raw > rawCeiling || (!rankAcrossAll && hits.length >= maxHits)) {
         truncated = true;
         rg.kill('SIGTERM');
         return done();
@@ -356,7 +467,8 @@ export async function searchStore(q: string, targets: Array<string | SearchTarge
       if (!filePath || typeof lineText !== 'string' || !Number.isInteger(lineNo)) return;
       files.add(filePath);
       const target = metadata.get(path.resolve(filePath));
-      const judged = target?.format === 'codex-rollout' ? judgeCodexLine(lineText, q) : judgeLine(lineText, q);
+      const judgeOpts: JudgeOptions = { author: opts.author, laneSession: target?.laneSession === true };
+      const judged = target?.format === 'codex-rollout' ? judgeCodexLine(lineText, q, judgeOpts) : judgeLine(lineText, q, judgeOpts);
       if (!judged) return;
       hits.push({
         encodedDir: target?.encodedDir ?? path.basename(path.dirname(filePath)),
@@ -364,12 +476,24 @@ export async function searchStore(q: string, targets: Array<string | SearchTarge
         line: lineNo,
         ...judged,
       });
+    };
+    rg.stdout!.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      buf += decoder.write(chunk);
+      let idx: number;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const l = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        handleLine(l);
+        if (settled) return;
+      }
     });
     rg.on('error', (err) => { if (!settled) { settled = true; reject(err); } });
     rg.on('close', () => {
       if (activeScan === mine) activeScan = null;
       closeScan();
-      rl.close();
+      const tail = buf + decoder.end();
+      if (tail) handleLine(tail);
       done();
     });
   });
@@ -390,18 +514,19 @@ export interface Located {
  */
 export async function locate(filePath: string, lineNo: number): Promise<Located | null> {
   const keep = (e: Record<string, any>) => isMainThreadEntry(e, false);
-  const rl = readline.createInterface({ input: fs.createReadStream(filePath), crlfDelay: Infinity });
+  // '\n'-only split (FEAT-211): rg numbers lines by '\n', so this counter MUST
+  // too, or a transcript line carrying a raw U+2028/U+2029 (which readline would
+  // split) shifts every subsequent line number and the deep-link lands wrong.
   let n = 0;
   let before = 0; // canonical messages strictly before the target line
   let hitCountable = false;
-  for await (const line of rl) {
+  for await (const line of lineStream(fs.createReadStream(filePath))) {
     n++;
     if (n > lineNo) break;
     const c = countable(line, keep, { includeToolResults: false });
     if (n < lineNo) { if (c) before++; }
     else hitCountable = c;
   }
-  rl.close();
   if (n < lineNo) return null; // file shrank since the search — say so, don't guess
   if (hitCountable) return { index: before, exact: true };
   return { index: Math.max(0, before - 1), exact: false };
@@ -409,11 +534,12 @@ export async function locate(filePath: string, lineNo: number): Promise<Located 
 
 /** Locate in the canonical transcript produced when a native rollout is opened/imported. */
 export async function locateCodex(filePath: string, lineNo: number): Promise<Located | null> {
-  const rl = readline.createInterface({ input: fs.createReadStream(filePath), crlfDelay: Infinity });
+  // '\n'-only split (FEAT-211) — same reason as locate(): rg's line numbering
+  // is '\n'-based, so a raw U+2028/U+2029 must not shift this counter.
   let n = 0;
   let before = 0;
   let hitCountable = false;
-  for await (const line of rl) {
+  for await (const line of lineStream(fs.createReadStream(filePath))) {
     n++;
     if (n > lineNo) break;
     let raw: any = null;
@@ -422,7 +548,6 @@ export async function locateCodex(filePath: string, lineNo: number): Promise<Loc
     const c = entry ? countable(JSON.stringify({ type: entry.type, message: { content: entry.content } }), (e) => isMainThreadEntry(e, false), { includeToolResults: false }) : false;
     if (n < lineNo) { if (c) before++; } else hitCountable = c;
   }
-  rl.close();
   if (n < lineNo) return null;
   if (hitCountable) return { index: before, exact: true };
   return { index: Math.max(0, before - 1), exact: false };

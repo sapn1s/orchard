@@ -764,3 +764,51 @@ export function validateSessionOverrides(body: unknown, ctx: SessionOverrideCont
   }
   return settings as SessionOverrides;
 }
+
+/**
+ * BUG-313 — the NARROW field set for the server-owned per-session settings record
+ * (POST /api/sessions/:id/settings). As SHIPPED this owns ONLY `permissionMode`:
+ * that is the user's reported symptom (the "permissions skipped" toggle not syncing
+ * across devices) and the one fact this change makes a single server-owned owner.
+ *
+ * `model` and `effort` are DELIBERATELY REFUSED here. Giving them a record while the
+ * live model still rides the WS `set-model` op + localStorage would make the record a
+ * SECOND live writer for a fact that already has a (different) owner — the ARCH-010
+ * defect this ticket exists to remove, re-introduced. Making model/effort converge
+ * across devices the way permissionMode now does (route the live change through the
+ * record, neutralise the WS op) is tracked as BUG-314 and is out of scope here.
+ *
+ * `claudeAccount` is refused for the same reason (its owner is session-accounts.ts,
+ * FEAT-160); `provider`, `maxBudgetUsd`, `allowedTools`, `disallowedTools` are out of
+ * scope for this write surface. Reuses the shared dialect (`validateProjectPatch`) so
+ * there is no second type-checker to drift.
+ */
+export type SessionSettingsPatch = Pick<reg.ProjectSettings, 'permissionMode'>;
+const SESSION_SETTINGS_FIELDS = new Set(['permissionMode']);
+
+export function validateSessionSettingsPatch(body: unknown): SessionSettingsPatch {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('settings must be a JSON object');
+  const b = body as Record<string, unknown>;
+  for (const k of Object.keys(b)) {
+    if (SESSION_SETTINGS_FIELDS.has(k)) continue;
+    if (k === 'claudeAccount') {
+      throw new Error('claudeAccount is not changed here: a session\'s account has its own owner (session-accounts.ts). Use POST /api/sessions/:id/account.');
+    }
+    if (k === 'model' || k === 'effort') {
+      throw new Error(`"${k}" is not changed here yet: only permissionMode has a server-owned per-session record. Cross-device model/effort is tracked as BUG-314.`);
+    }
+    if (k === 'provider' || k === 'maxBudgetUsd' || k === 'allowedTools' || k === 'disallowedTools') {
+      throw new Error(`"${k}" is not a per-session settings field (only permissionMode is accepted here)`);
+    }
+    throw new Error(`unknown settings field "${k}" (allowed: permissionMode)`);
+  }
+  if (!Object.keys(b).length) throw new Error('settings was an empty object');
+  const patch = validateProjectPatch({ settings: b });
+  const settings = (patch.settings ?? {}) as Record<string, unknown>;
+  for (const k of Object.keys(b)) {
+    if (!(k in settings)) {
+      throw new Error(`setting "${k}" was accepted but did not survive validation — refusing to record it`);
+    }
+  }
+  return settings as SessionSettingsPatch;
+}

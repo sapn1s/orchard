@@ -39,9 +39,11 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as nodePath from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { augmentedPathEnv } from './path-env.mjs';
 import { RequestFloor, floorGraceFromEnv, laneBlockMsFromEnv } from './request-floor.mjs';
+import { createTurnTracker, isDeclarable, CLI_TURN_ENV, DEFAULT_QUIET_MS } from './turn-state.mjs';
 
 /*
  * BUG-187 — BROKER PROTOCOL 2.
@@ -108,6 +110,14 @@ function writeStatus(patch) {
     // turn plus its lanes) instead of reported as "nothing running". Declared
     // facts only: both are null/[] until the CLI's own frames say otherwise.
     midTurnSince: state.midTurnSince,
+    // BUG-159 round 7: WHICH frame opened the in-flight turn (type[/subtype]), so a
+    // session that ever reads stuck names its own cause.
+    midTurnOpenedBy: state.midTurnOpenedBy,
+    // BUG-159 round 8: this broker DECLARES every turn decision in-band
+    // (`system/orchard_turn_state` on the stream it forwards). A reader adopting
+    // it reads those lines instead of deriving the turn from frames itself; an
+    // older broker lacks this field and its adopter falls back (agent-bridge.ts).
+    turnDeclarations: 1,
     backgroundTasks: state.backgroundTasks,
     // BUG-187 H1 — declared freshness: the protocol this broker speaks, a
     // monotonic sequence number, and the last moment a status write FAILED
@@ -201,6 +211,11 @@ const state = {
   // surviving-unadopted session; both stay empty/null until the CLI says so.
   backgroundTasks: [],
   midTurnSince: null,
+  midTurnOpenedBy: null,
+  // BUG-159 round 7: the CLI's own session state from `session_state_changed`
+  // (null until the first one is seen — an older CLI / a wrapper that drops the
+  // env never emits it, and the broker then behaves exactly as before).
+  cliState: null,
   // FEAT-064 midTurn gate: when the drain commit began declining ONLY because a
   // turn is in flight (background already 'no'). Bounds that hold — see
   // commitDrain(); cleared by the turn's `result`.
@@ -238,6 +253,27 @@ const state = {
 /** Declared once the CLI is spawned; referenced by writeStatus through floorStatus(). */
 let floor = null;
 
+/*
+ * BUG-159 round 8 — THE owner of "is the foreground turn open?" for this CLI
+ * (turn-state.mjs). Fed every stdout frame and every input written to the CLI's
+ * stdin; its decisions are mirrored into the status file and declared in-band.
+ */
+// BUG-159 r10: QUIET — the owner's liveness fallback (turn-state.mjs) — is the
+// same 90 s bound as this broker's stale-midTurn drain window (DRAIN_MIDTURN_MS);
+// its own knob so a test can shrink one without the other.
+const TURN_QUIET_MS = Number(process.env.CLAUDE_STATION_TURN_QUIET_MS ?? DEFAULT_QUIET_MS);
+const tracker = createTurnTracker({}, { quietMs: TURN_QUIET_MS });
+/** A declaration produced while handling the current stdout line, forwarded right after it. */
+let pendingDeclaration = null;
+/** Mirror the owner's answer into the status-file fields every reader of the record uses. */
+function syncTurnStatus() {
+  const t = tracker.state;
+  state.midTurn = t.midTurn;
+  state.midTurnSince = t.since;
+  state.midTurnOpenedBy = t.openedBy;
+  state.cliState = t.cliState;
+}
+
 // BUG-074: engine background LIFECYCLE subtypes — the level frame plus the
 // per-task status events the CLI emits on the SAME stdout as foreground turn
 // frames. They are NOT foreground turn activity: treating them (or a background
@@ -245,9 +281,7 @@ let floor = null;
 // live foreground turn PINS midTurn=true for a background lane's entire
 // multi-minute life, which blocks the FEAT-065 delivery gate (midTurn===false) —
 // BUG-074's 26-minute stuck message. Confirmed against real CLI 2.1.227.
-const BACKGROUND_LIFECYCLE_SUBTYPES = new Set([
-  'background_tasks_changed', 'task_started', 'task_updated', 'task_notification', 'task_progress',
-]);
+// (The set itself now lives in turn-state.mjs, the one owner of the turn rule.)
 
 // stderr of the CLI is captured to a log so a crash reason is recoverable; it is
 // NOT part of the stream-json transport the client relays.
@@ -260,7 +294,10 @@ if (errlog) { try { errStream = fs.createWriteStream(errlog, { flags: 'a' }); } 
 // cold-booted with a minimal systemd PATH. HOST-ONLY on purpose: container
 // isolation never reaches here (it goes through container-manager's docker exec,
 // which builds the in-container PATH from a fixed passthrough list).
-const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], cwd: process.cwd(), env: augmentedPathEnv(process.env) });
+// BUG-159 round 7/10: ask the CLI to emit `session_state_changed` — its own idle
+// signal is a turn-end the broker can trust even if a `result` never arrives.
+// The turn owner declares what it needs (CLI_TURN_ENV, turn-state.mjs).
+const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], cwd: process.cwd(), env: { ...augmentedPathEnv(process.env), ...CLI_TURN_ENV } });
 state.child = child;
 writeStatus({ claudePid: child.pid, state: 'running' });
 
@@ -296,6 +333,18 @@ floor = new RequestFloor({
   log: logHost,
 });
 const floorTicker = setInterval(() => { if (!state.exiting) floor.tick(); }, 250);
+// BUG-159 r10: the owner's QUIET fallback is evaluated on a clock, declared like any close.
+const turnTicker = setInterval(() => {
+  if (state.exiting) return;
+  const c = tracker.tick();
+  if (!c) return;
+  state.midTurnCommitWaitSince = null;
+  if (state.reapPending && !state.stdinEnded) { state.reapPending = false; requestDrainCommit(); }
+  syncTurnStatus();
+  declareTurn(tracker.declaration(c.cause));
+  writeStatus({});
+}, Math.max(50, Math.min(1000, Math.floor(TURN_QUIET_MS / 4))));
+turnTicker.unref?.();
 floorTicker.unref?.();
 
 // BUG-187 H1 — heartbeat, so a live broker's record never looks stale.
@@ -376,8 +425,6 @@ function onStreamJsonLine(line) {
   // and corroborates that background work is progressing (refreshing the
   // anti-stale clock consulted by backgroundOutlivesTurn).
   const isSubagentFrame = typeof m.parent_tool_use_id === 'string' && m.parent_tool_use_id.length > 0;
-  const isBackgroundLifecycle = m.type === 'system' && BACKGROUND_LIFECYCLE_SUBTYPES.has(m.subtype);
-  const isBackgroundLaneFrame = isSubagentFrame || isBackgroundLifecycle;
   if (isSubagentFrame) state.lastBackgroundActivityAt = Date.now();
   if (!sdkIdCaptured && typeof m.session_id === 'string' && m.session_id) {
     sdkIdCaptured = true;
@@ -471,47 +518,34 @@ function onStreamJsonLine(line) {
       floor.onLaneTerminal(m.task_id);
     }
   }
-  if (isBackgroundLaneFrame) {
-    // BUG-074: background-lane activity NEVER perturbs the FOREGROUND turn's
-    // midTurn. A background sub-agent streams inner frames on this same stdout
-    // for its whole (multi-minute) life; before this guard each one flipped
-    // midTurn=true and there was no foreground `result` to clear it, so the
-    // FEAT-065 delivery gate (midTurn===false) stayed shut and the user's queued
-    // message waited the entire background agent instead of one boundary tick.
-  } else if (m.type === 'result') {
-    // Turn finished. If a reap is waiting for exactly this, move to the drain
-    // commit (BUG-044: lifetime-gated — EOF only once no background work is
-    // live) so the CLI exits having completed the turn AND its background work.
-    state.midTurn = false;
+  /*
+   * BUG-159 round 8 — the turn decision is made by THE owner (turn-state.mjs),
+   * once, here: this broker is the first reader of the CLI's stdout. The rule
+   * (and its history: BUG-074 lane frames, BUG-187 H9 system frames, round 7's
+   * CLI-signal-only close) is documented there. Its result is mirrored into the
+   * status file below and DECLARED in-band to the attached client right after
+   * this frame (see sniffStdout), so no reader derives it a second time.
+   */
+  const turn = tracker.observe(m);
+  state.cliState = tracker.state.cliState;
+  state.midTurn = tracker.state.midTurn;
+  if (turn?.closed) {
+    // A reap waiting for exactly this turn end moves to the drain commit (BUG-044:
+    // lifetime-gated — EOF only once no background work is live), so the CLI
+    // exits having completed the turn AND its background work.
     state.midTurnCommitWaitSince = null; // FEAT-064: the turn the commit was waiting on is closed
     if (state.reapPending && !state.stdinEnded) { state.reapPending = false; requestDrainCommit(); }
-  } else if (m.type === 'system' && m.subtype === 'init') {
-    state.midTurn = false; // idle after init until the first user turn
-  } else if (m.type === 'system' || NON_TURN_TYPES.has(m.type)) {
-    /*
-     * BUG-187 H9 (fallback branch, decided by arm A17): a `system` frame is not
-     * turn activity. The real CLI emits them AFTER a turn's `result` (e.g.
-     * `stop_hook_summary`), and the old catch-all re-opened `midTurn` on them —
-     * the stale "running" the incident's survivor row showed for five hours.
-     * `session_state_changed` cannot replace the boundary logic: A17 measured
-     * `running` spanning a live background lane (it goes `idle` only after the
-     * background loop exits). Control-channel frames are not turn activity
-     * either: a background lane's hook request, or the CLI's answer to an
-     * adopter's `initialize`, must not mark the foreground busy.
-     */
-  } else {
-    state.midTurn = true;
   }
-  // BUG-072: stamp the turn's OWN start at the boundary that opened it (and
-  // clear it when the turn closes), so a delivered turn renders an honest clock.
-  if (state.midTurn !== midTurnBefore) state.midTurnSince = state.midTurn ? new Date().toISOString() : null;
+  // BUG-159 r9: a result that does NOT end the turn (partial / stale) is declared too, so the reader drops or accounts it.
+  if (isDeclarable(turn)) pendingDeclaration = tracker.declaration(turn.cause);
+  // BUG-072: the turn's OWN start, stamped by the owner at the boundary that
+  // opened it (and cleared when it closes), so a delivered turn renders an honest clock.
+  syncTurnStatus();
   // BUG-187 H2: a dispatch or a started task is published at once, not at the
   // next boundary — a reader deciding a close must see it.
   if (state.midTurn !== midTurnBefore || laneLevelChanged || startedChanged || dispatchSeen) writeStatus({});
   return true;
 }
-const NON_TURN_TYPES = new Set(['control_request', 'control_response', 'control_cancel_request', 'keep_alive']);
-
 /*
  * BUG-187 H6 — the CLI answered a client's `initialize`. Ownership of the
  * redelivered permission prompts moves to that client (H4), and when the
@@ -584,6 +618,22 @@ function forwardStdout(text) {
   const c = state.client;
   if (c && !c.destroyed) { try { c.write(text); } catch { /* client went away */ } }
 }
+/*
+ * BUG-159 round 8 — DECLARE a turn decision to the attached client, in-band, as
+ * a whole line on the same ordered stream as the CLI's frames (a `system` frame
+ * the SDK passes through to the session; NOT an `orchard_broker_*` line, which
+ * survival.ts consumes out of order with the frames). Never inside a giant line
+ * still being passed through raw: held until that line ends.
+ */
+const heldDeclarations = [];
+function declareTurn(decl) {
+  const line = `${JSON.stringify(decl)}\n`;
+  if (stdoutPassthrough) { heldDeclarations.push(line); return; }
+  forwardStdout(line);
+}
+function flushHeldDeclarations() {
+  while (heldDeclarations.length) forwardStdout(heldDeclarations.shift());
+}
 function sniffStdout(d) {
   let chunk = stdoutDecoder.write(d);
   if (stdoutPassthrough) {
@@ -592,15 +642,22 @@ function sniffStdout(d) {
     forwardStdout(chunk.slice(0, nl + 1));
     chunk = chunk.slice(nl + 1);
     stdoutPassthrough = false;
+    flushHeldDeclarations();
   }
   lineBuf += chunk;
   let nl;
   while ((nl = lineBuf.indexOf('\n')) >= 0) {
     const line = lineBuf.slice(0, nl);
     lineBuf = lineBuf.slice(nl + 1);
+    pendingDeclaration = null;
     const out = onStreamJsonLine(line);
-    if (out === true) forwardStdout(`${line}\n`);
-    else if (typeof out === 'string') forwardStdout(`${out}\n`);
+    // The frame, then (in the SAME write) the owner's decision it caused — a
+    // reader sees them back to back, in order, never one without the other.
+    const decl = pendingDeclaration ? `${JSON.stringify(pendingDeclaration)}\n` : '';
+    pendingDeclaration = null;
+    if (out === true) forwardStdout(`${line}\n${decl}`);
+    else if (typeof out === 'string') forwardStdout(`${out}\n${decl}`);
+    else if (decl) forwardStdout(decl);
     if (pendingReclaimReplies.length) flushReclaimReplies();
   }
   if (lineBuf.length > LINE_CAP) { forwardStdout(lineBuf); lineBuf = ''; stdoutPassthrough = true; }
@@ -735,13 +792,20 @@ let nextClientId = 0;
 function deliver(conn, msg) {
   const id = msg.delivery_id ?? null;
   if (state.stdinEnded || state.exiting) {
+    noteInput(false);
     sendBroker(conn, 'deliver_ack', { delivery_id: id, accepted: false, reason: 'the CLI is no longer accepting input (its stdin has been ended — the session is finishing)' });
     return;
   }
   const message = msg.message && typeof msg.message === 'object'
     ? msg.message
     : { role: 'user', content: [{ type: 'text', text: String(msg.text ?? '') }] };
-  const ok = writeToCli({ type: 'user', message });
+  // BUG-159 r9: every input this owner writes carries a top-level uuid, so the
+  // CLI names it in its lifecycle frames and in the result that answers it (the
+  // turn's end is CORRELATED to its input — turn-state.mjs). The bridge's gated
+  // path puts its send uuid inside `message`; lift it (else mint one).
+  const uuid = isUuid(msg.uuid) ? msg.uuid : isUuid(message.uuid) ? message.uuid : randomUUID();
+  const ok = writeToCli({ type: 'user', uuid, message });
+  noteInput(ok, uuid);
   sendBroker(conn, 'deliver_ack', ok ? { delivery_id: id, accepted: true } : { delivery_id: id, accepted: false, reason: 'the write to the CLI failed' });
 }
 
@@ -780,12 +844,38 @@ function onClientLine(conn, clientId, line) {
       floor.onClientInitialize(clientId, String(m.request_id));
     } else if (m.type === 'user' && state.stdinEnded) {
       // H7: a raw user frame after EOF would be lost silently — say so instead.
+      noteInput(false);
       sendBroker(conn, 'deliver_ack', { delivery_id: null, accepted: false, reason: 'the CLI is no longer accepting input' });
       return;
     }
   }
   if (state.stdinEnded) return;
-  try { child.stdin.write(`${line}\n`); } catch { /* CLI gone */ }
+  // BUG-159 r9: a user line without a top-level uuid gets one (see deliver()).
+  let out = line;
+  let uuid = null;
+  if (m && m.type === 'user') {
+    if (isUuid(m.uuid)) uuid = m.uuid;
+    else { uuid = randomUUID(); out = JSON.stringify({ ...m, uuid }); }
+  }
+  let written = true;
+  try { child.stdin.write(`${out}\n`); } catch { written = false; /* CLI gone */ }
+  if (m && m.type === 'user') noteInput(written, uuid);
+}
+function isUuid(u) {
+  return typeof u === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(u);
+}
+
+/*
+ * BUG-159 round 8 — an input reached (or was refused at) the CLI's stdin: the
+ * owner sees it first-hand and opens the turn; the declaration carries the
+ * connection's input count so the client can tell its own message was taken.
+ */
+function noteInput(accepted, uuid = null) {
+  const before = tracker.state.midTurn;
+  tracker.noteInput({ accepted, uuid });
+  syncTurnStatus();
+  declareTurn(tracker.declaration(accepted ? 'input' : 'input-refused'));
+  if (tracker.state.midTurn !== before) writeStatus({});
 }
 
 const server = net.createServer((conn) => {
@@ -807,6 +897,11 @@ const server = net.createServer((conn) => {
   // under a card an attached client owns (commitDrain), so a relay can let a
   // person decide as long as they like instead of bounding the card itself.
   sendBroker(conn, 'hello', { accepted: true, hostKey: HOST_KEY, protocol: BROKER_PROTOCOL, clientId, holdsOwnedCards: true });
+  // BUG-159 round 8 — a new connection counts its own inputs, and is told the
+  // owner's CURRENT answer at once (not left on a status file that may be a
+  // boundary stale until the next transition, which can be hours away).
+  tracker.resetInputSeq();
+  declareTurn(tracker.declaration('attach'));
   writeStatus({});
   const decoder = new StringDecoder('utf8');
   let inBuf = '';
@@ -885,6 +980,7 @@ function shutdown(code) {
   if (state.exiting) return;
   state.exiting = true;
   clearInterval(floorTicker);
+  clearInterval(turnTicker);
   clearInterval(heartbeat);
   writeTombstone();
   try { server.close(); } catch { /* ignore */ }

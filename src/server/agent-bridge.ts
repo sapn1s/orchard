@@ -31,9 +31,11 @@ import type {
   LiveAgent,
   QuestionAnswer,
   QuestionSpec,
+  SenderTag,
   SessionOverridable,
   StationEvent,
 } from './events.ts';
+import { recordSenderTag, copySenderTags } from './sender-tags.ts'; // FEAT-197 r3 — the first turn's sender
 import type { Project } from './registry.ts';
 import { composeInstructions, appendToSystemPrompt, containerBuildSection, containerAccessSection, type ComposedPrompt } from './templates.ts';
 import { recordSessionConfig, type SessionConfigSource } from './session-config.ts';
@@ -70,6 +72,7 @@ import { newExecTag, attachLease, drainLease } from './lifecycle.ts';
 import { applyGlobalDefaults, resolveModelForProvider, modelProviderOf } from './global-settings.ts'; // BUG-196 round 6: modelProviderOf
 import { resolveLaunchAccountDir } from './claude-accounts.ts';
 import { getSessionAccount, setSessionAccount } from './session-accounts.ts'; // FEAT-160 — the server-owned session→account binding.
+import { getSessionSettings, setSessionSetting } from './session-settings.ts'; // BUG-313 — the server-owned per-session permissionMode/model/effort record.
 import { effectiveLaunchAccount, type LaunchAccountSubject } from './launch-account.ts'; // BUG-255 r4 — the one launch-account authority.
 import { brokerLifetimeForClose, reapHost, spawnSurvivable, survivalEnabled, type AttachHandle, type HostStatus, type SpawnedProcessLike, type SurvivalHandle, type SurvivalProbe } from './survival.ts';
 /*
@@ -96,6 +99,13 @@ import { recordSessionProvenance } from '../lib/session-provenance.mjs';
 import { parseDispatchDeclaration } from '../../scripts/lib/cost-model.mjs';
 import { laneDockerEnv, requireSandboxUp, adoptedDockerMismatch } from '../../scripts/lib/lane-docker.mjs';
 import { agentGitPolicyNote, normalizeGitWrite } from '../../scripts/lib/agent-git-policy.mjs';
+// FEAT-191 phase 4 — the per-ticket git flow decision (branch | legacy), decided + recorded at a
+// ticket's first lane and enforced (refused) on a mismatch. prepareBranchLane/releaseBranchLane lay
+// down (and tear the claim off) the ticket worktree a branch-flow lane runs in.
+import { flowDecision, recordTicketFlow } from '../../scripts/lib/ticket-flow.mjs';
+import { recordRefusal, eventsPath } from '../../scripts/lib/ticket-branch-metrics.mjs';
+import { prepareBranchLane, releaseBranchLane } from './branch-lifecycle.ts';
+import type { BranchBinding } from './branch-binding-store.ts';
 
 /* ---------------------------------------------------------- slash commands */
 /*
@@ -108,6 +118,7 @@ import { agentGitPolicyNote, normalizeGitWrite } from '../../scripts/lib/agent-g
 import { dataDir, projectRoot } from '../lib/paths.ts';
 import { approvalDeadlineConfig, expiryMessage, retryRefusalMessage, requestKey, inputSummary, fmtMinutes } from './approval-deadline.ts';
 import { recordIncident } from './lane-incidents.ts';
+import { createTurnTracker, isTurnDeclaration, isDeclarable, DEFAULT_QUIET_MS, LEGACY_BROKER_TRACKER_OPTS, type TurnTracker, type TurnDeclaration } from './turn-state.mjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -222,6 +233,16 @@ export interface StartOptions {
   /** BUG-278 — the client-minted identity uuid for the first turn (validated/replaced server-side). */
   firstUuid?: string;
   /**
+   * FEAT-197 round 3 — WHO sent the first turn (the connection's server-derived
+   * sender, never a client field). A start carries a prompt before the session
+   * has an id, so its tag cannot be stored by the caller: the session records it
+   * itself, ONCE, at the first `system:init` — the moment the id exists — keyed
+   * (sdkSessionId, firstUuid). Every prompt-bearing start (a new session, a fork,
+   * a resume with a prompt, the outbox's new/resume handover) passes through here;
+   * `send` and the prompt-bearing reattach tag through index.ts announceUserTurn.
+   */
+  firstFrom?: SenderTag;
+  /**
    * ARCH-022 — internal: the container exec tag `startSession` allocated BEFORE admission, so the
    * lifecycle authority's lease for it exists before the exec does. Callers never set it.
    */
@@ -269,6 +290,13 @@ export interface StartOptions {
   /** Extra system-prompt text appended after the composed templates (used by tests). */
   extraAppend?: string;
   onEvent: (e: StationEvent) => void;
+  /**
+   * FEAT-197 — the identity of the creating client's sink when `onEvent` is a
+   * WRAPPER around it (index.ts runNewSessionStart wraps the socket's `send`).
+   * `detachSink`/`hasSink` are keyed by it, so the creating socket's close
+   * releases exactly its own sink. Defaults to `onEvent` itself.
+   */
+  sinkKey?: unknown;
   /**
    * FEAT-175 — the caller's own liveness (a WS start: its socket closed). Consulted while the start WAITS
    * for a container rebuild, before admission, so an abandoned start never runs its prompt unseen.
@@ -435,7 +463,12 @@ type PendingKind = 'approval' | 'question' | 'plan';
 
 interface PendingApproval {
   kind: PendingKind;
-  resolve: (r: ApprovalResult) => void;
+  /**
+   * Settle this request. `by` (FEAT-197) = the server-minted connId of the
+   * socket whose answer this is — bound to THIS request, so a card that settles
+   * as a side effect of another answer is never attributed to that answerer.
+   */
+  resolve: (r: ApprovalResult, by?: string) => void;
   toolName: string;
   toolUseId: string;
   /** The tool input as offered. An allow MUST echo it back — see answerApproval. */
@@ -557,6 +590,15 @@ export interface AutonomousState {
   /** Why autonomous last ended, for an auditable trail. */
   stopReason: AutonomousStopReason | null;
 }
+/** FEAT-197 — one attached client's event sink (a socket's `send`). Identity is the function. */
+export type EventSink = (e: StationEvent) => void;
+/**
+ * FEAT-197 — how many shared-stream frames a bridge keeps for reconnect replay.
+ * Bounded by count; a client that missed more than this falls back to the
+ * transcript (the server says `replay-gap`, never a partial replay).
+ */
+const STREAM_RING_MAX = Number(process.env.CLAUDE_STATION_STREAM_RING) > 0 ? Number(process.env.CLAUDE_STATION_STREAM_RING) : 4000;
+
 export type AutonomousStopReason =
   | 'turns-reached'   // hit the declared budget — the normal, expected halt
   | 'manual'          // the user pressed Stop / posted {action:'stop'}
@@ -603,10 +645,13 @@ export const BRIEFING_TERMINATOR = '⟦STATION-BRIEFING-END⟧';
  * typed decides the work. On a `[station]` turn the machine BRIEFING_TERMINATOR still
  * does the client-side peel; this line sits just before it so the AGENT reading the raw
  * prompt sees the boundary too, and the client keeps it in the collapsed notice chip.
+ *
+ * FEAT-211 — the literal is now owned by public/lib/injected-text.js (the ONE place
+ * that both WRITES it, here, and SPLITS on it — server search + client net — so the
+ * two can never drift). Imported, re-exported for existing in-module call sites.
  */
-export const USER_MESSAGE_BOUNDARY =
-  '--- END OF AUTO-INJECTED BACKGROUND CONTEXT (everything above this line was added by the server, not written by the user) ---\n'
-  + "The user's own message for this turn follows below. It — and only it — is your request for this turn; everything above is background context.";
+import { USER_MESSAGE_BOUNDARY } from '../../public/lib/injected-text.js';
+export { USER_MESSAGE_BOUNDARY };
 
 /*
  * BUG-157 — a container close requires a POSITIVE quiet signal: NO frame for at
@@ -697,7 +742,7 @@ export class AgentSession {
   readonly overriddenFields: SessionOverridable[];
   readonly ignoredOverrides: { field: string; value: unknown; reason: string }[];
   /** Where the effective permissionMode came from — lets the UI label it. */
-  permissionModeSource: 'session-override' | 'container-default' | 'project' | 'live-change';
+  permissionModeSource: 'session-override' | 'container-default' | 'project' | 'live-change' | 'session-record';
   /**
    * A live permission-mode change ACCEPTED by the engine but not yet in force,
    * because it was made DURING a turn on an engine with no mid-turn switch
@@ -738,6 +783,13 @@ export class AgentSession {
    */
   #sentUuids = new Set<string>();
   /**
+   * BUG-302 — ids `#resolveSendUuid` reserved for a send that has NOT (yet) been handed to the CLI. A reservation
+   * is taken before the gate/broker decides, so a refused send leaves its id in `#sentUuids` (uniqueness) though
+   * the session never got the message; `holdsSendUuid` must not read such an id as delivered (that loses the
+   * message). Cleared at each point the prompt is actually handed over.
+   */
+  #reservedUnsent = new Set<string>();
+  /**
    * BUG-278 r15 — the incremental on-disk uuid catch-up for `#sentUuids`. Before
    * a send's uuid is checked, this rereads only the bytes appended to the
    * session's transcript file(s) since the last send and marks their uuids taken,
@@ -758,7 +810,48 @@ export class AgentSession {
    * catch-up must look there too. Set when the launch account dir is resolved.
    */
   #accountStoreRoot: string | null = null;
-  #emit: (e: StationEvent) => void;
+  /**
+   * FEAT-191 — the ticket this session holds a branch-mode worktree writer slot for, when it is a
+   * branch-flow lane (else null). Stashed at dispatch so close() can release the claim + binding.
+   */
+  #branchTicket: string | null = null;
+  /*
+   * FEAT-197 — ONE live session, MANY clients. This used to be a single sink
+   * that `attach()` REPLACED, which is why a second tab had to be refused
+   * (BUG-149: taking over would have blinded the first tab mid-turn). Now every
+   * attached client is a sink in this set and `#emit` fans each event out to
+   * all of them, stamped with this bridge's `streamEpoch` + a monotonic `seq`
+   * and kept in a bounded ring, so a client that drops can come back and be
+   * handed EXACTLY the frames it missed (`replaySince`). `detached` is true iff
+   * the set is empty — the close-on-detach fuse semantics are unchanged.
+   *
+   * Snapshot frames a JOINING client needs (open cards, agents, the running
+   * set, approvals list, a budget stop) go only to that client via `#emitTo` —
+   * they are state, not history, so they are neither stamped nor ringed, and
+   * the clients already attached do not get them twice.
+   */
+  /** key (the client's own `send`, unless a creator passed `sinkKey`) -> the function events go to. */
+  #sinks = new Map<unknown, EventSink>();
+  #seq = 0;
+  #ring: StationEvent[] = [];
+  /** FEAT-197 — identifies THIS bridge's seq space; a replay across bridges is refused. */
+  readonly streamEpoch: string = randomUUID();
+  #emit = (e: StationEvent): void => {
+    const stamped = { ...e, seq: ++this.#seq, epoch: this.streamEpoch } as unknown as StationEvent;
+    this.#ring.push(stamped);
+    if (this.#ring.length > STREAM_RING_MAX) this.#ring.splice(0, this.#ring.length - STREAM_RING_MAX);
+    for (const sink of [...this.#sinks.values()]) {
+      // One client's broken socket must never starve the others of the stream.
+      try { sink(stamped); } catch (err) { console.warn(`[orchard] FEAT-197: a client sink threw (${(err as Error).message}) — the other clients still receive the event`); }
+    }
+  };
+  /** FEAT-197 — a frame for ONE client (the joining one), outside the shared stream. */
+  #emitTo(to: EventSink | undefined, e: StationEvent): void {
+    if (!to) { this.#emit(e); return; }
+    const fn = this.#sinks.get(to);
+    if (!fn) return;
+    try { fn(e); } catch { /* that client's socket is gone; its close releases it */ }
+  }
   #pump: Promise<void> | null = null;
   /** Declared provenance for this session; recorded at init. Default 'user'. */
   #startedBy: 'user' | 'agent';
@@ -767,6 +860,10 @@ export class AgentSession {
   #handoffMode?: 'replay-text' | 'summary';
   /** BUG-253: the first-message record's callbacks, consumed once (init, or a close before it). */
   #firstPromptHooks: StartOptions['firstPromptHooks'] | null;
+  /** FEAT-197 r3 — the first turn's sender, recorded once at the first init (see StartOptions.firstFrom). */
+  #firstFrom: SenderTag | null = null;
+  /** FEAT-197 r3 — a fork copies its parent's captions once, at its first init. */
+  #forkTagsPending = false;
 
   /**
    * FEAT-090 — answered-awaiting tickets already DELIVERED to this session (key
@@ -780,6 +877,11 @@ export class AgentSession {
 
   /** Real SDK session id — the thing resume/fork need. Null until system:init. */
   sdkSessionId: string | null = null;
+  /** FEAT-126 round-10 — the server-minted send uuid of the most recent typed user
+   *  turn. Stamped as a declared request's `source` (the positional binding) so the
+   *  client "not sorted yet" net clears that message by ID, not by text. In-memory,
+   *  so a still-being-written / truncated transcript never affects it. */
+  #lastUserMsgUuid: string | null = null;
   /**
    * BUG-217 round 5 — the session this bridge was started to RESUME (not a
    * fork), declared at construction. Until system:init fills `sdkSessionId`,
@@ -794,6 +896,18 @@ export class AgentSession {
   /** BUG-255 r4 — the binding a NEW session id takes at `system:init` (a new session's
    *  initial pick, or a fork parent's binding captured at construction); null = none. */
   #launchBinding: { account: string | null } | null = null;
+  /**
+   * BUG-313 — the explicit permissionMode/model/effort a FRESH launch (not a resume)
+   * carried in `start.overrides`, captured at construction and committed to the
+   * server-owned record once the session has an id (at `system:init`), so "arm before
+   * start → start → detach without toggling again" leaves a durable record every
+   * device reads. Server-trusted (the launch already passed the user-gated start
+   * path). Null = nothing to commit. See #persistBirthSettings.
+   */
+  #birthSettings: { permissionMode?: string } | null = null;
+  /** BUG-313 — true when this bridge ATTACHED to an already-running CLI (adopt), which does
+   *  not relaunch, so a stored-record difference is reconciled via the control API, never seeded. */
+  #launchedAsAdopt = false;
   cwd: string;
   /**
    * FEAT-155 — for a container session, the HOST store dir its history lands
@@ -826,7 +940,28 @@ export class AgentSession {
   startSnapshotStatus: snapshots.StartSnapshotStatus = 'disabled';
   /** Set when `startSnapshotStatus === 'failed'`. */
   startSnapshotError: string | null = null;
+  /**
+   * Is this session busy? BUG-159 round 8: NOT derived here from frames. It is the
+   * turn OWNER's declared answer (`#turnOpen` — turn-state.mjs, run by the broker
+   * for a survival session and by `#tracker` here when there is no broker), OR'd
+   * with this bridge's own first-hand fact that it has handed the CLI an input
+   * the owner has not acknowledged yet (`#inputsSent > #inputsAcked` — transport
+   * latency only). Recomputed by #recomputeBusy(); teardown paths force it false.
+   */
   busy = false;
+  /** BUG-159 r8 — who owns the turn decision for this session (decided at construction/adopt). */
+  #turnOwner: 'broker' | 'local' = 'local';
+  /** BUG-159 r8 — the owner, when it is this bridge (no broker, or an older broker that does not declare). */
+  #tracker: TurnTracker | null = null;
+  /** BUG-159 r8 — the owner's last declared answer. */
+  #turnOpen = false;
+  /** BUG-159 r8 — inputs this bridge handed the CLI through the broker connection / the broker acknowledged. */
+  #inputsSent = 0;
+  #inputsAcked = 0;
+  /** BUG-159 r8 — the turn's `result`, held until the owner declares the turn closed. */
+  #pendingResult: Record<string, any> | null = null;
+  /** BUG-159 r11: the last result the owner declared PARTIAL this busy period (cost already counted). */
+  #partialResult: Record<string, any> | null = null;
   /**
    * BUG-278 — the server-owned identity uuid the FIRST turn carried into the
    * transcript (null for an adoption, which sends no turn). The start ack echoes
@@ -1316,7 +1451,7 @@ export class AgentSession {
     this.id = id;
     this.project = opts.project;
     this.cwd = opts.project.hostPath;
-    this.#emit = opts.onEvent;
+    this.#sinks.set(opts.sinkKey ?? opts.onEvent, opts.onEvent);
     this.#startedBy = opts.startedBy ?? 'user';
     this.#continuedFrom = opts.continuedFrom;
     this.#handoffMode = opts.handoffMode;
@@ -1450,6 +1585,51 @@ export class AgentSession {
       overridden.push(field);
     }
     /*
+     * BUG-313 — SEED A RESUME FROM THE SERVER-OWNED RECORD. A resume RELAUNCHES
+     * the CLI (`claude -p --resume`), so `effective.permissionMode`/`model`/`effort`
+     * become CLI flags the relaunched process actually runs with — seeding them
+     * from the per-session record is correct (NOT a painted lie, which is why the
+     * ADOPT path reconciles through the control API instead; see #reconcileFromRecord).
+     * This is what applies a DETACHED device's change on the session's next run. A
+     * field explicitly carried in THIS launch's overrides wins (the user is choosing
+     * again right now); a fork gets a NEW id and no inherited record; an adopt does
+     * not relaunch so it is excluded here.
+     */
+    let permissionModeFromRecord = false;
+    let permissionModeRecordWon = false;
+    if (opts.resumeSessionId && !opts.fork && !opts.adopt) {
+      const rec = getSessionSettings(opts.resumeSessionId);
+      if (rec) {
+        const overrides = opts.overrides as Record<string, unknown> | undefined;
+        /*
+         * BUG-313 — a BORN session's permissionMode has ONE owner: the record. Unlike
+         * model/effort below, the record WINS even when this launch carries a
+         * permissionMode override, because for a born session there is no legitimate
+         * fresh-override path: the live toggle always routes through the user-gated
+         * POST (which updates the record), and the ONLY way `overrides.permissionMode`
+         * reaches a resume is a STALE pre-start arm still in THIS device's localStorage.
+         * Honouring it let a skip the user turned OFF on another device relaunch in
+         * bypass from the device that still held the old value (record said default) —
+         * the exact reported symptom. So the record is authoritative; a conflicting
+         * stale override is ignored (not an error — the owner simply wins).
+         */
+        if (rec.permissionMode !== undefined) {
+          effective.permissionMode = rec.permissionMode as Overridable['permissionMode'];
+          permissionModeFromRecord = true;
+          permissionModeRecordWon = true;
+          if (!overridden.includes('permissionMode')) overridden.push('permissionMode');
+        }
+        if (!(overrides && 'model' in overrides) && rec.model !== undefined) {
+          (effective as { model: string | null }).model = rec.model ?? null;
+          if (rec.model && !overridden.includes('model')) overridden.push('model');
+        }
+        if (!(overrides && 'effort' in overrides) && rec.effort !== undefined) {
+          (effective as Record<string, unknown>).effort = rec.effort ?? null;
+          if (rec.effort && !overridden.includes('effort')) overridden.push('effort');
+        }
+      }
+    }
+    /*
      * CONTAINER DEFAULT: bypassPermissions.
      *
      * A containerised session is already sandboxed (its own container, no host
@@ -1477,10 +1657,13 @@ export class AgentSession {
     // container upgrade. A non-default PROJECT setting is respected too, because
     // then `effective.permissionMode` is already not 'default' and the upgrade
     // condition below is false — source stays 'project'.
-    const permissionModeOverridden = opts.overrides != null && 'permissionMode' in opts.overrides;
-    let permissionModeSource: 'session-override' | 'container-default' | 'project' =
-      permissionModeOverridden ? 'session-override' : 'project';
-    if (opts.project.isolation === 'container' && !permissionModeOverridden && effective.permissionMode === 'default') {
+    // BUG-313 — when the record WON (born-session resume), a stale client override is
+    // not honoured, so it must not label the posture 'session-override' nor suppress the
+    // container default; provenance is 'session-record'.
+    const permissionModeOverridden = !permissionModeRecordWon && opts.overrides != null && 'permissionMode' in opts.overrides;
+    let permissionModeSource: 'session-override' | 'container-default' | 'project' | 'session-record' =
+      permissionModeOverridden ? 'session-override' : permissionModeFromRecord ? 'session-record' : 'project';
+    if (opts.project.isolation === 'container' && !permissionModeOverridden && !permissionModeFromRecord && effective.permissionMode === 'default') {
       effective.permissionMode = 'bypassPermissions';
       permissionModeSource = 'container-default';
     }
@@ -1523,6 +1706,26 @@ export class AgentSession {
     this.launchAccountKnown = !opts.adopt;
     this.overriddenFields = overridden;
     this.ignoredOverrides = [];
+
+    /*
+     * BUG-313 — capture the explicit permissionMode/model/effort of a FRESH launch
+     * (NOT a resume: a resume already has — or was just seeded from — its record, and
+     * committing here would clobber a newer value; NOT an adopt: it attaches to a
+     * session that already owns its record). Committed at `system:init` once the id
+     * exists (#persistBirthSettings). The values come straight off the effective set
+     * the launch computed, so an arm-before-start posture is durable even if the user
+     * detaches without ever touching the live toggle.
+     */
+    this.#launchedAsAdopt = !!opts.adopt;
+    if (!opts.resumeSessionId && !opts.adopt) {
+      const ov = opts.overrides as Record<string, unknown> | undefined;
+      // BUG-313 as shipped commits ONLY permissionMode to the record (model/effort are out of
+      // scope — see BUG-314), so an arm-before-start skip posture is durable across devices.
+      const birth: { permissionMode?: string } = {};
+      if (ov && 'permissionMode' in ov && typeof effective.permissionMode === 'string') birth.permissionMode = effective.permissionMode;
+      else if (permissionModeSource === 'container-default') birth.permissionMode = effective.permissionMode; // a container's bypass default is a real chosen posture to persist
+      if (Object.keys(birth).length) this.#birthSettings = birth;
+    }
 
     const s = effective;
 
@@ -1930,6 +2133,8 @@ export class AgentSession {
     // minted). An adoption sends no turn, so it needs none.
     const firstUuid = opts.adopt ? undefined : this.#resolveSendUuid(opts.firstUuid);
     this.firstUuid = firstUuid ?? null;
+    this.#firstFrom = opts.adopt ? null : (opts.firstFrom ?? null); // FEAT-197 r3
+    this.#forkTagsPending = !opts.adopt && !!this.#forkFrom;
 
     /*
      * FEAT-037 P2b — arm Orchard-owned transcript capture for engines with no
@@ -1955,6 +2160,11 @@ export class AgentSession {
       if (s.model) this.#recorder.setModel(s.model);
       if (opts.resumeSessionId && !opts.fork) this.#recorder.adoptSessionId(opts.resumeSessionId);
       this.#recorder.recordUserPrompt(firstPrompt, opts.firstAttachments, firstUuid);
+      // FEAT-126 r24 — the opening typed send. sdkSessionId is usually not known
+      // yet (system:init fills it); the record is reachable by station id now and
+      // its sdk id is stamped on the next re-observe / recovered by the one-time
+      // backfill after a restart. A missing firstUuid is a no-op (backfill covers it).
+      if (firstUuid) { try { requests.recordSend(this.id, this.sdkSessionId, firstUuid, firstPrompt); } catch { /* never block a start */ } }
     }
 
     // Reported BEFORE the runtime spawns, so the UI knows what applied even if
@@ -1973,7 +2183,20 @@ export class AgentSession {
       this.#adoptStartedAt = Date.now();
       this.#approvalsComplete = false;
       this.sdkSessionId = st.sdkSessionId ?? st.resumeHint ?? null;
-      this.busy = st.midTurn === true;
+      /*
+       * BUG-159 round 8 — the turn owner. A broker that declares (`turnDeclarations`)
+       * stays the owner: it re-sends its current answer the moment this client
+       * attaches, and every decision after. An OLDER broker never declares, so
+       * this bridge hosts the owner for it, seeded from that broker's record
+       * (a bounded migration path: it ends with the last such broker).
+       */
+      this.#turnOwner = (st as { turnDeclarations?: number }).turnDeclarations === 1 ? 'broker' : 'local';
+      // BUG-159 r11: that CLI is a real Claude CLI ALREADY running (turns this owner
+      // never saw can still stream after a write) and it names every uuid input —
+      // so the owner is told it correlates: no progress inference, ever.
+      if (this.#turnOwner === 'local') this.#localTracker({ midTurn: st.midTurn === true, since: st.midTurnSince ?? null }, LEGACY_BROKER_TRACKER_OPTS);
+      this.#turnOpen = st.midTurn === true;
+      this.#recomputeBusy();
       const since = st.midTurnSince ? Date.parse(st.midTurnSince) : NaN;
       this.turnStartedAt = this.busy ? (Number.isFinite(since) ? since : Date.now()) : null;
       this.#turnUserInitiated = false;
@@ -1989,11 +2212,84 @@ export class AgentSession {
       for (const id of st.startedTasks ?? []) if (typeof id === 'string' && id && !this.#levelRaw.has(id)) this.#levelRaw.set(id, 'agent');
       this.#rebuildBackgroundLevel();
       this.detached = true; // nobody is watching yet; the detached-close fuse governs it
+      this.#sinks.clear(); // FEAT-197 — the adopt-time sink is a no-op placeholder, not a client
     } else {
-      this.busy = true;
+      // BUG-159 round 8 — a survival session's broker owns the turn; otherwise this bridge does.
+      this.#turnOwner = this.#survivalConfigured ? 'broker' : 'local';
       this.turnStartedAt = Date.now(); // BUG-033: the ONE honest turn clock
+      this.#noteOwnInput(firstUuid ?? null); // the first prompt is an input this bridge hands the CLI
+      if (firstUuid) this.#lastUserMsgUuid = firstUuid; // FEAT-126 r10 — positional source anchor
+      if (firstUuid) this.#reservedUnsent.delete(firstUuid); // BUG-302 — handed over
       this.#turnUserInitiated = true;  // BUG-159: the first prompt is a user-awaited turn
       this.lastFrameAt = Date.now();   // BUG-033: the frameless window starts now
+    }
+    /*
+     * FEAT-191 phase 4 — PER-TICKET GIT FLOW, decided at dispatch. In a branch-mode project a
+     * claude + direct lane on a SINGLE declared ticket runs branch flow (its own ticket worktree,
+     * commits on refs/heads/ticket/<ID>, lands as one squash); a Codex or container lane runs legacy
+     * flow. The flow is recorded on the ticket at its first lane, and a lane whose flow ≠ the ticket's
+     * ALREADY-recorded flow is REFUSED here (no silent mixing — the user abandons/lands to switch).
+     * The whole block is a no-op unless branch mode is ON for the project (flowDecision → engaged:
+     * false and prepareBranchLane → null), so a non-branch-mode launch is byte-identical to today.
+     * Any unexpected throw falls back to legacy (no binding) rather than crashing a normal launch;
+     * only a genuine refusal (message prefixed `dispatch refused:`) aborts the start.
+     */
+    let branchBinding: BranchBinding | undefined;
+    let branchCwd: string | undefined;
+    try {
+      // Branch flow applies ONLY to exactly ONE declared ticket (0 or >1 → legacy, no engage).
+      const decl = parseDispatchDeclaration(opts.firstPrompt ?? '');
+      const tickets = Array.isArray(decl.tickets) ? decl.tickets : [];
+      const flowTicket = tickets.length === 1 ? String(tickets[0]) : null;
+      if (flowTicket) {
+        // branchMode.providers is ["claude"]; start() resolves provider as 'anthropic' | 'openai'.
+        const flowProvider = provider === 'anthropic' ? 'claude' : provider;
+        const flowIsolation = opts.project.isolation;
+        const hostPath = opts.project.hostPath;
+        const boardDir = path.join(hostPath, 'docs', 'bugs');
+        const policy = normalizeGitWrite(opts.project.settings?.gitWrite ?? null);
+        const decision = flowDecision({ boardDir, id: flowTicket, policy, provider: flowProvider, isolation: flowIsolation });
+        if ('refused' in decision) {
+          // FEAT-191 — best-effort guard-metric: a lane refused at dispatch for a flow mismatch
+          // (a codex/container lane on a branch ticket, or a claude-direct lane on a legacy ticket).
+          // Emitted before the throw; never affects the refusal.
+          try { recordRefusal(eventsPath(), { ticket: flowTicket, lane: this.id, reason: 'flow-mismatch', source: 'dispatch', detail: decision.reason }); } catch { /* metrics best-effort */ }
+          this.busy = false;
+          this.turnStartedAt = null;
+          this.#emit({ t: 'error', message: `dispatch refused: ${decision.reason}`, fatal: true });
+          throw new Error(`dispatch refused: ${decision.reason}`);
+        } else if (decision.engaged && decision.flow === 'branch') {
+          const r = prepareBranchLane({ policy, provider: flowProvider, isolation: flowIsolation, ticket: flowTicket, mainRepo: hostPath, sessionId: this.id });
+          if (r && 'refused' in r) {
+            // FEAT-191 — best-effort guard-metric: branch-lane preparation refused (e.g. a second
+            // writer on the same ticket worktree). Emitted before the throw; never affects it.
+            try { recordRefusal(eventsPath(), { ticket: flowTicket, lane: this.id, reason: 'branch-prepare-refused', source: 'dispatch', detail: r.refusal }); } catch { /* metrics best-effort */ }
+            this.busy = false;
+            this.turnStartedAt = null;
+            this.#emit({ t: 'error', message: `dispatch refused: ${r.refusal}`, fatal: true });
+            throw new Error(`dispatch refused: ${r.refusal}`);
+          }
+          if (r) {
+            branchBinding = r.binding;
+            branchCwd = r.cwd;
+            this.#branchTicket = flowTicket; // so close() releases the writer slot + binding
+            if (decision.firstLane) {
+              // Record AFTER a successful prepare. A FlowConflictError here is a bug (we already
+              // checked the recorded flow) — log and continue rather than fail the started lane.
+              try { recordTicketFlow(boardDir, flowTicket, 'branch'); }
+              catch (err) { console.warn(`[orchard] FEAT-191: recordTicketFlow(branch) for ${flowTicket} failed: ${err instanceof Error ? err.message : String(err)}`); }
+            }
+          }
+        } else if (decision.engaged && decision.flow === 'legacy' && decision.firstLane) {
+          try { recordTicketFlow(boardDir, flowTicket, 'legacy'); }
+          catch (err) { console.warn(`[orchard] FEAT-191: recordTicketFlow(legacy) for ${flowTicket} failed: ${err instanceof Error ? err.message : String(err)}`); }
+        }
+      }
+    } catch (err) {
+      // A refusal we raised above must propagate (the lane must NOT start). Any OTHER throw (a flow
+      // read/record bug) must never crash a normal launch — fall back to legacy and continue.
+      if (err instanceof Error && err.message.startsWith('dispatch refused:')) throw err;
+      console.warn(`[orchard] FEAT-191: branch-flow wiring skipped (${err instanceof Error ? err.message : String(err)}); continuing legacy`);
     }
     // FEAT-057: a new turn's failures are its own. Clearing here is what stops
     // last turn's quota wall from being blamed for this turn's death.
@@ -2069,7 +2365,11 @@ export class AgentSession {
         this.#emit({ t: 'status', status: `Docker: ${msg}.` });
       }
       this.#runtime.start({
-        cwd: opts.project.hostPath,
+        // FEAT-191 — a branch-flow lane runs IN its ticket worktree; claude-runtime also resolves
+        // the binding from config.branchBinding (its declaredSessionId ≠ this.id, so the store would
+        // miss) to set the worktree cwd + inject ORCHARD_AGENT/ORCHARD_TICKET/ORCHARD_BOARD_TOOL_ROOT.
+        cwd: branchCwd ?? opts.project.hostPath,
+        branchBinding,
         env: { ...dispatchEnv, ...accountEnv },
         dockerEnv: laneDocker?.env,
         firstPrompt,
@@ -2255,7 +2555,21 @@ export class AgentSession {
     this.#catchUpSentUuids();
     const chosen = isCanonicalUuid(uuid) && !this.#sentUuids.has(uuid) ? uuid : randomUUID();
     this.#sentUuids.add(chosen);
+    this.#reservedUnsent.add(chosen); // BUG-302 — reserved, not yet handed over
     return chosen;
+  }
+
+  /**
+   * BUG-302 — does this session already hold a message with this identity? The same record the send guard
+   * consults (ids this bridge sent + every id on disk, caught up first), so the outbox's "already delivered"
+   * check and the send path cannot disagree about what the session has seen.
+   */
+  holdsSendUuid(uuid: string): boolean {
+    if (!isCanonicalUuid(uuid)) return false;
+    this.#catchUpSentUuids();
+    // An id reserved for a send the gate/broker refused (or never confirmed) is taken, but NOT held: the
+    // session never got that message, and reading it as delivered would lose it (BUG-191's adoption window).
+    return this.#sentUuids.has(uuid) && !this.#reservedUnsent.has(uuid);
   }
 
   /**
@@ -2379,8 +2693,14 @@ export class AgentSession {
       // cannot take an image/PDF — the whole message is refused, never dropped).
       const heldContent = this.#attachmentContent(held, attachments);
       this.#runtime.send(held, heldContent ?? undefined, sendUuid);
+      this.#reservedUnsent.delete(sendUuid); // BUG-302 — handed over (held in the CLI's own input queue)
+      this.#noteOwnInput(sendUuid); // BUG-159 r8: the owner sees this input too (and acks it)
       heldB.delivered(); // BUG-257 r3 — only now is the answer briefing delivered
       this.#recorder?.recordUserPrompt(held, attachments, sendUuid);
+      this.#lastUserMsgUuid = sendUuid; // FEAT-126 r10 — positional source anchor
+      // FEAT-126 r24 — the owner writes the typed-send fact at the chokepoint: the
+      // "not sorted yet" net reads this store, not the horizon-bounded transcript.
+      try { requests.recordSend(this.id, this.sdkSessionId, sendUuid, held); } catch { /* the send-store write must never take a turn down */ }
       // BUG-159 (round 2): the user is now awaiting a reply on the main thread —
       // even if the current `busy` was a stuck woken claim, this interject will
       // drive a real turn, so the honest-main-turn gate must stop downgrading it.
@@ -2392,7 +2712,6 @@ export class AgentSession {
     // FEAT-177: resolve attachments to content blocks BEFORE the turn opens, so
     // an unsupported-attachment refusal throws without having mutated turn state.
     const content = this.#attachmentContent(text, attachments);
-    this.busy = true;
     this.turnStartedAt = Date.now(); // BUG-033
     this.#turnUserInitiated = true;  // BUG-159: an explicit send opens a user-awaited turn
     this.lastFrameAt = Date.now();   // BUG-033
@@ -2408,11 +2727,17 @@ export class AgentSession {
     // Clearing at turn open is robust to that race (clear-on-start beats a
     // busy-guard, which the race defeats).
     this.#interruptRequested = false;
-    this.pushRunningSnapshot(true);  // BUG-034: the turn started — say so now
     this.#runtime.send(text, content ?? undefined, sendUuid);
+    this.#reservedUnsent.delete(sendUuid); // BUG-302 — handed over
+    this.#noteOwnInput(sendUuid); // BUG-159 r8: opens the turn (local owner) / claims it until the broker acks
+    this.pushRunningSnapshot(true);  // BUG-034: the turn started — say so now
     textB.delivered(); // BUG-257 r3 — only now is the answer briefing delivered
     // Covers user turns AND the autonomous nudge (which routes through here).
     this.#recorder?.recordUserPrompt(text, attachments, sendUuid);
+    this.#lastUserMsgUuid = sendUuid; // FEAT-126 r10 — positional source anchor
+    // FEAT-126 r24 — record the typed send (incl. the autonomous nudge) O(1) at the
+    // chokepoint; the net reads this store, not the horizon-bounded transcript.
+    try { requests.recordSend(this.id, this.sdkSessionId, sendUuid, text); } catch { /* never take a turn down */ }
     return { delivered: true, queued: false, uuid: sendUuid };
   }
 
@@ -2632,7 +2957,7 @@ export class AgentSession {
    * the user did not answer and carries on. `answered` reports which happened so
    * the UI never shows "answered" for a pass.
    */
-  answerQuestion(requestId: string, answers: QuestionAnswer[] | undefined): { matched: boolean; answered: boolean } {
+  answerQuestion(requestId: string, answers: QuestionAnswer[] | undefined, by?: string): { matched: boolean; answered: boolean } {
     const p = this.#approvals.get(requestId);
     if (!p) this.#noteLateAnswer(requestId, 'question', (answers ?? []).length ? 'answered' : 'passed');
     if (!p || p.kind !== 'question') return { matched: false, answered: false };
@@ -2657,12 +2982,12 @@ export class AgentSession {
     const updatedInput = answered
       ? { ...p.input, answers: record, ...(Object.keys(notes).length ? { annotations: notes } : {}) }
       : p.input;
-    p.resolve({ behavior: 'allow', updatedInput });
+    p.resolve({ behavior: 'allow', updatedInput }, by);
     return { matched: true, answered };
   }
 
   /** Approve or reject a pending `plan-request`. Matched by id, as above. */
-  answerPlan(requestId: string, approved: boolean, message?: string): boolean {
+  answerPlan(requestId: string, approved: boolean, message?: string, by?: string): boolean {
     const p = this.#approvals.get(requestId);
     if (!p) this.#noteLateAnswer(requestId, 'plan', approved ? 'approved' : 'denied');
     if (!p || p.kind !== 'plan') return false;
@@ -2678,11 +3003,16 @@ export class AgentSession {
             // interrupted turn without inferring anything.
             message: message ?? 'PLAN REJECTED BY THE USER at the Orchard plan prompt. Keep planning; do not start executing.',
           },
+      by,
     );
     return true;
   }
 
-  answerApproval(requestId: string, allow: boolean, message?: string): boolean {
+  /**
+   * `by` (FEAT-197) — the connId of the answering socket, as the SERVER knows it
+   * (index.ts passes its own connection record; no client field reaches here).
+   */
+  answerApproval(requestId: string, allow: boolean, message?: string, by?: string): boolean {
     const p = this.#approvals.get(requestId);
     if (!p) this.#noteLateAnswer(requestId, 'approval', allow ? 'approved' : 'denied');
     // A decision card must not be settleable through the generic approval
@@ -2705,6 +3035,7 @@ export class AgentSession {
             // dashboard or abort paths, deliberately.
             message: message ?? 'DENIED AT THE ORCHARD APPROVAL PROMPT — the user saw this call and said no. Do not retry it; ask what they want instead.',
           },
+      by,
     );
     return true;
   }
@@ -2719,7 +3050,7 @@ export class AgentSession {
    */
   detach(): void {
     this.detached = true;
-    this.#emit = () => { /* nobody is listening; the jsonl is the record */ };
+    this.#sinks.clear(); // nobody is listening; the jsonl is the record
     // For the Claude runtime this is a no-op (the CLI persists to .jsonl either
     // way); the seam exists for a future runtime that must react to losing its
     // listener.
@@ -2749,11 +3080,61 @@ export class AgentSession {
     this.#emit(e);
   }
 
-  /** A returning socket takes over the event stream of a detached session. */
-  attach(onEvent: (e: StationEvent) => void): void {
+  /**
+   * FEAT-197 — a client JOINS the session's event stream. It used to REPLACE
+   * the one sink (so a second tab blinded the first — BUG-149's reason to
+   * refuse); now it adds one, and every attached client gets every event.
+   */
+  attach(onEvent: EventSink): void {
     this.detached = false;
-    this.#emit = onEvent;
+    this.#sinks.set(onEvent, onEvent);
   }
+
+  /** FEAT-197 — is this sink one of the session's attached clients? */
+  hasSink(sink: unknown): boolean { return this.#sinks.has(sink); }
+
+  /** FEAT-197 — how many clients are attached right now. */
+  get clientCount(): number { return this.#sinks.size; }
+
+  /**
+   * FEAT-197 — ONE client leaves. Returns how many remain. When the last one
+   * goes, the session takes the full `detach()` path (BUG-018/157: the turn
+   * keeps running, the close fuse is armed) — never while another client still
+   * holds it, which is the property that makes leaving one device harmless.
+   * A sink that was never attached changes nothing and reports the count.
+   */
+  detachSink(sink: unknown): number {
+    if (!this.#sinks.delete(sink)) return this.#sinks.size;
+    if (this.#sinks.size === 0) this.detach();
+    return this.#sinks.size;
+  }
+
+  /**
+   * FEAT-197 — can a client that last saw `sinceSeq` of `epoch` be handed
+   * exactly what it missed? Only when it is THIS bridge's seq space and the
+   * ring still holds every frame after `sinceSeq` (or nothing was missed). Pure.
+   */
+  canReplaySince(epoch: unknown, sinceSeq: unknown): boolean {
+    if (epoch !== this.streamEpoch) return false;
+    if (typeof sinceSeq !== 'number' || !Number.isInteger(sinceSeq) || sinceSeq < 0 || sinceSeq > this.#seq) return false;
+    if (sinceSeq === this.#seq) return true;
+    const oldest = (this.#ring[0] as { seq?: number } | undefined)?.seq;
+    return typeof oldest === 'number' && oldest <= sinceSeq + 1;
+  }
+
+  /** FEAT-197 — send `to` every ringed frame after `sinceSeq`, in order. Returns the count. */
+  replaySince(to: EventSink, sinceSeq: number): number {
+    const fn = this.#sinks.get(to) ?? to;
+    let n = 0;
+    for (const e of this.#ring) {
+      if (((e as { seq?: number }).seq ?? 0) <= sinceSeq) continue;
+      try { fn(e); n++; } catch { break; }
+    }
+    return n;
+  }
+
+  /** FEAT-197 — the current position of the shared stream (for a fresh client's baseline). */
+  get streamSeq(): number { return this.#seq; }
 
   /**
    * Re-emit every still-open control request (approval / question / plan) to the
@@ -2769,15 +3150,16 @@ export class AgentSession {
    * Callers should invoke this AFTER `attach` + the ack/session-init handshake
    * so the client has the session context before the card lands.
    */
-  replayPending(): void {
-    for (const [, p] of this.#approvals) this.#emit(p.event);
+  replayPending(to?: EventSink): void {
+    // FEAT-197 — to the JOINING client only; the others already hold these cards.
+    for (const [, p] of this.#approvals) this.#emitTo(to, p.event);
     // BUG-013: a reattaching client (reload, or a second tab) has no way to
     // know this session already hit its budget cap — `budgetStopped` lives
     // only on this instance, and the original stop event was emitted once,
     // to whoever was attached at that moment. Without this, a reattach shows
     // an enabled composer that `send()` will unconditionally reject.
     if (this.budgetStopped) {
-      this.#emit({
+      this.#emitTo(to, {
         t: 'error',
         message: `budget stop: $${this.totalCostUsd.toFixed(4)} spent, limit $${(this.effective.maxBudgetUsd ?? 0).toFixed(2)}`,
         fatal: false,
@@ -2808,9 +3190,9 @@ export class AgentSession {
    * this more than once is harmless. Call AFTER attach + the ack/session-init
    * handshake, same as replayPending().
    */
-  replayAgents(): void {
+  replayAgents(to?: EventSink): void {
     for (const a of this.#agents.values()) {
-      this.#emit({ t: a.status === 'running' ? 'agent-started' : 'agent-completed', agent: { ...a } });
+      this.#emitTo(to, { t: a.status === 'running' ? 'agent-started' : 'agent-completed', agent: { ...a } });
     }
   }
 
@@ -2844,7 +3226,7 @@ export class AgentSession {
    * the backstop for anything that never arrives (a dropped frame is exactly
    * the intermittency BUG-034 is made of).
    */
-  pushRunningSnapshot(force = false): void {
+  pushRunningSnapshot(force = false, to?: EventSink): void {
     let snap: RunningSnapshot;
     try { snap = this.runningSnapshot(); } catch { return; }
     const sig = [
@@ -2854,6 +3236,9 @@ export class AgentSession {
       snap.ended.map((o) => o.id).join(','),
     ].join('|');
     if (!force && sig === this.#snapSig) return;
+    // FEAT-197 — a snapshot for ONE joining client does not change what the
+    // others were last told, so it must not move the shared dedupe signature.
+    if (to) { this.#emitTo(to, { t: 'running-snapshot', snapshot: snap }); return; }
     this.#snapSig = sig;
     this.#emit({ t: 'running-snapshot', snapshot: snap });
   }
@@ -3637,9 +4022,9 @@ export class AgentSession {
   }
 
   /** BUG-187 B6/I4 — tell the attached client which cards still exist. */
-  emitApprovalsSnapshot(): void {
+  emitApprovalsSnapshot(to?: EventSink): void {
     const snap = this.approvalsSnapshot();
-    this.#emit({ t: 'approvals-snapshot', requestIds: snap.requestIds, complete: snap.complete });
+    this.#emitTo(to, { t: 'approvals-snapshot', requestIds: snap.requestIds, complete: snap.complete });
   }
 
   /**
@@ -3853,8 +4238,17 @@ export class AgentSession {
       };
     }
     // Accepted: the CLI has the frame. Open the turn exactly as send() does.
+    this.#reservedUnsent.delete(sendUuid); // BUG-302 — handed over (the broker accepted it)
     textB.delivered(); // BUG-257 r3 — accepted; an uncertain/refused delivery leaves answers unseen
-    this.busy = true;
+    // BUG-159 round 8 — the broker saw this input first-hand (its `deliver`) and
+    // declares the open on the stream; only a non-declaring older broker needs
+    // this bridge's own owner told.
+    // BUG-159 r9: ANONYMOUS here — a non-declaring (older) broker writes the uuid
+    // inside `message`, not top-level, so the CLI cannot name it back. This is the
+    // ONLY anonymous input in the code (every other stdin write carries a top-level
+    // uuid). r11: the owner never settles it by inference — it reads busy until
+    // QUIET (fail-busy, bounded); see turn-state.mjs.
+    if (this.#turnOwner === 'local') this.#noteOwnInput(null);
     this.turnStartedAt = Date.now();
     this.#turnUserInitiated = true;
     this.lastFrameAt = Date.now();
@@ -3863,6 +4257,10 @@ export class AgentSession {
     this.#interruptRequested = false;
     this.pushRunningSnapshot(true);
     this.#recorder?.recordUserPrompt(text, attachments, sendUuid);
+    this.#lastUserMsgUuid = sendUuid; // FEAT-126 r10 — positional source anchor
+    // FEAT-126 r24 — record the typed send O(1) at the chokepoint; the net reads
+    // this store, not the horizon-bounded transcript.
+    try { requests.recordSend(this.id, this.sdkSessionId, sendUuid, text); } catch { /* never take a turn down */ }
     return { outcome: 'delivered', uuid: sendUuid };
   }
 
@@ -3903,7 +4301,7 @@ export class AgentSession {
    */
   handoff(): void {
     this.detached = true;
-    this.#emit = () => { /* server is going away; the broker + jsonl are the record */ };
+    this.#sinks.clear(); // server is going away; the broker + jsonl are the record
     if (this.#memTimer) { clearInterval(this.#memTimer); this.#memTimer = null; }
   }
 
@@ -3933,6 +4331,7 @@ export class AgentSession {
      */
     this.#recordSessionEnd(`the session ended while work was in flight (${reason})`);
     this.closed = true;
+    if (this.#turnTicker) { clearInterval(this.#turnTicker); this.#turnTicker = null; } // BUG-159 r10
     // BUG-253: closed before `system:init` — the first message's record must not stay "sending" in silence.
     if (this.#firstPromptHooks) {
       const h = this.#firstPromptHooks;
@@ -3950,6 +4349,14 @@ export class AgentSession {
     // ARCH-022: the session is gone from the map, but its exec may still be draining a tool call — the
     // lease keeps the container protected until the authority proves none of its processes remain.
     if (this.#execId) drainLease(this.#execId);
+    // FEAT-191 — a branch-flow lane holds this ticket's single writer slot + its host binding for the
+    // life of the session; release both at lane end so the ticket can be re-opened or abandoned. This
+    // does NOT remove the worktree (a lane ending is not a land/abandon). No-op for a legacy lane.
+    if (this.#branchTicket) {
+      try { releaseBranchLane(this.id, this.#branchTicket); }
+      catch (err) { console.warn(`[orchard] FEAT-191: releaseBranchLane for ${this.#branchTicket} failed: ${err instanceof Error ? err.message : String(err)}`); }
+      this.#branchTicket = null;
+    }
     /*
      * BUG-034 — the empty snapshot, pushed SYNCHRONOUSLY. `close()` awaits the
      * pump below and a half-dead stream is precisely a pump that never settles
@@ -4203,17 +4610,106 @@ export class AgentSession {
    * container process alive, and the container quiet gate (frame silence + the
    * process probe) will not close while that work runs.
    */
-  #markForegroundTurnLive(): void {
-    if (this.closed || this.busy) return;
-    this.busy = true;
-    // BUG-159 (round 2): a SELF-WOKEN turn is not (yet) user-awaited — this is
-    // exactly the stuck-woken-`busy` shape the honest-main-turn gate must be
-    // able to downgrade. A user interject (send() above) re-marks it true.
-    this.#turnUserInitiated = false;
-    if (this.turnStartedAt == null) this.turnStartedAt = Date.now();
+  #onTurnOpened(d: TurnDeclaration): void {
+    if (this.closed) return;
+    // BUG-159 (round 2): a SELF-WOKEN turn is not (yet) user-awaited — exactly the
+    // stuck-woken-`busy` shape the honest-main-turn gate must be able to
+    // downgrade. An input-opened turn keeps what send()/start() marked.
+    if (d.openedBy !== 'input' && this.#inputsSent <= this.#inputsAcked) this.#turnUserInitiated = false;
+    if (this.turnStartedAt == null) {
+      const since = d.since ? Date.parse(d.since) : NaN;
+      this.turnStartedAt = Number.isFinite(since) ? since : Date.now();
+    }
     // BUG-034 — the running SET changed the instant the turn became live; a
     // detached session's #emit is a no-op, so this only reaches an attached tab.
     this.pushRunningSnapshot(true);
+  }
+
+  #recomputeBusy(): void {
+    if (this.closed) { this.busy = false; return; }
+    this.busy = this.#turnOpen || this.#inputsSent > this.#inputsAcked;
+  }
+
+  /**
+   * BUG-159 round 8 — apply the turn OWNER's declaration (the broker's in-band
+   * `orchard_turn_state` line, or this bridge's own tracker). The ONLY place the
+   * turn opens or closes for this session.
+   */
+  #applyTurnDeclaration(d: TurnDeclaration): void {
+    if (this.closed) return;
+    if (this.#turnOwner === 'broker' && Number.isFinite(d.inputSeq)) this.#inputsAcked = Math.max(this.#inputsAcked, d.inputSeq);
+    /*
+     * BUG-159 r9 — a `result` the owner says does NOT end the turn. STALE: it
+     * answers an input already answered/closed (a late result after the CLI's
+     * idle closed its turn, or a duplicate) — dropped, no turn-end. PARTIAL: it
+     * answers one input while another of ours is still unanswered — the turn the
+     * user waits on goes on; only its cost is kept (the closing result carries the rest).
+     */
+    if (d.cause === 'result-stale' || d.cause === 'result-partial') {
+      const r = this.#pendingResult;
+      this.#pendingResult = null;
+      if (d.cause === 'result-partial' && r && typeof r.total_cost_usd === 'number') this.totalCostUsd += r.total_cost_usd;
+      // BUG-159 r11: a partial result is kept (cost already counted) — if the turn
+      // then closes by QUIET with that result as the CLI's last word (an input it
+      // could not name was pending), it IS the turn's outcome (its error included).
+      if (d.cause === 'result-partial' && r) this.#partialResult = r;
+      this.#recomputeBusy();
+      return;
+    }
+    const was = this.#turnOpen;
+    this.#turnOpen = d.midTurn === true;
+    this.#recomputeBusy();
+    if (!was && this.#turnOpen) { this.#pendingResult = null; this.#partialResult = null; this.#onTurnOpened(d); }
+    const closedNow = was && !this.#turnOpen;
+    const resultClose = !this.#turnOpen && d.closedBy === 'result' && this.#pendingResult != null;
+    if (closedNow || resultClose) {
+      const partial = this.#partialResult;
+      this.#partialResult = null;
+      const fromPartial = this.#pendingResult == null && partial != null && d.closedBy === 'quiet' && d.lastEnd === 'result'
+        ? { ...partial, total_cost_usd: undefined } // its cost was counted when it arrived
+        : null;
+      const m = this.#pendingResult ?? fromPartial ?? {
+        type: 'result',
+        subtype: 'ended-without-result',
+        is_error: this.lastProviderError != null,
+        // the CLI declared itself idle (or the owner otherwise closed the turn) without a `result`
+        terminal_reason: d.closedBy === 'idle' ? 'idle-without-result' : (d.closedBy ?? 'closed'),
+      };
+      this.#pendingResult = null;
+      this.#finishTurn(m);
+    }
+  }
+
+  /**
+   * BUG-159 r10 — the owner when it is this bridge: created once, with the
+   * producer's declared shape (codex answers strictly in order: `serial`), and
+   * its QUIET liveness fallback evaluated on a clock and applied like any close.
+   */
+  #localTracker(seed?: { midTurn?: boolean; since?: string | null }, shape?: { requireCorrelation?: boolean }): TurnTracker {
+    if (this.#tracker) return this.#tracker;
+    const quietMs = Number(process.env.CLAUDE_STATION_TURN_QUIET_MS ?? DEFAULT_QUIET_MS);
+    const t = createTurnTracker(seed ?? {}, { ...(shape ?? {}), quietMs, serial: this.effective.provider === 'openai' });
+    this.#tracker = t;
+    this.#turnTicker = setInterval(() => {
+      if (this.closed) return;
+      const c = t.tick();
+      if (isDeclarable(c)) this.#applyTurnDeclaration(t.declaration(c!.cause));
+    }, Math.max(50, Math.min(1000, Math.floor(quietMs / 4))));
+    this.#turnTicker.unref?.();
+    return t;
+  }
+  #turnTicker: ReturnType<typeof setInterval> | null = null;
+
+  /** BUG-159 round 8 — this bridge handed the CLI an input (a fresh turn or an interject). */
+  #noteOwnInput(uuid: string | null): void {
+    if (this.#turnOwner === 'local') {
+      const t = this.#localTracker();
+      t.noteInput({ uuid });
+      this.#applyTurnDeclaration(t.declaration('input'));
+      return;
+    }
+    this.#inputsSent += 1;
+    this.#recomputeBusy();
   }
 
   /**
@@ -4606,6 +5102,51 @@ export class AgentSession {
     }
   }
 
+  /**
+   * BUG-313 — commit a FRESH launch's explicit permissionMode/model/effort to the
+   * server-owned record, once, now that the session has an id. Never clobbers an
+   * existing record (a resume/fork whose id already carries one). Best-effort and
+   * non-fatal: a failure leaves the session running on its launch posture and only
+   * means other devices read today's fallback until the user toggles once.
+   */
+  #persistBirthSettings(sid: string): void {
+    const b = this.#birthSettings;
+    if (!b) return;
+    this.#birthSettings = null; // once
+    if (getSessionSettings(sid) !== undefined) return; // never overwrite an existing record
+    try {
+      const r = setSessionSetting(sid, b, { via: 'session-birth' });
+      if (!r.ok) console.warn(`[orchard] BUG-313: could not record session-birth settings for ${sid}: ${r.error}`);
+    } catch (err) {
+      console.warn(`[orchard] BUG-313: session-birth settings write threw for ${sid}: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * BUG-313 — ADOPT reconcile (finding 6). An adopt ATTACHES to an already-running CLI;
+   * its constructor flags do NOT relaunch it, so seeding `effective` from the stored
+   * record would PAINT a mode the running CLI is not using. Instead: once attached, if
+   * the stored record differs from the observed mode, drive the runtime control API
+   * (`setPermissionMode`/`setModel`), awaiting the CLI's word, so the running session is
+   * actually brought to the recorded posture. `effort` has no live control API (read-only
+   * + next-run), so it is not reconciled live. Best-effort; a rejection is reported by the
+   * control API's own effective-config re-emit, never a forged value.
+   */
+  async #reconcileFromRecord(sid: string): Promise<void> {
+    const rec = getSessionSettings(sid);
+    if (!rec) return;
+    try {
+      if (rec.permissionMode !== undefined && this.effective.permissionMode !== rec.permissionMode) {
+        await this.setPermissionMode(rec.permissionMode);
+      }
+      if (rec.model !== undefined && ((this.effective as { model: string | null }).model ?? null) !== (rec.model ?? null)) {
+        await this.setModel(rec.model ?? null);
+      }
+    } catch (err) {
+      console.warn(`[orchard] BUG-313: adopt reconcile for ${sid} failed: ${(err as Error).message}`);
+    }
+  }
+
   #recordConfig(init: Record<string, unknown>): void {
     if (!this.sdkSessionId) return;
     const sources: SessionConfigSource[] = this.composed.sources.map((s) => ({
@@ -4756,13 +5297,32 @@ export class AgentSession {
        * settled the request. Every settle path clears the deadline timers and the
        * abort listener (plan review finding 12).
        */
-      const once = (r: ApprovalResult): boolean => {
+      /** FEAT-197 — set once the card was shown, so its resolution is announced to every client. */
+      let shownKind: PendingKind | null = null;
+      const once = (r: ApprovalResult, by?: string): boolean => {
         if (settled) return false;
         settled = true;
         for (const t of timers) clearTimeout(t);
         if (onAbort) o.signal.removeEventListener('abort', onAbort);
         this.#approvals.delete(requestId);
         resolve(r);
+        /*
+         * FEAT-197 — FIRST ANSWER WINS, and every client learns it. Two devices
+         * can show the same card; the one that answers settles it here (the
+         * `settled` latch makes this exactly-once), and every attached client
+         * is told so its copy closes instead of offering a choice that no
+         * longer exists. Covers every settle path: an answer, the deadline, an
+         * abort.
+         */
+        if (shownKind) {
+          this.#emit({
+            t: 'control-resolved', requestId, kind: shownKind, outcome: r.behavior === 'allow' ? 'allowed' : 'denied',
+            // Which SOCKET's answer won (server-minted connId, bound to this
+            // request; absent for the deadline / an abort / any other settle), so
+            // the winner's card waits for its own ack and every other card closes.
+            ...(by ? { by } : {}),
+          });
+        }
         return true;
       };
 
@@ -4804,7 +5364,7 @@ export class AgentSession {
       const raisedAt = Date.now();
       const expires = !!agentId && dl.deadlineMs > 0;
       const pending: PendingApproval = {
-        kind, resolve: (r) => { once(r); }, toolName, toolUseId, input, event,
+        kind, resolve: (r, by) => { once(r, by); }, toolName, toolUseId, input, event,
         agentId, raisedAt, escalated: false, expiresAt: expires ? raisedAt + dl.deadlineMs : null,
       };
       this.#approvals.set(requestId, pending);
@@ -4852,6 +5412,7 @@ export class AgentSession {
       if (o.signal.aborted) { onAbort(); return; }
       o.signal.addEventListener('abort', onAbort, { once: true });
 
+      shownKind = kind;
       this.#emit(event);
     });
   }
@@ -5029,6 +5590,27 @@ export class AgentSession {
   #handle(msg: RuntimeMessage): void {
     const m = msg as Record<string, any>;
     /*
+     * BUG-159 round 8 — the broker's turn declaration rides the frame stream in
+     * order. It is the broker's word, not engine output: it is applied and never
+     * recorded, rendered or counted as a frame.
+     */
+    if (isTurnDeclaration(m)) {
+      if (this.#turnOwner === 'broker') this.#applyTurnDeclaration(m as unknown as TurnDeclaration);
+      return;
+    }
+    this.#handleFrame(m);
+    // No broker: this bridge is the first reader of the CLI's stdout, so the
+    // owner runs here — after the frame's own handling, the same order the
+    // broker declares in (the frame, then the decision it caused).
+    if (this.#turnOwner === 'local' && !this.closed) {
+      const t = this.#localTracker();
+      const c = t.observe(m);
+      if (isDeclarable(c)) this.#applyTurnDeclaration(t.declaration(c!.cause));
+    }
+  }
+
+  #handleFrame(m: Record<string, any>): void {
+    /*
      * BUG-033 — the evidence behind `busy`. EVERY inbound frame counts (deltas,
      * tool progress, subagent chatter, system notices), stamped before any
      * branch below can `return` early, so the frameless window measures real
@@ -5057,7 +5639,7 @@ export class AgentSession {
      * WE requested surfaces as the same `result` error subtype as a genuine
      * failure — never report the user's own Stop as a provider error.
      */
-    const pe = this.#runtime.classifyProviderError?.(msg);
+    const pe = this.#runtime.classifyProviderError?.(m as RuntimeMessage);
     if (pe && !(m.type === 'result' && this.#interruptRequested)) {
       this.#emit({ t: 'provider-error', ...pe });
       /*
@@ -5247,7 +5829,7 @@ export class AgentSession {
         // it declared. Guarded internally to a no-op when nothing was declared.
         if (mainText) {
           try {
-            requests.observeAssistantText(this.id, this.project?.id ?? null, mainText);
+            requests.observeAssistantText(this.id, this.project?.id ?? null, mainText, this.sdkSessionId, this.#lastUserMsgUuid);
           } catch {
             /* a store write must never take a turn down — the binding is advisory */
           }
@@ -5322,304 +5904,321 @@ export class AgentSession {
         return;
       }
 
-      case 'result': {
-        const interrupted = this.#interruptRequested;
-        this.#interruptRequested = false;
-        this.busy = false;
-        this.turnStartedAt = null; // BUG-033: a cleared busy clears its clock
-        this.#openMainToolCalls.clear(); // BUG-159: main-thread calls end with their turn
-        // FEAT-126 — any dispatch decl not consumed by a task_started this turn
-        // never became a lane; drop it so the map cannot grow across turns.
-        this.#dispatchDeclByToolUse.clear();
-        // BUG-178 (round 4) — the foreground dispatch set has the SAME lifetime:
-        // a `run_in_background:false` dispatch is consumed by its own
-        // `task_started` (promoted to `#fgBornTasks`); if the turn ends with the
-        // id still pending it never became a lane, so drop it here. This is the
-        // set's ONLY unconditional clear — a sibling background lane's level
-        // frame no longer erases a still-pending foreground dispatch mid-birth.
-        this.#fgDispatchToolUseIds.clear();
-        this.#turnUserInitiated = false; // BUG-159: the awaited turn is done; the next open re-marks
-        this.lastMainFrameAt = Date.now(); // BUG-159: the boundary is main-thread activity
-        if (typeof m.total_cost_usd === 'number') this.totalCostUsd += m.total_cost_usd;
+      case 'result':
         /*
-         * FEAT-144 — mirror the Claude CLI's own jsonl into Orchard's durable
-         * store at the turn boundary, so the conversation survives the CLI's
-         * age-based pruning (cleanupPeriodDays). Only for engines that keep their
-         * own store (persistedTranscript:true — Claude); persistedTranscript:false
-         * engines are already fully captured by the recorder above, and have no
-         * CLI store to mirror. Append-only + idempotent (mirrorClaudeStore copies
-         * only the bytes past the mirror's end), so re-running at every turn end
-         * never duplicates. Best effort — a mirror failure must never break a turn.
+         * BUG-159 round 8 — `result` is the turn's DATA (cost, subtype, text), not
+         * the decision that the turn is over: that is the turn owner's
+         * (turn-state.mjs — the broker's in-band declaration, or this bridge's own
+         * tracker when there is no broker). Stash it; #finishTurn runs every
+         * turn-end effect once the owner declares the close, which also covers a
+         * turn that ended with NO result (error frame, then the CLI's idle).
          */
-        if (this.#runtime.capabilities.persistedTranscript && this.sdkSessionId) {
-          try {
-            mirrorClaudeStore(this.storeEncodedDir, this.sdkSessionId, {
-              onError: (message) => this.#emit({ t: 'error', message, fatal: false, advisory: true }),
-            });
-          } catch { /* the durable mirror must never break a turn */ }
-        }
-        /*
-         * BUG-037 — "any agent still running at turn end has ended" was FALSE,
-         * and it was the whole defect.
-         *
-         * A BACKGROUND subagent outlives the turn that dispatched it: the
-         * orchestrator's `result` fires, the agent keeps working, and its real
-         * terminal frame (task_updated / task_notification, both handled below
-         * with the ENGINE's own word) arrives during a later turn. This sweep
-         * settled it as `completed` and wrote an `unknown`/`provider-error`
-         * DEATH for it anyway — a fabricated end for a process that was still
-         * running, which is the §C failure this ledger exists to avoid.
-         *
-         * Measured on 2026-08-10 (three clusters, ticket BUG-037): four agents
-         * recorded dead here kept appending to their own transcripts for 229s,
-         * 361s, 575s and 629s afterwards; two of them were still running at
-         * diagnosis time and all four landed their commits. The false record
-         * then reached the orchestrator through `takeBriefing()` as "N agents
-         * ended without completing", so it abandoned and re-dispatched work
-         * that was live — the defect paid for itself twice.
-         *
-         * The engine tells us which ids are background; skip exactly those and
-         * leave them to their own terminal frame. Foreground agents (BUG-030's
-         * `local_bash` rows included) are settled here exactly as before —
-         * nothing may keep spinning past a `result` that really did contain it.
-         */
-        /*
-         * BUG-041 — everything this boundary writes is ONE moment: a single
-         * `result` sweeping several rows is one host-level event, not N
-         * independent deaths. One timestamp + one cluster id, so reporting
-         * surfaces can say so instead of narrating a same-millisecond cluster
-         * as separate failures.
-         */
-        const sweepAt = Date.now();
-        const sweepCluster = `turn-end-${sweepAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        /*
-         * ARCH-003 — IS THIS ROW'S OWNER A LIVE BACKGROUND AGENT? A background
-         * agent (spared by the `continue` below) can have spawned a FOREGROUND
-         * `local_bash` — a SEPARATE task id, a `kind:'tool'` row that is never
-         * tagged background. Recording a death for it fabricated one for a step
-         * that then SUCCEEDED (death written 3.2s before the successful
-         * tool_result) and briefed the orchestrator to distrust/re-dispatch live
-         * work (BUG-037 harm).
-         *
-         * The parentage the three prior BUG-096 fixes believed unavailable IS on
-         * the frames (confirmed on real CLI 2.1.220): the child bash's tool_use
-         * rides an assistant frame carrying the owning agent's `parent_tool_use_id`
-         * BEFORE its `task_started`, so `LiveAgent.owner` is now stamped per row.
-         * The guard is therefore PER ROW, not the old global "is any background
-         * agent live" — which over-suppressed, swallowing a genuine main-thread
-         * orphan's honest death whenever any background agent happened to be live.
-         *   - `owner` null (a MAIN-THREAD call) is NEVER spared — its death records.
-         *   - `owner` a live background agent (`#ownerIsLiveBackgroundAgent`) IS
-         *     spared — the child of a still-working worker.
-         *   - `owner` that resolves to no tracked task (the re-attach DEGRADE,
-         *     `#ownerIsUntrackedSubagent`) is spared too: a non-null owner proves a
-         *     subagent issued it, and a `local_bash` task row for a subagent bash
-         *     only ever comes from a background agent — honest-by-omission, never a
-         *     fabrication. The row still SETTLES below (BUG-030: nothing spins past
-         *     `result`); only the death write is held.
-         */
-        for (const a of this.#agents.values()) {
-          // BUG-037: a lane the engine's level lists as background outlives this
-          // turn — leave it to its own terminal frame. BUG-068: so does one the
-          // level has not caught up on yet but that we KNOW is background because
-          // it was born from a run_in_background dispatch — otherwise the sweep
-          // fabricates a death for it and evicts its still-running row.
-          if (a.status === 'running'
-              && (this.#backgroundTasks.has(a.agentId) || this.#bgBornTasks.has(a.agentId))) continue;
-          /*
-           * BUG-105 — A SUBAGENT ROW WHOSE OWNER IS STILL WORKING IS NOT CONTAINED BY
-           * THIS TURN EITHER, AND THIS TURN'S END IS NOT ITS BOUNDARY.
-           *
-           * The shape, probed live on the real bridge (`allEnded=["fgSub:unknown", …]`):
-           * a background worker — spared by the `continue` above — dispatches its OWN
-           * subagent in the FOREGROUND. That subagent gets a `kind:'agent'` lane the
-           * engine's background level never lists, because it is not background work;
-           * it is a child of work that is. The main thread's `result` then settled the
-           * row and wrote an `unknown` DEATH for an agent that was still working.
-           * ARCH-003 already resolves ownership per row and holds the death of a lane
-           * whose CHAIN holds a live background agent — but only for `kind:'tool'`
-           * rows, because BUG-096's incident was a child BASH. Ownership liveness is a
-           * fact about the CHAIN, not about the row's kind; the restriction was the bug.
-           *
-           * WHY A `continue` RATHER THAN THE `kind:'tool'` TREATMENT (settle, hold only
-           * the ledger write). A `local_bash` row is a tool call the engine will close
-           * with its own notification, and BUG-030 requires it not to spin past a
-           * `result`; that carve-out is preserved verbatim below. An AGENT row is not a
-           * tool call — settling it is itself a report that live work ended (the row
-           * leaves the live strip), and it has a second-order cost proved by this
-           * ticket's guard: a settled lane is terminal EVIDENCE to the reap, so the
-           * subagent's ownership record is dropped and the next bash it issues has its
-           * own death fabricated on a truncated chain — the ARCH-003 6th verdict,
-           * re-entered through this door.
-           *
-           * POSITIVE EVIDENCE ONLY, AND RE-ASKED EVERY BOUNDARY — this is what stops it
-           * being a blanket over the `kind:'agent'` row class:
-           *  - a MAIN-THREAD subagent has an EMPTY chain and is NEVER spared, so the
-           *    common case (the orchestrator's own foreground subagents) is untouched
-           *    and property (a) is preserved by construction;
-           *  - the un-observed-owner DEGRADE (`#ownerIsUntrackedSubagent`) is
-           *    deliberately NOT extended here. Its justification is kind-specific — the
-           *    real-CLI capture that a subagent-issued bash only ever gets a task row
-           *    from a BACKGROUND agent — and no equivalent fact licenses silencing a
-           *    whole class of AGENT deaths on absence of knowledge;
-           *  - the spare is LEVEL-triggered: the moment nothing in the chain is a live
-           *    background agent, the next sweep settles the row and records its honest
-           *    death. A death here is DEFERRED, never lost;
-           *  - a genuine death that has real evidence never comes through this path at
-           *    all — the agent's own terminal frame records it (`#recordAgentEnd`)
-           *    whatever the owner is doing.
-           */
-          if (a.status === 'running' && a.kind === 'agent'
-              && this.#chainHasLiveBackgroundAgent(this.#openToolCalls.ownerChainOf(a.toolUseId))) continue;
-          if (a.status === 'running') {
-            a.status = interrupted ? 'killed' : 'completed';
-            a.elapsedMs = Date.now() - a.startedAt;
-            this.#emit({ t: 'agent-completed', agent: { ...a } });
-            /*
-             * FEAT-057/BUG-041 — the OUTCOME is not the display status. The row
-             * settles (BUG-030's invariant: nothing may keep spinning past a
-             * `result`) while what is RECORDED is `outcomes.turnEndOutcome`'s
-             * decision on the evidence: a delivered Task tool_result means the
-             * agent finished — record NOTHING (a completion is not a death); a
-             * user's interrupt is `killed`; a terminal provider error names
-             * itself; anything else is the honest `unknown`, with any advisory
-             * MCP notice quoted as context, never as cause.
-             */
-            const decision = outcomes.turnEndOutcome({
-              interrupted,
-              resultDelivered: this.#resultDelivered.has(a.agentId),
-              lastProviderError: this.lastProviderError,
-              advisoryNotice: this.#advisoryNotice,
-            });
-            // ARCH-003: a `kind:'tool'` lane (a `local_bash`) is settled here but
-            // its DEATH is held only when THIS row's owner is (or, on re-attach,
-            // could only be) a live background agent whose foreground child it is.
-            // A main-thread orphan (owner null) always records; a live background
-            // BASH owner never arises (a bash is a leaf, not an owner). The row
-            // still settled above; only the write is held.
-            //
-            // ARCH-003: the owner is RESOLVED HERE, at the only moment it is needed,
-            // from the calls that are open right now — never read off a field stamped
-            // onto the row earlier. `parentOf` returns the issuing subagent's raw
-            // `parent_tool_use_id` (null ⇒ the main thread issued it), and
-            // `#agentIdFor` maps it to a task id NOW, so an owner whose own
-            // `task_started` arrived after its child's frame still resolves.
-            //
-            // ARCH-003 (6th clean-room verdict): the WHOLE CHAIN, not the immediate
-            // owner. A background root's intermediate agent can read as terminal while
-            // its own leaf lane is genuinely in flight — asking only the immediate
-            // owner recorded a death for live work under a live root.
-            const ownerChain = this.#openToolCalls.ownerChainOf(a.toolUseId);
-            const ownedByLiveBackground = a.kind === 'tool' && this.#ownershipSpares(ownerChain);
-            if (decision && !ownedByLiveBackground) {
-              this.#recordOutcome({
-                agentId: a.agentId,
-                row: a.kind === 'tool' ? 'tool' : 'agent',
-                label: a.agentType,
-                description: a.description,
-                ...decision,
-                clusterId: sweepCluster,
-                at: sweepAt,
-              });
-            }
-          }
-        }
-        this.#resultDelivered.clear(); // evidence was per-turn; the sweep consumed it
-        /*
-         * ARCH-003 — reap, AFTER the sweep has read what it needed. Two reclamations:
-         * the calls whose `tool_result` arrived, and (the 5th clean-room verdict's fix)
-         * the OPEN calls that positively cannot still be in flight — their own lane has
-         * gone terminal, or their owner is no longer live. The second one is the route
-         * that needs NO end signal, which is what stops the fifth leak from becoming a
-         * sixth: `ended` > `reap` > `issued` leaves a record whose every end signal is
-         * already spent, and only liveness can still bound it.
-         *
-         * A still-OPEN call of a LIVE owner is untouched, so a child whose assistant
-         * frame straddles this `result` and whose lane lands in a later turn still
-         * resolves to its owner (the shape that would otherwise re-fabricate its
-         * death). The terminal-lane ids are collected from `#agents` HERE — after the
-         * sweep above settled this turn's rows, so a lane the sweep just completed is
-         * reclaimed in the same boundary rather than a turn later.
-         */
-        const terminalLaneCallIds = new Set<string>();
-        for (const a of this.#agents.values()) {
-          if (a.status !== 'running' && a.toolUseId) terminalLaneCallIds.add(a.toolUseId);
-        }
-        this.#openToolCalls.reap(
-          (toolUseId, ownerChain) => this.#callCannotStillBeInFlight(toolUseId, ownerChain, terminalLaneCallIds),
-        );
-        this.#publishResidency(sweepAt);
-        /*
-         * FEAT-057 — the MAIN turn's own death. Recorded only where there is a
-         * real cause to name: a terminal provider error (the reported case —
-         * "agents run into usage limit and stop"). A turn that simply finished,
-         * or one the user stopped on purpose, is not news and is not stored.
-         * BUG-041: `lastProviderError` now only ever holds TERMINAL causes —
-         * an advisory pending-MCP notice can no longer put the main turn here.
-         */
-        if (this.lastProviderError && !interrupted) {
-          this.#recordOutcome({
-            agentId: 'main',
-            row: 'main',
-            label: 'main',
-            description: '',
-            kind: 'provider-error',
-            detail: `the turn ended after ${this.lastProviderError.kind} (${this.lastProviderError.provider}): ${this.lastProviderError.detail}`,
-            providerError: this.lastProviderError,
-            clusterId: sweepCluster,
-            at: sweepAt,
-          });
-        }
-        this.#emit({
-          t: 'turn-end',
-          subtype: String(m.subtype ?? 'unknown'),
-          interrupted,
-          isError: m.is_error === true || String(m.subtype ?? '').startsWith('error'),
-          durationMs: m.duration_ms,
-          costUsd: m.total_cost_usd,
-          numTurns: m.num_turns,
-          resultText: typeof m.result === 'string' ? m.result : undefined,
-          // BUG-031: an API-error turn ends subtype:'success' + is_error:true +
-          // terminal_reason:'api_error' — pass the reason so the client never
-          // labels an error turn with the word "success".
-          terminalReason: typeof m.terminal_reason === 'string' ? m.terminal_reason : undefined,
-        });
-        // BUG-034: the turn is over — publish the (now empty) running set so a
-        // client cannot be left holding rows past the boundary. Forced: this is
-        // the one moment where "the answer did not change" must not suppress it.
-        this.pushRunningSnapshot(true);
-        const budget = this.effective.maxBudgetUsd;
-        if (budget != null && this.totalCostUsd >= budget && !this.budgetStopped) {
-          this.budgetStopped = true;
-          // budgetStopped:true is the client's cue to LOCK the composer — see
-          // BUG-013. Not `fatal`: the session and its transcript stay alive
-          // and readable, only further sends are refused (send() throws
-          // 'session stopped: budget exceeded' below).
-          this.#emit({
-            t: 'error',
-            message: `budget stop: $${this.totalCostUsd.toFixed(4)} spent, limit $${budget.toFixed(2)}`,
-            fatal: false,
-            budgetStopped: true,
-          });
-        }
-        // FEAT-022: the autonomous auto-continue seam. Runs AFTER the budget
-        // check (so a budget stop this same boundary wins) and BEFORE the
-        // detached-close (a detached session hands back to close-on-detach
-        // rather than auto-continuing headless). Bounded by the stop condition.
-        this.#maybeAutoContinue(interrupted);
-        // A detached session that just finished its turn has done its duty —
-        // close at the boundary unless a socket re-attached meanwhile. The
-        // grace delay lets the final writes land and a fast reattach win.
-        // BUG-043: the fuse now asks the lifetime question too — a detached
-        // session whose background agents are still working must NOT close
-        // (close reaps the broker, and the broker's SIGTERM is what kills them).
-        if (this.detached) this.#armDetachedClose();
+        this.#pendingResult = m;
         return;
-      }
 
       default:
         return;
     }
+  }
+
+  /**
+   * BUG-159 round 8 — every turn-end effect, run exactly once per turn when the
+   * turn OWNER declares the close (#applyTurnDeclaration). `m` is the turn's
+   * `result` when one arrived, else a synthesized stand-in naming why the turn
+   * ended without one (`ended-without-result`, the CLI's own idle).
+   */
+  #finishTurn(m: Record<string, any>): void {
+    const interrupted = this.#interruptRequested;
+    this.#interruptRequested = false;
+    if (!this.busy) this.turnStartedAt = null; // BUG-033: a cleared busy clears its clock (busy itself is the owner's — #applyTurnDeclaration)
+    this.#openMainToolCalls.clear(); // BUG-159: main-thread calls end with their turn
+    // FEAT-126 — any dispatch decl not consumed by a task_started this turn
+    // never became a lane; drop it so the map cannot grow across turns.
+    this.#dispatchDeclByToolUse.clear();
+    // BUG-178 (round 4) — the foreground dispatch set has the SAME lifetime:
+    // a `run_in_background:false` dispatch is consumed by its own
+    // `task_started` (promoted to `#fgBornTasks`); if the turn ends with the
+    // id still pending it never became a lane, so drop it here. This is the
+    // set's ONLY unconditional clear — a sibling background lane's level
+    // frame no longer erases a still-pending foreground dispatch mid-birth.
+    this.#fgDispatchToolUseIds.clear();
+    // BUG-159: the awaited turn is done; the next open re-marks (an input of ours still in flight keeps its mark)
+    if (this.#inputsSent <= this.#inputsAcked) this.#turnUserInitiated = false;
+    this.lastMainFrameAt = Date.now(); // BUG-159: the boundary is main-thread activity
+    if (typeof m.total_cost_usd === 'number') this.totalCostUsd += m.total_cost_usd;
+    /*
+     * FEAT-144 — mirror the Claude CLI's own jsonl into Orchard's durable
+     * store at the turn boundary, so the conversation survives the CLI's
+     * age-based pruning (cleanupPeriodDays). Only for engines that keep their
+     * own store (persistedTranscript:true — Claude); persistedTranscript:false
+     * engines are already fully captured by the recorder above, and have no
+     * CLI store to mirror. Append-only + idempotent (mirrorClaudeStore copies
+     * only the bytes past the mirror's end), so re-running at every turn end
+     * never duplicates. Best effort — a mirror failure must never break a turn.
+     */
+    if (this.#runtime.capabilities.persistedTranscript && this.sdkSessionId) {
+      try {
+        mirrorClaudeStore(this.storeEncodedDir, this.sdkSessionId, {
+          onError: (message) => this.#emit({ t: 'error', message, fatal: false, advisory: true }),
+        });
+      } catch { /* the durable mirror must never break a turn */ }
+    }
+    /*
+     * BUG-037 — "any agent still running at turn end has ended" was FALSE,
+     * and it was the whole defect.
+     *
+     * A BACKGROUND subagent outlives the turn that dispatched it: the
+     * orchestrator's `result` fires, the agent keeps working, and its real
+     * terminal frame (task_updated / task_notification, both handled below
+     * with the ENGINE's own word) arrives during a later turn. This sweep
+     * settled it as `completed` and wrote an `unknown`/`provider-error`
+     * DEATH for it anyway — a fabricated end for a process that was still
+     * running, which is the §C failure this ledger exists to avoid.
+     *
+     * Measured on 2026-08-10 (three clusters, ticket BUG-037): four agents
+     * recorded dead here kept appending to their own transcripts for 229s,
+     * 361s, 575s and 629s afterwards; two of them were still running at
+     * diagnosis time and all four landed their commits. The false record
+     * then reached the orchestrator through `takeBriefing()` as "N agents
+     * ended without completing", so it abandoned and re-dispatched work
+     * that was live — the defect paid for itself twice.
+     *
+     * The engine tells us which ids are background; skip exactly those and
+     * leave them to their own terminal frame. Foreground agents (BUG-030's
+     * `local_bash` rows included) are settled here exactly as before —
+     * nothing may keep spinning past a `result` that really did contain it.
+     */
+    /*
+     * BUG-041 — everything this boundary writes is ONE moment: a single
+     * `result` sweeping several rows is one host-level event, not N
+     * independent deaths. One timestamp + one cluster id, so reporting
+     * surfaces can say so instead of narrating a same-millisecond cluster
+     * as separate failures.
+     */
+    const sweepAt = Date.now();
+    const sweepCluster = `turn-end-${sweepAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    /*
+     * ARCH-003 — IS THIS ROW'S OWNER A LIVE BACKGROUND AGENT? A background
+     * agent (spared by the `continue` below) can have spawned a FOREGROUND
+     * `local_bash` — a SEPARATE task id, a `kind:'tool'` row that is never
+     * tagged background. Recording a death for it fabricated one for a step
+     * that then SUCCEEDED (death written 3.2s before the successful
+     * tool_result) and briefed the orchestrator to distrust/re-dispatch live
+     * work (BUG-037 harm).
+     *
+     * The parentage the three prior BUG-096 fixes believed unavailable IS on
+     * the frames (confirmed on real CLI 2.1.220): the child bash's tool_use
+     * rides an assistant frame carrying the owning agent's `parent_tool_use_id`
+     * BEFORE its `task_started`, so `LiveAgent.owner` is now stamped per row.
+     * The guard is therefore PER ROW, not the old global "is any background
+     * agent live" — which over-suppressed, swallowing a genuine main-thread
+     * orphan's honest death whenever any background agent happened to be live.
+     *   - `owner` null (a MAIN-THREAD call) is NEVER spared — its death records.
+     *   - `owner` a live background agent (`#ownerIsLiveBackgroundAgent`) IS
+     *     spared — the child of a still-working worker.
+     *   - `owner` that resolves to no tracked task (the re-attach DEGRADE,
+     *     `#ownerIsUntrackedSubagent`) is spared too: a non-null owner proves a
+     *     subagent issued it, and a `local_bash` task row for a subagent bash
+     *     only ever comes from a background agent — honest-by-omission, never a
+     *     fabrication. The row still SETTLES below (BUG-030: nothing spins past
+     *     `result`); only the death write is held.
+     */
+    for (const a of this.#agents.values()) {
+      // BUG-037: a lane the engine's level lists as background outlives this
+      // turn — leave it to its own terminal frame. BUG-068: so does one the
+      // level has not caught up on yet but that we KNOW is background because
+      // it was born from a run_in_background dispatch — otherwise the sweep
+      // fabricates a death for it and evicts its still-running row.
+      if (a.status === 'running'
+          && (this.#backgroundTasks.has(a.agentId) || this.#bgBornTasks.has(a.agentId))) continue;
+      /*
+       * BUG-105 — A SUBAGENT ROW WHOSE OWNER IS STILL WORKING IS NOT CONTAINED BY
+       * THIS TURN EITHER, AND THIS TURN'S END IS NOT ITS BOUNDARY.
+       *
+       * The shape, probed live on the real bridge (`allEnded=["fgSub:unknown", …]`):
+       * a background worker — spared by the `continue` above — dispatches its OWN
+       * subagent in the FOREGROUND. That subagent gets a `kind:'agent'` lane the
+       * engine's background level never lists, because it is not background work;
+       * it is a child of work that is. The main thread's `result` then settled the
+       * row and wrote an `unknown` DEATH for an agent that was still working.
+       * ARCH-003 already resolves ownership per row and holds the death of a lane
+       * whose CHAIN holds a live background agent — but only for `kind:'tool'`
+       * rows, because BUG-096's incident was a child BASH. Ownership liveness is a
+       * fact about the CHAIN, not about the row's kind; the restriction was the bug.
+       *
+       * WHY A `continue` RATHER THAN THE `kind:'tool'` TREATMENT (settle, hold only
+       * the ledger write). A `local_bash` row is a tool call the engine will close
+       * with its own notification, and BUG-030 requires it not to spin past a
+       * `result`; that carve-out is preserved verbatim below. An AGENT row is not a
+       * tool call — settling it is itself a report that live work ended (the row
+       * leaves the live strip), and it has a second-order cost proved by this
+       * ticket's guard: a settled lane is terminal EVIDENCE to the reap, so the
+       * subagent's ownership record is dropped and the next bash it issues has its
+       * own death fabricated on a truncated chain — the ARCH-003 6th verdict,
+       * re-entered through this door.
+       *
+       * POSITIVE EVIDENCE ONLY, AND RE-ASKED EVERY BOUNDARY — this is what stops it
+       * being a blanket over the `kind:'agent'` row class:
+       *  - a MAIN-THREAD subagent has an EMPTY chain and is NEVER spared, so the
+       *    common case (the orchestrator's own foreground subagents) is untouched
+       *    and property (a) is preserved by construction;
+       *  - the un-observed-owner DEGRADE (`#ownerIsUntrackedSubagent`) is
+       *    deliberately NOT extended here. Its justification is kind-specific — the
+       *    real-CLI capture that a subagent-issued bash only ever gets a task row
+       *    from a BACKGROUND agent — and no equivalent fact licenses silencing a
+       *    whole class of AGENT deaths on absence of knowledge;
+       *  - the spare is LEVEL-triggered: the moment nothing in the chain is a live
+       *    background agent, the next sweep settles the row and records its honest
+       *    death. A death here is DEFERRED, never lost;
+       *  - a genuine death that has real evidence never comes through this path at
+       *    all — the agent's own terminal frame records it (`#recordAgentEnd`)
+       *    whatever the owner is doing.
+       */
+      if (a.status === 'running' && a.kind === 'agent'
+          && this.#chainHasLiveBackgroundAgent(this.#openToolCalls.ownerChainOf(a.toolUseId))) continue;
+      if (a.status === 'running') {
+        a.status = interrupted ? 'killed' : 'completed';
+        a.elapsedMs = Date.now() - a.startedAt;
+        this.#emit({ t: 'agent-completed', agent: { ...a } });
+        /*
+         * FEAT-057/BUG-041 — the OUTCOME is not the display status. The row
+         * settles (BUG-030's invariant: nothing may keep spinning past a
+         * `result`) while what is RECORDED is `outcomes.turnEndOutcome`'s
+         * decision on the evidence: a delivered Task tool_result means the
+         * agent finished — record NOTHING (a completion is not a death); a
+         * user's interrupt is `killed`; a terminal provider error names
+         * itself; anything else is the honest `unknown`, with any advisory
+         * MCP notice quoted as context, never as cause.
+         */
+        const decision = outcomes.turnEndOutcome({
+          interrupted,
+          resultDelivered: this.#resultDelivered.has(a.agentId),
+          lastProviderError: this.lastProviderError,
+          advisoryNotice: this.#advisoryNotice,
+        });
+        // ARCH-003: a `kind:'tool'` lane (a `local_bash`) is settled here but
+        // its DEATH is held only when THIS row's owner is (or, on re-attach,
+        // could only be) a live background agent whose foreground child it is.
+        // A main-thread orphan (owner null) always records; a live background
+        // BASH owner never arises (a bash is a leaf, not an owner). The row
+        // still settled above; only the write is held.
+        //
+        // ARCH-003: the owner is RESOLVED HERE, at the only moment it is needed,
+        // from the calls that are open right now — never read off a field stamped
+        // onto the row earlier. `parentOf` returns the issuing subagent's raw
+        // `parent_tool_use_id` (null ⇒ the main thread issued it), and
+        // `#agentIdFor` maps it to a task id NOW, so an owner whose own
+        // `task_started` arrived after its child's frame still resolves.
+        //
+        // ARCH-003 (6th clean-room verdict): the WHOLE CHAIN, not the immediate
+        // owner. A background root's intermediate agent can read as terminal while
+        // its own leaf lane is genuinely in flight — asking only the immediate
+        // owner recorded a death for live work under a live root.
+        const ownerChain = this.#openToolCalls.ownerChainOf(a.toolUseId);
+        const ownedByLiveBackground = a.kind === 'tool' && this.#ownershipSpares(ownerChain);
+        if (decision && !ownedByLiveBackground) {
+          this.#recordOutcome({
+            agentId: a.agentId,
+            row: a.kind === 'tool' ? 'tool' : 'agent',
+            label: a.agentType,
+            description: a.description,
+            ...decision,
+            clusterId: sweepCluster,
+            at: sweepAt,
+          });
+        }
+      }
+    }
+    this.#resultDelivered.clear(); // evidence was per-turn; the sweep consumed it
+    /*
+     * ARCH-003 — reap, AFTER the sweep has read what it needed. Two reclamations:
+     * the calls whose `tool_result` arrived, and (the 5th clean-room verdict's fix)
+     * the OPEN calls that positively cannot still be in flight — their own lane has
+     * gone terminal, or their owner is no longer live. The second one is the route
+     * that needs NO end signal, which is what stops the fifth leak from becoming a
+     * sixth: `ended` > `reap` > `issued` leaves a record whose every end signal is
+     * already spent, and only liveness can still bound it.
+     *
+     * A still-OPEN call of a LIVE owner is untouched, so a child whose assistant
+     * frame straddles this `result` and whose lane lands in a later turn still
+     * resolves to its owner (the shape that would otherwise re-fabricate its
+     * death). The terminal-lane ids are collected from `#agents` HERE — after the
+     * sweep above settled this turn's rows, so a lane the sweep just completed is
+     * reclaimed in the same boundary rather than a turn later.
+     */
+    const terminalLaneCallIds = new Set<string>();
+    for (const a of this.#agents.values()) {
+      if (a.status !== 'running' && a.toolUseId) terminalLaneCallIds.add(a.toolUseId);
+    }
+    this.#openToolCalls.reap(
+      (toolUseId, ownerChain) => this.#callCannotStillBeInFlight(toolUseId, ownerChain, terminalLaneCallIds),
+    );
+    this.#publishResidency(sweepAt);
+    /*
+     * FEAT-057 — the MAIN turn's own death. Recorded only where there is a
+     * real cause to name: a terminal provider error (the reported case —
+     * "agents run into usage limit and stop"). A turn that simply finished,
+     * or one the user stopped on purpose, is not news and is not stored.
+     * BUG-041: `lastProviderError` now only ever holds TERMINAL causes —
+     * an advisory pending-MCP notice can no longer put the main turn here.
+     */
+    if (this.lastProviderError && !interrupted) {
+      this.#recordOutcome({
+        agentId: 'main',
+        row: 'main',
+        label: 'main',
+        description: '',
+        kind: 'provider-error',
+        detail: `the turn ended after ${this.lastProviderError.kind} (${this.lastProviderError.provider}): ${this.lastProviderError.detail}`,
+        providerError: this.lastProviderError,
+        clusterId: sweepCluster,
+        at: sweepAt,
+      });
+    }
+    this.#emit({
+      t: 'turn-end',
+      subtype: String(m.subtype ?? 'unknown'),
+      interrupted,
+      isError: m.is_error === true || String(m.subtype ?? '').startsWith('error'),
+      durationMs: m.duration_ms,
+      costUsd: m.total_cost_usd,
+      numTurns: m.num_turns,
+      resultText: typeof m.result === 'string' ? m.result : undefined,
+      // BUG-031: an API-error turn ends subtype:'success' + is_error:true +
+      // terminal_reason:'api_error' — pass the reason so the client never
+      // labels an error turn with the word "success".
+      terminalReason: typeof m.terminal_reason === 'string' ? m.terminal_reason : undefined,
+    });
+    // BUG-034: the turn is over — publish the (now empty) running set so a
+    // client cannot be left holding rows past the boundary. Forced: this is
+    // the one moment where "the answer did not change" must not suppress it.
+    this.pushRunningSnapshot(true);
+    const budget = this.effective.maxBudgetUsd;
+    if (budget != null && this.totalCostUsd >= budget && !this.budgetStopped) {
+      this.budgetStopped = true;
+      // budgetStopped:true is the client's cue to LOCK the composer — see
+      // BUG-013. Not `fatal`: the session and its transcript stay alive
+      // and readable, only further sends are refused (send() throws
+      // 'session stopped: budget exceeded' below).
+      this.#emit({
+        t: 'error',
+        message: `budget stop: $${this.totalCostUsd.toFixed(4)} spent, limit $${budget.toFixed(2)}`,
+        fatal: false,
+        budgetStopped: true,
+      });
+    }
+    // FEAT-022: the autonomous auto-continue seam. Runs AFTER the budget
+    // check (so a budget stop this same boundary wins) and BEFORE the
+    // detached-close (a detached session hands back to close-on-detach
+    // rather than auto-continuing headless). Bounded by the stop condition.
+    this.#maybeAutoContinue(interrupted);
+    // A detached session that just finished its turn has done its duty —
+    // close at the boundary unless a socket re-attached meanwhile. The
+    // grace delay lets the final writes land and a fast reattach win.
+    // BUG-043: the fuse now asks the lifetime question too — a detached
+    // session whose background agents are still working must NOT close
+    // (close reaps the broker, and the broker's SIGTERM is what kills them).
+    if (this.detached) this.#armDetachedClose();
   }
 
   #handleSystem(m: Record<string, any>): void {
@@ -5728,18 +6327,36 @@ export class AgentSession {
          * semantics are the correction mechanism — every frame supersedes the
          * whole set, so a stale id cannot outlive the next frame.
          */
-        // BUG-157 (fix A): `init` opens a turn — including a fresh `init` the CLI
-        // emits when a task notification wakes it into a surfacing turn (the exact
-        // self-started turn `busy` never covered). Pin `busy` so the detached-close
-        // fuse cannot fire mid-turn.
-        this.#markForegroundTurnLive();
+        // BUG-157 (fix A) — a woken turn's `init` opens it. Since BUG-159 round 8
+        // that decision is the turn OWNER's (turn-state.mjs: `init` announced by the
+        // CLI's `running`, or armed by an input); its open declaration runs the
+        // woken-turn effects (#onTurnOpened). Nothing here sets `busy`.
         this.sdkSessionId = String(m.session_id);
         this.#persistLaunchBinding(this.sdkSessionId); // BUG-255 r4 — before the start is settled
+        // BUG-313 — a FRESH launch's explicit posture becomes the server-owned record
+        // (once, never clobbering an existing one), so other devices read the true
+        // state the instant this session's driver detaches.
+        this.#persistBirthSettings(this.sdkSessionId);
+        // BUG-313 — an ADOPT attached to an already-running CLI: bring the running
+        // session to the recorded posture via the control API (never seed/paint).
+        if (this.#launchedAsAdopt) void this.#reconcileFromRecord(this.sdkSessionId);
         // BUG-253: the session the first message started has an id — the record settles as delivered, once.
         if (this.#firstPromptHooks) {
           const h = this.#firstPromptHooks;
           this.#firstPromptHooks = null;
           try { h.onInit(this.sdkSessionId); } catch (err) { console.error(`[orchard] BUG-253: first-message record (init) failed: ${(err as Error).message}`); }
+        }
+        // FEAT-197 r3 — the first turn's sender, now that the session has an id (once; a later init is a later turn).
+        if (this.#firstFrom) {
+          const from = this.#firstFrom;
+          this.#firstFrom = null;
+          recordSenderTag(this.sdkSessionId, this.firstUuid, from);
+        }
+        // FEAT-197 r3 — a fork's copied history keeps its message uuids under the new id, so its captions come
+        // along. After the first turn's own tag: first write wins, so a parent tag can never re-attribute it.
+        if (this.#forkTagsPending) {
+          this.#forkTagsPending = false;
+          if (this.#forkFrom && this.#forkFrom !== this.sdkSessionId) copySenderTags(this.#forkFrom, this.sdkSessionId);
         }
         this.cwd = String(m.cwd ?? this.cwd);
         // Declare who started this session, write-once, now that the engine's

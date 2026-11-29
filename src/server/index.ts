@@ -15,7 +15,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 
 import { projectRoot, dataDir, dataDirMode, assertDataDirIntent, ensureDir, isInside, markSanctionedRealStoreWriter } from '../lib/paths.ts';
 import * as hist from '../lib/session-history.ts';
-import { loadProvenanceMap, resolveStartedBy, foldsFromDefaultList } from '../lib/session-provenance.mjs';
+import { loadProvenanceMap, resolveStartedBy, foldsFromDefaultList, laneSessionForAuthorFilter } from '../lib/session-provenance.mjs';
 import * as reg from './registry.ts';
 import * as tpl from './templates.ts';
 import { readSessionConfig } from './session-config.ts';
@@ -33,6 +33,7 @@ import * as ot from './orchard-transcripts.ts';
 import { buildHandoffSeed } from './session-handoff.ts'; // FEAT-120 — cross-provider conversation handoff seed
 import * as cn from './codex-native.ts';
 import * as snaps from './snapshots.ts';
+import { agentSpawnArgs } from './agent-slice.ts'; // FEAT-217 r5 — release runner + land CLI join agents.slice
 import * as smut from './session-mutations.ts';
 import * as sessionClosed from './session-closed.ts'; // FEAT-168 — the Orchard-owned CLOSED record + its one derived read (never the transcript tag)
 import * as search from './search.ts';
@@ -41,12 +42,15 @@ import * as gitcli from './git.ts';
 // FEAT-108 round 2 — the runtime, per-project git-write grant store. Host-memory
 // only (see git-grant-store.mjs): the ONLY mutator is these user-driven routes,
 // so an agent cannot plant a grant by writing config or exporting an env var.
-import { grantGitWrite, revokeGitWrite, grantView, listGitWrites, setGitWriteAuditSink, confirmGitWrite, setPermanentGrantSource, permanentGrantOf, timedGrantView, recordCrossRepoReach, crossRepoReachFor, setCrossRepoReachSink, loadCrossRepoReach } from '../../scripts/lib/git-grant-store.mjs';
+import { grantGitWrite, revokeGitWrite, grantView, listGitWrites, setGitWriteAuditSink, confirmGitWrite, setPermanentGrantSource, permanentGrantOf, timedGrantView, recordCrossRepoReach, crossRepoReachFor, setCrossRepoReachSink, loadCrossRepoReach, isFixtureReach } from '../../scripts/lib/git-grant-store.mjs';
 import { requireUserCaller } from './caller-provenance.ts';
 import { enrollPairing, listPairings, revokePairing } from './device-pairing.ts';
 import { handleDelegationRoute } from './delegations.ts'; // FEAT-184
 import { grantBindingOf, bindingHolds, resolvedRemotesOf } from '../../scripts/lib/repo-identity.mjs';
-import { decideByTarget, describeRegisteredRepo, validatePolicyInput, policySummary, normalizeGitWrite, NEVER_RELEASES_PREFIX } from '../../scripts/lib/agent-git-policy.mjs';
+import { decideByTarget, describeRegisteredRepo, validatePolicyInput, policySummary, normalizeGitWrite, NEVER_RELEASES_PREFIX, branchModeActive } from '../../scripts/lib/agent-git-policy.mjs';
+import { getBranchBinding, loadPersistedBindings } from './branch-binding-store.ts';
+// FEAT-191 Phase 5 — pilot metric events (best-effort; emission never changes a decision).
+import { eventsPath, recordBranchRefusal, recordLedgerAlarm } from '../../scripts/lib/ticket-branch-metrics.mjs';
 // FEAT-164 — the PERMANENT grant is a declared project setting; the store reads it
 // from the registry (its one owner) at call time, for the hook and the shim alike.
 // Wired at import so it is in force before the first request or adopted session.
@@ -60,7 +64,12 @@ setPermanentGrantSource(reg.gitWritePermanentOf);
 const releaseBusy = new Set<string>();
 function runReleaseCli(args: string[], timeoutMs: number): Promise<{ json: Record<string, unknown> | null; error: string | null }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(projectRoot(), 'scripts', 'release.mjs'), ...args], {
+    // FEAT-217 r5 — release.mjs runs `npm run gate` + the full test suite (up to
+    // 30 min) via spawnSync sh -c; route it through agents.slice so that whole
+    // subtree is memory-capped instead of running in the server's own cgroup.
+    const relUnit = `orchard-release-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const relPlan = agentSpawnArgs(process.execPath, [path.join(projectRoot(), 'scripts', 'release.mjs'), ...args], { collect: true, unitName: relUnit });
+    const child = spawn(relPlan.command, relPlan.args, {
       env: { ...process.env, CLAUDE_STATION_DATA: dataDir() },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -94,6 +103,7 @@ function reachedReposView(projectId: string, policy: ReturnType<typeof reg.gitWr
   });
   for (const [k, ov] of Object.entries(overrides)) {
     if (seen.has(k)) continue;
+    if (isFixtureReach({ targetCommonDir: k })) continue; // a throwaway (scratch/tmp/confined) repo is never listed
     out.push({ key: k, toplevel: null, remotes: [], firstReachedAt: null, disabled: ov.disabled === true, commit: ov.commit !== false, push: ov.push !== false });
   }
   return out;
@@ -110,6 +120,31 @@ const RELEASE_TICK_MS = (() => { const n = Number(process.env.ORCHARD_RELEASE_TI
  * reconcile CLOSES it the moment the predicate is false (a typed verdict appeared, the
  * mode changed), on every tick and every board read, so the two can never disagree.
  */
+/**
+ * FEAT-191 Phase 5 — the host <state> dir that holds the ticket-branch journal AND the metric event
+ * log (resolved the SAME way the ref-ledger journal is, so the events file sits beside the journal).
+ */
+function ticketBranchStateDir(): string {
+  return process.env.CLAUDE_STATION_TMPDIR
+    || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || '', '.local', 'state'), 'claude-station', 'scratch');
+}
+/**
+ * FEAT-191 IV r1 finding 8 — the server-start land reconcile (called once from the boot path via
+ * setImmediate). Best-effort and total: every error is logged and swallowed; it never blocks boot.
+ */
+async function reconcileBranchLandsAtBoot(): Promise<void> {
+  try {
+    let projects: reg.Project[] = [];
+    try { projects = reg.listProjects(); } catch { return; }
+    const branchProjects = projects.filter((p) => { try { return !!p.hostPath && branchModeActive(reg.gitWritePolicyOf(p.id)); } catch { return false; } });
+    if (!branchProjects.length) return;
+    const { reconcileLandsAtBoot } = await import('../../scripts/lib/ticket-land.mjs');
+    const journalPath = path.join(ticketBranchStateDir(), 'ticket-branch-journal.jsonl');
+    reconcileLandsAtBoot({ projects: branchProjects.map((p) => ({ id: p.id, hostPath: p.hostPath })), journalPath, log: (m: string) => console.log(m) });
+  } catch (err) {
+    console.warn(`[orchard] FEAT-191 boot land reconcile skipped (server unaffected): ${(err as Error).message}`);
+  }
+}
 const NEVER_CARD_PREFIX = 'Soft releases can never happen';
 const NEVER_CARD_CLEARED = 'Cleared automatically';
 let boardVerdictSourceFn: ((top: string) => Promise<{ ok: boolean; reason: string | null }>) | null = null;
@@ -177,7 +212,7 @@ import { redeemGitWriteAsync } from '../../scripts/lib/git-grant.mjs';
 // BUG-173 round 3 — the decide route authenticates the shim caller with a
 // host-minted per-process secret, so it is not an open localhost endpoint.
 import { isShimSecretValid, getShimBootId } from '../../scripts/lib/git-shim-secret.mjs';
-import { runLeakGateForRepoAsync } from './runtime/claude-runtime.ts';
+import { runLeakGateForRepoAsync, runLeakCheckForRepoAsync, runPushLeakCheckForRepoAsync } from './runtime/claude-runtime.ts';
 import { repoContentFingerprintAsync } from './leak-gate-host.ts';
 import * as rt from './runtime/runtime-update.ts';
 // FEAT-157 — base releases + the one target/notice policy (the container CLI pin left provision.json).
@@ -202,9 +237,9 @@ import * as lanes from './lanes.ts';
 import * as storeVersions from './store-versions.ts';
 import * as requests from './requests.ts';
 import { emptySnapshot, snapshotOfSurvivor } from './running-set.ts';
-import { validateProjectPatch, validateCreateProject, validateSessionOverrides, validateSessionPatch, intParam, validateServices, validatePorts } from './validate.ts';
+import { validateProjectPatch, validateCreateProject, validateSessionOverrides, validateSessionPatch, validateSessionSettingsPatch, intParam, validateServices, validatePorts } from './validate.ts';
 import { buildRecord } from './project-dockerfile.ts'; // FEAT-155 round 5
-import { startSession, getSession, closeAllSessions, liveSessions, liveSessionsForProject, bridgeForSession, knownSlashCommands, knownModels, startZombieReaper, adoptSession, resumeDirCandidates, type AgentSession } from './agent-bridge.ts'; // BUG-196 round 3: resumeDirCandidates
+import { startSession, getSession, closeAllSessions, liveSessions, liveSessionsForProject, bridgeForSession, knownSlashCommands, knownModels, startZombieReaper, adoptSession, resumeDirCandidates, type AgentSession, type EventSink } from './agent-bridge.ts'; // BUG-196 round 3: resumeDirCandidates
 import { readGlobalDefaults, patchGlobalDefaults } from './global-settings.ts';
 import { listAccounts, listAccountsWithHealth, createAccount, deleteAccount, resolveLaunchAccountDir, AccountError } from './claude-accounts.ts';
 // FEAT-145 step 3 — the "Add account" login relay (one attempt at a time, over
@@ -223,7 +258,8 @@ import { detectCodex } from './runtime/codex-runtime.ts';
 // FEAT-116 — provider rate-limit window usage (dispatch-now-vs-park); a cached,
 // bounded, fail-quiet reader that never blocks the request path.
 import * as providerUsage from './provider-usage.ts';
-import type { ClaudeLoginCommand, ClientCommand, StationEvent } from './events.ts';
+import type { ClaudeLoginCommand, ClientCommand, SenderTag, StationEvent } from './events.ts';
+import { recordSenderTag, attachSenderTags, senderOf, newConnId, newBrowserKey, isBrowserKey } from './sender-tags.ts'; // FEAT-197 — identity is the connection's (round 2)
 import {
   storeUpload, loadBlob, resolveRefs, needsImageCapability, AttachmentError, AttachmentUnsupportedError,
   validProjectId, MAX_ATTACHMENT_BYTES, type AttachmentRef,
@@ -241,6 +277,7 @@ import { setTurnHold } from './agent-bridge.ts'; // FEAT-175
 import { setAccountLaunchNotifier } from './agent-bridge.ts'; // BUG-255 r2 — launch start/stop re-publishes the account fact
 import { onBindingChange } from './session-accounts.ts'; // BUG-255 r2 — a committed rebind re-publishes the account fact
 import { setSessionAccount, getSessionAccount, restoreSessionAccount } from './session-accounts.ts'; // FEAT-160 — the switch writes the server-owned session→account binding before it reaps.
+import { getSessionSettings, setSessionSetting } from './session-settings.ts'; // BUG-313 — the server-owned per-session permissionMode/model/effort record.
 import { effectiveLaunchAccount, projectLaunchAccount, takeAccountPick } from './launch-account.ts'; // BUG-255 r4 — the one launch-account authority; a client pick is never a launch override.
 // FEAT-038 UI action: the server route reuses the SAME onboarding core the CLI
 // runs (`node scripts/onboard.mjs`) — imported, not reimplemented, so the button
@@ -593,6 +630,38 @@ function cmpActivity(a: string | null | undefined, b: string | null | undefined)
   return (b ?? '').localeCompare(a ?? ''); // same instant, different string: stable tiebreak
 }
 
+/*
+ * BUG-315 r7 — the EXACT fold-bearing facts of a candidate, read from ONE source.
+ * `foldsFromDefaultList` consumes exactly `{ entrypoint, firstUserMessage }` (plus
+ * the provenance record and sessionId). A claude `file` candidate's pair comes
+ * from the head index (`canonicalSessionIndex` → `readSessionHeadFacts` — the
+ * single exact reader: no sampling, late-entrypoint- and delayed-first-prompt-safe);
+ * an Orchard/native `row` candidate carries its own authored pair. The pool
+ * classifier (`foldCand`) folds on these, and `parseCand` STAMPS the SAME pair onto
+ * the SessionMeta it returns — so the per-row `foldByDefault`/`startedBy` the route
+ * derives read identical inputs, and the pool's `nonFoldedIds` cannot diverge from
+ * them (ARCH-010; closes the r5/r6 divergence class structurally, not by overlay).
+ */
+function candEntrypoint(c: SessionPoolCand): string | null {
+  return c.row ? c.row.entrypoint : (c.entrypoint ?? null);
+}
+function candFirstUser(c: SessionPoolCand): string | null {
+  return c.row ? c.row.firstUserMessage : (c.firstUserText ?? null);
+}
+/**
+ * Parse a pool candidate into a SessionMeta whose fold-bearing fields are the
+ * head-index facts, not `readSessionMeta`'s head+tail SAMPLE (which can miss a
+ * delayed first prompt or a late entrypoint). COPY first — `readSessionMeta` is
+ * memoised, so the cached meta must never be mutated.
+ */
+function parseCand(c: SessionPoolCand): hist.SessionMeta | null {
+  if (c.row) return c.row;
+  if (!c.file) return null;
+  const base = hist.readSessionMeta(c.file.filePath, c.file.encodedDir);
+  if (!base) return null;
+  return { ...base, firstUserMessage: candFirstUser(c), entrypoint: candEntrypoint(c) };
+}
+
 function sessionsForProject(p: reg.Project): { sessions: hist.SessionMeta[]; dirs: string[] } {
   /*
    * FEAT-199 r5 — ONE derivation of the canonical copy. The full list, the
@@ -624,7 +693,7 @@ function sessionsForProject(p: reg.Project): { sessions: hist.SessionMeta[]; dir
     // An Orchard/native row is already a parsed SessionMeta; a claude candidate
     // is parsed here (memoised, so the page's later parse of the same winner is
     // a cache hit).
-    const base = cand.row ?? (cand.file ? hist.readSessionMeta(cand.file.filePath, cand.file.encodedDir) : null);
+    const base = parseCand(cand);
     if (!base) continue;
     // The full list's "duplicate copy ignored" warnings: the twins the canonical
     // index beat for this id. Copy before attaching — never mutate the
@@ -692,6 +761,16 @@ type SessionPoolCand = {
   recencyMs: number;
   file?: { filePath: string; encodedDir: string };
   row?: hist.SessionMeta;
+  // BUG-315 — the launch channel for a `file` candidate (from the cheap head
+  // index), so the page can classify fold for EVERY candidate (not just the
+  // parsed window) and declare the non-folded set. A `row` candidate carries
+  // its own `entrypoint` on the SessionMeta.
+  entrypoint?: string | null;
+  // BUG-315 r5 — the first real user prompt (capped) from the SAME head index,
+  // the last input the fold classifier needs so a record-less, entrypoint-less
+  // legacy `Dispatch:` lane classifies folded in the pool EXACTLY as the per-row
+  // classifier does. A `row` candidate's prompt is on its SessionMeta.
+  firstUserText?: string | null;
   // FEAT-199 r5 — the same-id twins canonicalSessionIndex beat for this id, so
   // the FULL list (which reads this pool) can emit the "duplicate copy ignored"
   // warnings it always has. Only ever set on a claude `file` candidate.
@@ -867,6 +946,8 @@ function buildSessionCandidatePool(p: reg.Project): {
       sessionId: entry.sessionId,
       recencyMs: entry.mtimeMs,
       file: { filePath: entry.filePath, encodedDir: entry.encodedDir },
+      entrypoint: entry.entrypoint,
+      firstUserText: entry.firstUserText,
       droppedCopies: entry.droppedCopies,
     });
     contributingDirs.add(entry.encodedDir);
@@ -915,6 +996,7 @@ function sessionPageForProject(
   newer: ReturnType<typeof hist.listSessions>;
   dirs: string[];
   total: number;
+  nonFoldedIds: string[];
   hasMore: boolean;
   nextCursor: string | null;
   headCursor: string | null;
@@ -932,6 +1014,37 @@ function sessionPageForProject(
     b.recencyMs - a.recencyMs || cmpId(a.sessionId, b.sessionId),
   );
   const total = ordered.length;
+  // BUG-315 r5 — the IDENTITY of every non-folded (user-visible) session across
+  // the WHOLE pool, not just the returned page. The client loads exactly these
+  // ids, so a real session is reachable IFF it is non-folded — independent of
+  // page size, fold ratio, cursor split, or field presence. This replaces the
+  // r2–r4 COUNT (`listedTotal`): a count forced the client to INFER completeness
+  // from a boundary-prone ratio/threshold, and the count itself DIVERGED from the
+  // per-row fold on legacy lanes (the round-5 two-break root cause — IV run
+  // 01a215dc). The pool now folds every candidate through the SAME classifier the
+  // per-row `foldByDefault` uses, fed the SAME three inputs (record, programmatic
+  // entrypoint, first-user `Dispatch:` text) — carried by the head index
+  // (`c.entrypoint`/`c.firstUserText`) for a file candidate, by the parsed
+  // SessionMeta for a row one — so the two classifiers AGREE by construction
+  // (asserted on the window rows below).
+  const provenanceForFold = loadProvenanceMap();
+  const foldCand = (c: SessionPoolCand): boolean => foldsFromDefaultList({
+    sessionId: c.sessionId,
+    entrypoint: candEntrypoint(c),
+    firstUserMessage: candFirstUser(c),
+    record: provenanceForFold.get(c.sessionId),
+  });
+  const nonFolded = ordered.filter((c) => !foldCand(c));
+  // Emit the non-folded identities ONLY when the pool actually FOLDS something.
+  // A fold-free project buries nothing — its sessions are all reachable by
+  // ordinary pagination (FEAT-199), so shipping all N ids would both bloat the
+  // page and make the client escalate to a needless full-list fetch (the plan's
+  // named anti-regression: "normal big project, 0 folded, >1 page → no
+  // escalation"). An empty array is the explicit "nothing folds" signal; an
+  // ABSENT field (an old pre-restart server) is a different case the client
+  // degrades safe on. When folds DO exist the client loads exactly these ids, so
+  // a buried real session is reachable regardless of how pagination split it.
+  const nonFoldedIds = nonFolded.length < total ? nonFolded.map((c) => c.sessionId) : [];
   // Keyset: the rows STRICTLY AFTER the cursor in the total order. Because the
   // order is already sorted, these form a contiguous suffix — so a delete or an
   // insert ABOVE the cursor between page fetches cannot skip or double a row the
@@ -964,9 +1077,8 @@ function sessionPageForProject(
   const newerThanMark = (c: SessionPoolCand): boolean =>
     since !== null && (c.recencyMs > since.m || (c.recencyMs === since.m && cmpId(c.sessionId, since.s) < 0));
   // The pool is already deduped on the true sessionId, so no two window
-  // candidates share an id; the parsed rows keep that invariant.
-  const parseCand = (c: SessionPoolCand): hist.SessionMeta | null =>
-    c.row ? c.row : c.file ? hist.readSessionMeta(c.file.filePath, c.file.encodedDir) : null;
+  // candidates share an id; the parsed rows keep that invariant. `parseCand`
+  // (module scope) stamps the head-index fold facts onto each meta.
   const byDisplayRecency = (a: hist.SessionMeta, b: hist.SessionMeta): number =>
     // Restore the true last-human-submit ordering (the stub pass ordered by
     // mtime, a close proxy); the client re-sorts on recencyKey too, so appended
@@ -980,7 +1092,28 @@ function sessionPageForProject(
   const newer = since === null
     ? []
     : ordered.filter(newerThanMark).map(parseCand).filter((m): m is hist.SessionMeta => m !== null).sort(byDisplayRecency);
-  return { sessions, newer, dirs: Array.from(contributingDirs), total, hasMore, nextCursor, headCursor };
+  // Invariant guard (ARCH-010): the pool classifier that built `nonFoldedIds` and
+  // the per-row classifier the route emits as `foldByDefault` MUST agree. BUG-315
+  // r7 makes this STRUCTURAL — `parseCand` stamps the SAME head-index facts
+  // (`candFirstUser`/`candEntrypoint`) onto each meta that `foldCand` folded on, so
+  // `s.firstUserMessage`/`s.entrypoint` here equal `foldCand`'s inputs by
+  // construction and this can no longer fire. Kept as a tripwire (and asserted,
+  // gating, over the real store + fixtures in verify-bug-315): a future edit that
+  // reintroduces a second derivation trips it. Log loudly, never throw in prod.
+  for (const s of sessions) {
+    const cand = byId.get(s.sessionId);
+    if (!cand) continue;
+    const rowFold = foldsFromDefaultList({
+      sessionId: s.sessionId,
+      entrypoint: s.entrypoint,
+      firstUserMessage: s.firstUserMessage,
+      record: provenanceForFold.get(s.sessionId),
+    });
+    if (foldCand(cand) !== rowFold) {
+      console.warn(`[BUG-315] pool/row fold disagree for ${s.sessionId}: pool=${foldCand(cand)} row=${rowFold} — head facts incomplete`);
+    }
+  }
+  return { sessions, newer, dirs: Array.from(contributingDirs), total, nonFoldedIds, hasMore, nextCursor, headCursor };
 }
 
 /*
@@ -997,9 +1130,7 @@ function sessionByIdForProject(p: reg.Project, sessionId: string): hist.SessionM
   const { byId } = buildSessionCandidatePool(p);
   const c = byId.get(sessionId);
   if (!c) return null;
-  if (c.row) return c.row;
-  if (c.file) return hist.readSessionMeta(c.file.filePath, c.file.encodedDir);
-  return null;
+  return parseCand(c);
 }
 
 /* --------------------------------------------------------------- API routes */
@@ -1704,7 +1835,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         // FEAT-164 — `policy`: the project's agent git policy (mode none | scoped | release), so
         // the git panel can say "soft releases" / "scoped" instead of a bare "permanent".
         const gwPolicy = reg.gitWritePolicyOf(p.id);
-        sendJson(res, 200, { projectId: p.id, grant: grantView(p.id), policy: gwPolicy, revision: reg.gitWriteRevisionOf(p.id), summary: policySummary(gwPolicy), reachedRepos: reachedReposView(p.id, gwPolicy), recentWrites: listGitWrites(p.id, 50) });
+        sendJson(res, 200, { projectId: p.id, grant: grantView(p.id), timedGrant: timedGrantView(p.id), policy: gwPolicy, revision: reg.gitWriteRevisionOf(p.id), summary: policySummary(gwPolicy), reachedRepos: reachedReposView(p.id, gwPolicy), recentWrites: listGitWrites(p.id, 50) });
         return true;
       }
       if (m === 'POST') {
@@ -2102,6 +2233,67 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
             b.needsYou = [...(accItems as unknown as typeof b.needsYou), ...b.needsYou];
             b.hasBoard = true;
           }
+          // FEAT-191 (C3/§4) — a ref-ledger ALARM: the branch-mode detection backstop
+          // found a ref change with no journal entry (an env-scrubbed ref write, a
+          // direct .git/refs poke, a missed shell write). It BLOCKS land until the user
+          // clears it, and surfaces here as a user-only decision card.
+          //
+          // GATED on branchMode active — the precise "this is the pilot project" signal —
+          // so git ref-hashing never runs on every board GET for every project (perf +
+          // irrelevance). NOTE: the ticket-branch journal is a SINGLE global file (the
+          // clear-alarm/land routes resolve it from CLAUDE_STATION_TMPDIR, not per
+          // project), so a bare `journalExists` trigger would run detect against EVERY
+          // project's own refs vs the pilot's baseline and raise a cross-project FALSE
+          // alarm. branchMode is therefore the only safe gate while the journal is global;
+          // the land flow itself refuses on the alarm as a precondition, so blocking is
+          // correct even in the stop-rule window (branchMode off, journal/branches remain)
+          // where this board surface is intentionally quiet.
+          // Best-effort — a thrown error never breaks the board read, and raises no card.
+          try {
+            let branchMode = false;
+            try { branchMode = branchModeActive(reg.gitWritePolicyOf(p.id)); } catch { branchMode = false; }
+            const ledgerState = process.env.CLAUDE_STATION_TMPDIR
+              || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || '', '.local', 'state'), 'claude-station', 'scratch');
+            const journalPath = path.join(ledgerState, 'ticket-branch-journal.jsonl');
+            if (branchMode) {
+              const refLedger = await import('../../scripts/lib/ref-ledger.mjs');
+              const detected = refLedger.detectUnjournalledChange(p.hostPath, { journalPath });
+              if (detected.alarm && detected.diff) {
+                const d = detected.diff;
+                const parts: string[] = [];
+                if (d.added.length) parts.push(`${d.added.length} ref(s) added (${d.added.slice(0, 3).join(', ')}${d.added.length > 3 ? '…' : ''})`);
+                if (d.removed.length) parts.push(`${d.removed.length} removed (${d.removed.slice(0, 3).join(', ')}${d.removed.length > 3 ? '…' : ''})`);
+                if (d.changed.length) parts.push(`${d.changed.length} changed (${d.changed.slice(0, 3).join(', ')}${d.changed.length > 3 ? '…' : ''})`);
+                // IV r1 findings 2/3 — a worktree HEAD detach/retarget and unaccounted main reflog
+                // entries (a move away-and-back leaves main's tip unchanged) are drift too.
+                const dh = (d as { heads?: Array<{ worktree: string; kind: string }> }).heads ?? [];
+                if (dh.length) parts.push(`${dh.length} worktree HEAD change(s) (${dh.slice(0, 2).map((h) => `${h.kind} ${h.worktree}`).join(', ')}${dh.length > 2 ? '…' : ''})`);
+                const rn = (d as { reflogNew?: unknown[] }).reflogNew ?? [];
+                if (rn.length) parts.push(`${rn.length} unjournalled main reflog entr${rn.length === 1 ? 'y' : 'ies'}`);
+                else if (d.reflogMoved) parts.push('main reflog moved');
+                const summary = parts.length ? parts.join('; ') : 'refs changed with no journal entry';
+                // FEAT-191 — best-effort: record the DETECTION as a DEDUPED `alarm` metric event
+                // (Plan §6 "Guard events … alarms"). The board GET re-runs detection on every poll,
+                // so recordLedgerAlarm → emitAlarmOnce suppresses the SAME unchanged drift (same
+                // snapshot hash); only the user's clear (triaged) resolves it. The ticket is the one
+                // the drift names, else the project id. Never changes the card / board read.
+                try {
+                  recordLedgerAlarm(eventsPath(ledgerState), { diff: d, snapshot: detected.snapshot, fallbackTicket: p.id, source: 'board-detection' });
+                } catch { /* metric emission is best-effort */ }
+                b.needsYou = [{
+                  id: `ledger-alarm-${p.id}`,
+                  title: '⛔ Ref-ledger alarm — a git ref changed with no journaled transaction',
+                  owner: '\u{1F464}',
+                  status: 'open',
+                  sev: 'high',
+                  kind: 'decision' as const,
+                  question: `An unjournalled ref change was detected in this project's git (${summary}). Landing is blocked until you clear it. Clearing ACCEPTS the current ref state as the new baseline.`,
+                  ledgerAlarm: { grantKey: p.id, summary },
+                } as unknown as (typeof b.needsYou)[number], ...b.needsYou];
+                b.hasBoard = true;
+              }
+            }
+          } catch { /* the ledger surface must never break the board read */ }
           // FEAT-047/079: WA consolidation needs-human findings (boot +
           // post-capture passes persist them to
           // $METHODOLOGY_DIR/.station/needs-human.json) surface as read-only
@@ -2603,7 +2795,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       let sessions: ReturnType<typeof hist.listSessions>;
       let newer: ReturnType<typeof hist.listSessions> = [];
       let dirs: string[];
-      let page: { limit: number; total: number; hasMore: boolean; cursor: string | null; headCursor: string | null } | null = null;
+      let page: { limit: number; total: number; nonFoldedIds: string[]; hasMore: boolean; cursor: string | null; headCursor: string | null } | null = null;
       if (sessionParam) {
         const one = sessionByIdForProject(p, sessionParam);
         sessions = one ? [one] : [];
@@ -2630,7 +2822,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         sessions = paged.sessions;
         newer = paged.newer;
         dirs = paged.dirs;
-        page = { limit, total: paged.total, hasMore: paged.hasMore, cursor: paged.nextCursor, headCursor: paged.headCursor };
+        page = { limit, total: paged.total, nonFoldedIds: paged.nonFoldedIds, hasMore: paged.hasMore, cursor: paged.nextCursor, headCursor: paged.headCursor };
       } else {
         ({ sessions, dirs } = sessionsForProject(p));
       }
@@ -2943,6 +3135,13 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       return true;
     }
     const projectId = url.searchParams.get('project');
+    // FEAT-211 — the Discord-style `from:me` / `from:ai` author filter. The
+    // client sends the already-resolved author ('me'|'ai'); anything else is no
+    // filter (plain search, unchanged). `me` matches only human-typed user prose
+    // in NON-lane sessions; see search.ts judgeLine.
+    const authorRaw = url.searchParams.get('author');
+    const authorParam: search.AuthorFilter | undefined =
+      authorRaw === 'me' || authorRaw === 'ai' ? authorRaw : undefined;
     let projects = reg.listProjects();
     if (projectId) {
       const p = projects.find((x) => x.id === projectId);
@@ -2974,6 +3173,27 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     const searchTargets: search.SearchTarget[] = [];
     const hitOwner = new Map<string, string>();
     const seenSearchFiles = new Set<string>();
+    // FEAT-211 — a `from:me` filter must exclude AGENT-started sessions (their
+    // "user" entries are agent briefings / orchestrator dispatches, not the
+    // human). `laneSessionForAuthorFilter` decides this from DECLARED provenance
+    // first — an 'agent' record or the legacy `Dispatch:` first-message line —
+    // then a BOUNDED agent-briefing-opener fallback for record-less sibling-agent
+    // sessions (`CANDIDATE FACTS …`, `YOUR PREVIOUS ANSWER WAS REJECTED …`, the
+    // agent codex review lanes `You are a maintainer of this product …`, …).
+    // The codex `originator` is NOT consulted (FEAT-211 r11, IV 64b6dcc3): Orchard
+    // launches the user's OWN dashboard codex sessions with originator `orchard` /
+    // `claude-station`, the same values an agent codex lane carries, so folding on
+    // it dropped a real 31-turn human session — a contract-(2) break.
+    //
+    // It is DELIBERATELY NARROWER than the nav list's fold (foldsFromDefaultList):
+    // it does NOT fold on a bare programmatic `sdk-ts`/`sdk-cli` entrypoint, because
+    // a record-less sdk session is just as often the user's OWN genuine Orchard
+    // dashboard/container session (which DOES type "me" text — e.g. "green leather
+    // bag 5 slots", "buddy u have no access to prod"; independent-verify 9c5f1e06,
+    // 6/6 real) as an agent lane. Folding those would silently drop the human's
+    // words — a contract-(2) break. Declared provenance + the briefing fallback
+    // separate the two without that collateral.
+    const provenance = authorParam ? loadProvenanceMap() : null;
     for (const p of projects) {
       const listed = sessionsForProject(p);
       for (const s of listed.sessions) {
@@ -2981,13 +3201,20 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         const resolved = path.resolve(s.filePath);
         if (!seenSearchFiles.has(resolved)) {
           seenSearchFiles.add(resolved);
-          searchTargets.push({ path: resolved, encodedDir: s.encodedDir, sessionId: s.sessionId, format: (s as any).native ? 'codex-rollout' : 'claude' });
+          const laneSession = provenance
+            ? laneSessionForAuthorFilter({
+                sessionId: s.sessionId,
+                firstUserMessage: s.firstUserMessage,
+                record: provenance.get(s.sessionId),
+              })
+            : undefined;
+          searchTargets.push({ path: resolved, encodedDir: s.encodedDir, sessionId: s.sessionId, format: (s as any).native ? 'codex-rollout' : 'claude', ...(laneSession !== undefined ? { laneSession } : {}) });
         }
         hitOwner.set(`${s.encodedDir}\0${s.sessionId}`, p.id);
       }
     }
     try {
-      const r = await search.searchStore(q, searchTargets, { signal: searchAbort.signal });
+      const r = await search.searchStore(q, searchTargets, { signal: searchAbort.signal, author: authorParam });
       if (searchAbort.signal.aborted || res.destroyed) return true;
       sendJson(res, 200, {
         ...r,
@@ -3167,7 +3394,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         const base = tx.labelBackwardPage(r.messages, before, counted.isLowerBound);
         sendJson(res, 200, {
           sessionId, encodedDir, filePath: file,
-          messages: r.messages,
+          // FEAT-197 r4 — each user message carries its sender; the client paints it, never asks.
+          messages: attachSenderTags(sessionId, r.messages),
           mode: 'tail',
           // BUG-196 — the engine this session's next turn WILL resume on, from the
           // single owner of that fact (resumeProviderOf, the exact resolver
@@ -3227,7 +3455,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       const reachable = t.budgetExhausted ? t.scannedMessages : counted.total;
       sendJson(res, 200, {
         sessionId, encodedDir, filePath: file,
-        messages: t.messages,
+        messages: attachSenderTags(sessionId, t.messages), // FEAT-197 r4
         mode: 'page',
         // BUG-196 — see the tail branch: the transcript-owned resume engine, so
         // every page of a session carries the same locked-provider fact.
@@ -3420,13 +3648,19 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
           origin: body.origin === 'direct' ? 'direct' : 'queued',
           initial: initial as 'queued' | 'uncertain' | 'failed', reason, resume,
           discard: body.discard === true,
+          // BUG-302 — the identity of the send this row stands in for (validated by createOutboxRow).
+          ...(typeof body.uuid === 'string' ? { uuid: body.uuid } : {}),
+          // FEAT-197 round 2 — display only, and derived from THIS request (its secret
+          // browser key header + its own User-Agent), never from a body field.
+          from: senderOf(String(req.headers['x-orchard-sender-key'] ?? '') || null, req.headers['user-agent'], newConnId()),
         });
         sendJson(res, r.created ? 201 : 200, r);
         return true;
       }
       if (!outboxExists(sid)) return notFound(res, `outbox: session ${sid} has no queued messages`);
       const id = typeof body.id === 'string' ? body.id : '';
-      if (rest[1] === 'edit') { sendJson(res, 200, editOutboxRow(sid, id, body.text)); return true; }
+      // FEAT-197 round 2 — the edited text is the EDITOR's: re-stamped from THIS request's identity.
+      if (rest[1] === 'edit') { sendJson(res, 200, editOutboxRow(sid, id, body.text, senderOf(String(req.headers['x-orchard-sender-key'] ?? '') || null, req.headers['user-agent'], newConnId()))); return true; }
       if (rest[1] === 'discard') { sendJson(res, 200, discardOutboxRow(sid, id)); return true; }
       if (rest[1] === 'send') { sendJson(res, 200, sendOutboxRow(sid, id, { interrupt: body.interrupt === true, now: body.now === true })); return true; }
       if (rest[1] === 'dismiss-damage') { sendJson(res, 200, dismissOutboxDamage(sid)); return true; }
@@ -3490,6 +3724,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
           detached: false,
           turnStartedAt: sv.work.turnSince,
           liveness: livenessWire(sv.v),
+          // BUG-313 — a survivor this server does not drive has no bridge to ask;
+          // the stored record is the true permissionMode/model/effort for its row.
+          ...storedSessionFacts(s.sessionId),
         };
       }
       // BUG-033 `turnStartedAt`: the honest age of the in-flight turn, so a
@@ -3503,6 +3740,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         detached: b?.detached ?? false,
         turnStartedAt: b?.turnStartedAt ?? null,
         liveness: v ? livenessWire(v) : null,
+        // BUG-313 — a bridge is the freshest owner; a row without one reads the
+        // server-owned record so a detached/parked session still shows true state.
+        ...(b ? livePermissionFacts(b, s.sessionId) : storedSessionFacts(s.sessionId)),
       };
     });
     const seen = new Set(rows.map((r) => r.sessionId));
@@ -3540,6 +3780,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         detached: false,
         turnStartedAt: r.work.turnSince,
         liveness: livenessWire(r.v),
+        ...storedSessionFacts(sdkId), // BUG-313 — no bridge here; the record is the owner
       });
     }
     for (const [sdkId, b] of bridges) {
@@ -3558,6 +3799,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         detached: b.detached,
         turnStartedAt: b.turnStartedAt ?? null,
         liveness: livenessWire(v),
+        ...livePermissionFacts(b, sdkId),
       });
     }
     sendJson(res, 200, { windowMs, tookMs: Date.now() - t0, sessions: rows });
@@ -3876,16 +4118,181 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return true;
   }
 
+  /*
+   * BUG-313 — the server-owned per-session settings record (permissionMode/model/
+   * effort). GET is the LIVENESS-INDEPENDENT idle/detached read (finding 5): it
+   * returns the sealed record for one id whether or not this server drives it, so a
+   * second device reading a session idle beyond the live window still sees the true
+   * chosen mode. An id with no record is NOT a 404 — it is `{record:null}` (today's
+   * behaviour: the client falls back to the live bridge / project default). A live
+   * bridge, when present, is the fresher owner and its facts are merged in.
+   */
+  if (rest[0] === 'sessions' && rest[1] && rest[2] === 'settings' && rest.length === 3 && m === 'GET') {
+    const sid = rest[1];
+    if (!validSessionId(sid)) { sendJson(res, 400, { error: 'a valid session id is required' }); return true; }
+    const record = getSessionSettings(sid) ?? null;
+    const b = bridgeForSession(sid);
+    sendJson(res, 200, { sessionId: sid, record, live: b ? livePermissionFacts(b, sid) : null });
+    return true;
+  }
+
+  /*
+   * BUG-313 — THE one writer for per-session permissionMode/model/effort. Gated
+   * exactly like the git-write grant (requireUserCaller{allowPaired:true}): a
+   * localhost agent (same uid, loopback, no pairing token) is 'unknown' → 403, so
+   * an agent can never arm its own bypassPermissions through this path; a paired
+   * phone (root tailscale proxy + valid token) is allowed, the trust FEAT-196 grants.
+   * Behaviour (finding 7): if THIS server drives the session, apply to the live CLI
+   * FIRST, await its word, and persist (sealed, rev+1) ONLY on acceptance — a CLI
+   * rejection persists NOTHING (no durable/live disagreement). With no live bridge,
+   * persist directly (the chosen next-run posture). `expectedRev` is a compare-and-set
+   * so two racing devices converge instead of clobbering.
+   */
+  if (rest[0] === 'sessions' && rest[1] && rest[2] === 'settings' && rest.length === 3 && m === 'POST') {
+    const origin = req.headers.origin as string | undefined;
+    if (origin !== undefined && !originAllowed(origin)) { sendJson(res, 403, { ok: false, error: `forbidden: Origin "${origin}" not allowed` }); return true; }
+    const sid = rest[1];
+    if (!validSessionId(sid)) { sendJson(res, 400, { ok: false, error: 'a valid session id is required' }); return true; }
+    const refusal = requireUserCaller(req, `session settings for ${sid}`, {
+      allowPaired: true,
+      code: 'agent-not-user',
+      agentError: 'changing a session\'s permission mode / model / effort is the USER\'s act — an agent arming its own bypassPermissions is exactly what this gate refuses. Only a localhost user or a paired device may write here.',
+    });
+    if (refusal) { sendJson(res, refusal.status, refusal.body); return true; }
+    let body: Record<string, unknown>;
+    try { body = ((await readBody(req)) ?? {}) as Record<string, unknown>; }
+    catch (err) { sendJson(res, err instanceof HttpError ? err.status : 400, { ok: false, error: (err as Error).message }); return true; }
+    // A PRESENT expectedRev must be a valid integer. A non-integer (e.g. the string
+    // "0") must be REFUSED, never silently dropped to "no compare-and-set" — dropping it
+    // would let a malformed write clobber unconditionally. (Found by independent-verify.)
+    let expectedRev: number | undefined;
+    if (body.expectedRev !== undefined && body.expectedRev !== null) {
+      if (typeof body.expectedRev !== 'number' || !Number.isInteger(body.expectedRev)) {
+        sendJson(res, 400, { ok: false, error: 'expectedRev must be an integer when present', code: 'invalid' }); return true;
+      }
+      expectedRev = body.expectedRev;
+    }
+    const { expectedRev: _drop, ...fields } = body;
+    let patch: ReturnType<typeof validateSessionSettingsPatch>;
+    try { patch = validateSessionSettingsPatch(fields); }
+    catch (err) { sendJson(res, 400, { ok: false, error: (err as Error).message }); return true; }
+
+    // The whole read-rev → apply-live-CLI → persist sequence is serialized per session
+    // so a stale write touches NEITHER the live CLI NOR the record (finding 7 / the
+    // independent-verify finding): the rev pre-check runs BEFORE the CLI apply, and the
+    // lock keeps the rev it read valid through the persist.
+    type SettleOutcome =
+      | { kind: 'stale'; currentRev: number }
+      | { kind: 'cli-refused'; status: number; field?: string; error: string; partialRev?: number; partialRecord?: unknown }
+      | { kind: 'persisted'; w: ReturnType<typeof setSessionSetting>; liveBridge: boolean; applied: Record<string, unknown> };
+    const outcome = await withSessionSettingsLock<SettleOutcome>(sid, async () => {
+      // rev pre-check: reject a stale write before anything observable happens.
+      if (expectedRev !== undefined) {
+        const curRev = getSessionSettings(sid)?.rev ?? 0;
+        if (expectedRev !== curRev) return { kind: 'stale', currentRev: curRev };
+      }
+      // A live bridge on THIS server is asked to apply permissionMode FIRST, and the record
+      // is persisted ONLY on the CLI's acceptance — so the durable record never disagrees
+      // with the running engine. A refusal persists nothing and reports the error. With no
+      // live bridge the chosen mode is persisted as the next-run posture. (BUG-313 as shipped
+      // owns ONLY permissionMode; model/effort are refused at validation — see BUG-314.)
+      const b = bridgeForSession(sid);
+      const applied: Record<string, unknown> = {};
+      let refusal: { field?: string; error: string } | null = null;
+      if (b && typeof patch.permissionMode === 'string') {
+        try {
+          const r = await b.setPermissionMode(patch.permissionMode);
+          if (r.ok) applied.permissionModeAppliesFrom = r.appliesFrom ?? 'now';
+          else refusal = { field: 'permissionMode', error: r.error ?? 'the engine refused the permission-mode change' };
+        } catch (err) {
+          refusal = { error: `the live session did not accept the change: ${(err as Error).message}` };
+        }
+      }
+      // A refusal means the CLI did not switch, so the record must not move either.
+      if (refusal) {
+        return { kind: 'cli-refused', status: 409, field: refusal.field, error: refusal.error };
+      }
+      const w = setSessionSetting(sid, patch, { via: b ? 'user-route-live' : 'user-route', expectedRev });
+      return { kind: 'persisted', w, liveBridge: !!b, applied };
+    });
+
+    if (outcome.kind === 'stale') {
+      sendJson(res, 409, { ok: false, error: `the record changed since it was read (expected rev ${expectedRev}, current ${outcome.currentRev})`, code: 'stale-rev', currentRev: outcome.currentRev });
+      return true;
+    }
+    if (outcome.kind === 'cli-refused') {
+      sendJson(res, outcome.status, {
+        ok: false, error: outcome.error,
+        ...(outcome.field ? { field: outcome.field } : {}),
+        // BUG-313 — when some fields WERE accepted and persisted (record == live) and a
+        // later field refused, report the partial so the caller knows the record is current.
+        ...(outcome.partialRev !== undefined ? { partial: true, rev: outcome.partialRev, record: outcome.partialRecord } : {}),
+      });
+      return true;
+    }
+    const { w, liveBridge, applied } = outcome;
+    if (!w.ok) {
+      const status = w.code === 'stale-rev' ? 409 : w.code === 'invalid' ? 400 : 500;
+      sendJson(res, status, { ok: false, error: w.error, code: w.code, ...(w.currentRev !== undefined ? { currentRev: w.currentRev } : {}) });
+      return true;
+    }
+    // BUG-313 r5 — fan the committed record out to every device viewing this session
+    // (the reported two-devices-open case converges with no reload).
+    publishPermFact(sid);
+    sendJson(res, 200, { ok: true, sessionId: sid, record: w.record, rev: w.rev, liveBridge, ...applied });
+    return true;
+  }
+
   // FEAT-126 — the DECLARED request bindings for a session. Server-owned store,
   // NO status (every status is joined live client-side from board/snapshot). An
   // id this server is not driving is not a 404 — it is an honest empty list.
   if (rest[0] === 'sessions' && rest[1] && rest[2] === 'requests' && rest.length === 3 && m === 'GET') {
     const sid = rest[1];
     const s = getSession(sid) ?? liveSessions().find((x) => x.sdkSessionId === sid) ?? null;
+    // FEAT-126 r9 — resolve bindings by the DURABLE conversation identity, not
+    // only the ephemeral station id. A restart mints a new station id, so a
+    // binding filed before it would be orphaned if we looked up by station id
+    // alone; `listForIds` matches the recorded `sdkSessionId` across the store so
+    // a resumed session still reaches its own requests.
     const ids = [sid, s?.id, s?.sdkSessionId].filter((x): x is string => !!x);
-    const seen = new Set<string>();
-    const list = ids.flatMap((id) => (seen.has(id) ? [] : (seen.add(id), requests.listForSession(id))));
-    sendJson(res, 200, { requests: list });
+    // FEAT-126 r24 — the "not sorted yet" net reads the server-owned typed-SEND
+    // store (requests.ts), which has NO 1,200-entry / 8 MB horizon, instead of the
+    // bounded transcript read r23 used (netUserMessages → readUniformSession, which
+    // went empty again on a real 56 MB / 29k-entry session — r23 cross-provider
+    // verify finding 1). The hot path (agent-bridge recordSend) writes each typed
+    // send O(1); a one-time, size+mtime-cached backfill seeds pre-r24 history from
+    // the FULL transcript (streamed). The transcript dir is derived from the SESSION
+    // the server owns (storeEncodedDir + resumeDirCandidates) — the client no longer
+    // supplies `?dir=` (Item 2): the session owns which store holds its transcript,
+    // so no client value can redirect the read to a sibling project's transcript.
+    // The injected-vs-typed peel stays client-side (netBubbleText), so this ships
+    // the user-text PREVIEW, exactly as r23 (now ≤280 chars/record; FEAT-126 r25).
+    // FEAT-126 r25 (item 1) — the server ships ALL unsorted sends (every typed send
+    // minus whatever the client peels as declared/injected), NEVER a silent slice: the
+    // r24 `.slice(-300)` dropped the oldest sends with no count, so a session with >300
+    // sends showed a truncated net that claimed to be whole. The UI pages the full set
+    // (newest N + a visible total + a "show older" control) — the server's job is to be
+    // COMPLETE and to report what, if anything, write-time pruning dropped (`omitted`).
+    if (s) {
+      const sdkId = s.sdkSessionId ?? sid;
+      const dirs = [...new Set([s.storeEncodedDir, ...resumeDirCandidates(s.project, undefined)])];
+      for (const dir of dirs) {
+        try {
+          const sig = ot.sessionFileSig(dir, sdkId);
+          if (sig && requests.sendBackfillNeeded(sdkId, sig)) {
+            const msgs = ot.streamNetUserMessages(dir, sdkId);
+            requests.applySendBackfill(s.id, s.sdkSessionId ?? null, sdkId, sig, msgs);
+          }
+        } catch { /* backfill is best-effort; the hot path still feeds the store */ }
+      }
+    }
+    const sends = requests.sendsForIdsWithMeta(ids);
+    const userMessages: ot.NetUserMessage[] = sends.records.map((r) => ({ uuid: r.uuid, text: r.text }));
+    // FEAT-126 Questions half — answer bindings ride the same response (the rail
+    // joins question state from them). Both are durable-id resolved.
+    // `userMessagesOmitted` = sends dropped by WRITE-time store pruning (normally 0);
+    // the client adds it to its own "show older" total so the banner never lies.
+    sendJson(res, 200, { requests: requests.listForIds(ids), answers: requests.answersForIds(ids), userMessages, userMessagesOmitted: sends.omitted });
     return true;
   }
 
@@ -4105,7 +4512,14 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
           // FEAT-164 single authority: the identity each live grant was GIVEN for; decideByTarget
           // asks grantCoversTarget(binding, target) before any grant lets a write through.
           const binding = tv ? (tv.repo ?? null) : policy.mode !== 'none' ? reg.gitWriteBindingOf(q.id) : null;
-          return { id: q.id, name: q.name, ...describeRegisteredRepo(q.hostPath), policy, timedGrantLive: !!tv, binding };
+          // FEAT-191 — attach the host-recorded per-ticket branch binding to the CALLING session's
+          // entry when branch mode is active, so decideByTarget/decidePush's branch arm fires. The
+          // store is keyed by the session id the shim sends (ORCHARD_SESSION == declaredSessionId);
+          // the host set it, so it is authoritative (never the agent's claim). The worktree/toplevel
+          // equality check in decideTicketWrite is the real boundary, so a spoofed sessionLabel only
+          // loses branch mode (fails to the no-grant refusal), never escalates.
+          const branchBinding = q.id === grantKey && branchModeActive(policy) ? getBranchBinding(sessionLabel) : null;
+          return { id: q.id, name: q.name, ...describeRegisteredRepo(q.hostPath), policy, timedGrantLive: !!tv, binding, branchBinding };
         });
         const d = decideByTarget({ argv, target: body.target ?? null, sessionProjectId: grantKey, projects });
         refusal = d.refusal; key = d.key; sourceGateRepo = typeof d.gateRepo === 'string' && d.gateRepo ? d.gateRepo : null;
@@ -4136,6 +4550,13 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         refusal = `orchard: git write refused — the target-repo guard could not read the project policies (${(err as Error).message}); failing closed`;
       }
       if (refusal) {
+        // FEAT-191 — best-effort: record a BRANCH-MODE refusal as a guard-metric event (Plan §6
+        // "Guard events: refusals by reason"). The decision was already made above; this never
+        // changes it and never throws. recordBranchRefusal counts ONLY FEAT-191-marked refusals.
+        try {
+          const bb = getBranchBinding(sessionLabel);
+          recordBranchRefusal(eventsPath(ticketBranchStateDir()), { refusal, ticket: bb?.ticket ?? grantKey, lane: sessionLabel, source: 'git-shim-decide' });
+        } catch { /* metric emission is best-effort — never affects the decision */ }
         // BUG-261 — a target-repo-guard refusal (release mode, unregistered target, …) is a
         // host POLICY message that already says what to do; typed so the shim renders it verbatim.
         sendJson(res, 200, { allow: false, reason: refusal, refusalKind: 'policy' });
@@ -4203,6 +4624,167 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       // FEAT-164 r2 — the project the record belongs to (the TARGET's), so the shim confirms it.
       projectKey: key,
     });
+    return true;
+  }
+
+  /*
+   * BUG-268 — the READ-ONLY, on-demand authoritative leak scan.
+   *
+   *   POST /api/git-shim/leak-check  { grantKey, shimAuth, shimBootId? }
+   *     → { ok, verdict:'pass'|'fail'|'error', repo, hits:[{at,token,kind}], waivers, counts }
+   *
+   * Why: a container agent's commit was refused by the host leak gate, but it had
+   * no way to SEE every hit or confirm a fix without attempting a write (the only
+   * host gate path was /decide, which needs the grant machinery and returns a
+   * capped refusal). This route runs the SAME commit-scope scan a commit would
+   * (runLeakCheckForRepoAsync), so the agent — container included — gets the exact
+   * verdict and the FULL listing on demand.
+   *
+   * Security posture (BUG-268 review P2/P3):
+   *  - Authenticated by the SAME host-minted shim secret the decide route uses; a
+   *    caller without it is refused (fail-closed), exactly like /decide.
+   *  - The repo is resolved SOLELY from the authenticated grantKey → the registry's
+   *    hostPath. NO caller-supplied path is read, so this can never be pointed at an
+   *    arbitrary directory to turn it into a token oracle. No registered project /
+   *    host path → refused.
+   *  - NO grant required and NO write performed (this preserves the "confirm my fix"
+   *    use); it is a deliberate, read-only probing oracle, so EVERY call is logged.
+   *  - Returns LABELS ONLY (file:line + the hit label + its kind) — never the matched
+   *    value, never an excerpt, never the private token list.
+   */
+  if (rest[0] === 'git-shim' && rest[1] === 'leak-check' && rest.length === 2 && m === 'POST') {
+    let body: Record<string, unknown>;
+    try { body = ((await readBody(req)) ?? {}) as Record<string, unknown>; }
+    catch { sendJson(res, 200, { ok: false, verdict: 'error', reason: 'git-shim leak-check: unreadable body — failing closed' }); return true; }
+    const grantKey = typeof body.grantKey === 'string' && body.grantKey ? body.grantKey : null;
+    const shimAuth = typeof body.shimAuth === 'string' ? body.shimAuth : null;
+    const shimBootId = typeof body.shimBootId === 'string' ? body.shimBootId : null;
+    if (!isShimSecretValid(shimAuth)) {
+      const stale = shimBootId && shimBootId !== getShimBootId();
+      sendJson(res, 200, {
+        ok: false, verdict: 'error',
+        reason: stale
+          ? 'git-shim leak-check: server restarted; this shim\'s secret is stale — it re-bakes on the session\'s next tool call (BUG-242), then retry'
+          : 'git-shim leak-check: missing or invalid shim secret — failing closed',
+      });
+      return true;
+    }
+    if (!grantKey) { sendJson(res, 200, { ok: false, verdict: 'error', reason: 'git-shim leak-check: grantKey required — failing closed' }); return true; }
+    const p = reg.getProject(grantKey);
+    if (!p || !p.hostPath) { sendJson(res, 200, { ok: false, verdict: 'error', reason: `git-shim leak-check: no registered project / host path for ${grantKey} — failing closed` }); return true; }
+    // BUG-272 — `mode:'push'` returns the PUSH-scope verdict the ARCH-023 pre-push hook
+    // would give for the current branch vs its upstream (so an agent can see and fix what
+    // the user's `git push` will be refused for, BEFORE the user pushes). Labels only, same
+    // read-only/no-grant posture as the commit-scope check.
+    const pushMode = body.mode === 'push';
+    // P3 — EVERY call logged (a read-only probing oracle); labels only, no grant, no write.
+    console.warn(`[orchard] git-shim leak-check (${pushMode ? 'PUSH scope' : 'commit scope'}, read-only, NO grant) for project ${p.id} (${p.name}) at ${p.hostPath} — labels-only verdict returned (BUG-268/BUG-272).`);
+    if (pushMode) {
+      const pr = await runPushLeakCheckForRepoAsync(p.hostPath);
+      sendJson(res, 200, {
+        ok: pr.ok, verdict: pr.verdict, scope: 'push', repo: p.name ?? p.id,
+        reason: pr.reason ?? null, text: pr.text ?? null, range: pr.range ?? null,
+      });
+      return true;
+    }
+    const r = await runLeakCheckForRepoAsync(p.hostPath);
+    sendJson(res, 200, {
+      ok: r.ok, verdict: r.verdict, scope: 'commit', repo: p.name ?? p.id, reason: r.reason ?? null,
+      mode: r.mode ?? null, hits: r.hits, waivers: r.waivers ?? null, counts: r.counts ?? null,
+    });
+    return true;
+  }
+
+  /*
+   * FEAT-191 (C3) — land a verified ticket branch onto LOCAL main as one squash commit.
+   *
+   *   POST /api/ticket-branch/land  { grantKey, ticket, shimAuth?, shimBootId? }  → { ok, result }
+   *
+   * WHO may land (review #8): the USER always (a dashboard caller that passes requireUserCaller); an
+   * AGENT only in a branch-mode project whose grant sets `agentLand: true` (authenticated like the
+   * shim, with the host-minted secret). The route then spawns `scripts/ticket-branch.mjs land`
+   * WITHOUT the agent env marker (ORCHARD_AGENT/ORCHARD_TICKET stripped), so ITS ref writes pass the
+   * reference-transaction hook — an agent could never advance main itself; only this host route can.
+   * The CLI runs every step (reconcile → preconditions → rebase → land-check → squash → raw-object
+   * scan → preflight → ff-only publish → record → cleanup) and journals each step for recovery.
+   */
+  if (rest[0] === 'ticket-branch' && rest[1] === 'land' && rest.length === 2 && m === 'POST') {
+    let body: Record<string, unknown>;
+    try { body = ((await readBody(req)) ?? {}) as Record<string, unknown>; }
+    catch { sendJson(res, 200, { ok: false, reason: 'error', message: 'ticket-branch land: unreadable body — failing closed' }); return true; }
+    const grantKey = typeof body.grantKey === 'string' && body.grantKey ? body.grantKey : null;
+    const ticket = typeof body.ticket === 'string' && body.ticket ? body.ticket : null;
+    if (!grantKey || !ticket) { sendJson(res, 200, { ok: false, reason: 'error', message: 'ticket-branch land: grantKey and ticket required' }); return true; }
+    const p = reg.getProject(grantKey);
+    if (!p || !p.hostPath) { sendJson(res, 200, { ok: false, reason: 'error', message: `ticket-branch land: no registered project / host path for ${grantKey}` }); return true; }
+    // User caller? The dashboard passes requireUserCaller; an agent does not.
+    const notUser = requireUserCaller(req, `land ticket ${ticket}`);
+    const isUser = !notUser;
+    if (!isUser) {
+      // Agent path: authenticate the shim secret AND require the agentLand grant.
+      const shimAuth = typeof body.shimAuth === 'string' ? body.shimAuth : null;
+      if (!isShimSecretValid(shimAuth)) { sendJson(res, 200, { ok: false, reason: 'agent-land-denied', message: 'ticket-branch land: missing or invalid shim secret — failing closed' }); return true; }
+      let policy: ReturnType<typeof reg.gitWritePolicyOf> | null = null;
+      try { policy = reg.gitWritePolicyOf(p.id); } catch { policy = null; }
+      const agentLand = !!(policy && branchModeActive(policy) && (policy as { branchMode?: { agentLand?: boolean } }).branchMode?.agentLand === true);
+      if (!agentLand) { sendJson(res, 200, { ok: false, reason: 'agent-land-denied', message: 'an agent may land only under a branch-mode grant with agentLand:true; this grant does not allow agent landing, so only the user can land' }); return true; }
+    }
+    // Spawn the land CLI WITHOUT the agent env marker (its ref writes must pass the hook).
+    const env: NodeJS.ProcessEnv = { ...process.env, ORCHARD_BOARD_TOOL_ROOT: p.hostPath };
+    delete env.ORCHARD_AGENT; delete env.ORCHARD_TICKET;
+    const args = [path.join(projectRoot(), 'scripts', 'ticket-branch.mjs'), 'land', '--id', ticket, '--repo', p.hostPath];
+    // FEAT-217 r5 — scope the land CLI itself: defaultLandCheck already scopes the
+    // verify SUITE, but the CLI's own node_modules copy + leak-gate scan ran in
+    // the server cgroup. Its own scope caps that whole subtree.
+    const landUnit = `orchard-land-${String(ticket).replace(/[^a-zA-Z0-9:_.-]/g, '-').slice(0, 40)}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const landPlan = agentSpawnArgs(process.execPath, args, { collect: true, unitName: landUnit });
+    const child = spawn(landPlan.command, landPlan.args, { cwd: p.hostPath, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let sout = ''; let serr = '';
+    child.stdout.on('data', (d) => { sout += String(d); });
+    child.stderr.on('data', (d) => { serr += String(d); });
+    const code: number = await new Promise((resolve) => { child.on('close', (c) => resolve(c ?? 1)); });
+    let result: unknown = null;
+    try { const m2 = sout.match(/\{[\s\S]*\}\s*$/); result = m2 ? JSON.parse(m2[0]) : null; } catch { result = null; }
+    sendJson(res, 200, { ok: code === 0, exit: code, result, stdout: sout.slice(-4000), stderr: serr.slice(-2000), by: isUser ? 'user' : 'agent' });
+    return true;
+  }
+
+  /*
+   * FEAT-191 (C3) — the USER-ONLY route that clears a ref-ledger alarm. An unjournalled ref change
+   * raises a Needs-You alarm (ref-ledger detectUnjournalledChange) that BLOCKS land. Only the user
+   * clears it, and "clearing" means the user ACCEPTS the current ref state as the new journaled
+   * baseline: the route appends a fresh snapshot to the journal, so the next detectUnjournalledChange
+   * sees no diff. ARCH-010: there is no second alarm flag — the journal IS the authority land reads.
+   */
+  if (rest[0] === 'ticket-branch' && rest[1] === 'clear-alarm' && rest.length === 2 && m === 'POST') {
+    let body: Record<string, unknown>;
+    try { body = ((await readBody(req)) ?? {}) as Record<string, unknown>; }
+    catch { sendJson(res, 200, { ok: false, message: 'clear-alarm: unreadable body' }); return true; }
+    const grantKey = typeof body.grantKey === 'string' && body.grantKey ? body.grantKey : null;
+    const p = grantKey ? reg.getProject(grantKey) : null;
+    if (!p || !p.hostPath) { sendJson(res, 200, { ok: false, message: 'clear-alarm: no registered project / host path' }); return true; }
+    const notUser = requireUserCaller(req, `clear the ref-ledger alarm for ${grantKey}`);
+    if (notUser) { sendJson(res, notUser.status ?? 403, notUser.body ?? { ok: false, message: 'clear-alarm: only the user clears a ref-ledger alarm' }); return true; }
+    const refLedger = await import('../../scripts/lib/ref-ledger.mjs');
+    const state = ticketBranchStateDir();
+    const journalPath = path.join(state, 'ticket-branch-journal.jsonl');
+    // Detect the outstanding drift BEFORE re-baselining, so the triaged metric event carries the
+    // SAME fingerprint + ticket the detection sites emitted (so computeReport collapses them into
+    // one logical alarm). The current ref state (which the user is ACCEPTING) IS the drifted state,
+    // so its snapshot hash equals the detection fingerprint.
+    const detected = refLedger.detectUnjournalledChange(p.hostPath, { journalPath });
+    const snapshot = detected.snapshot;
+    const rec = refLedger.appendJournal(journalPath, { type: 'user-cleared-alarm', actor: 'user', snapshot });
+    // FEAT-191 — record the user's TRIAGE of the alarm (Plan §6: "each alarm triaged as true or
+    // false"). Default false: clearing ACCEPTS the current ref state as benign (a false positive);
+    // an explicit `triage: true` in the body records a REAL escape (which trips the §7 stop rule).
+    // Best-effort — never breaks the clear.
+    try {
+      const triage = body.triage === true;
+      const fallbackTicket = typeof body.ticket === 'string' && body.ticket ? body.ticket : grantKey!;
+      recordLedgerAlarm(eventsPath(state), { diff: detected.diff, snapshot, fallbackTicket, lane: null, source: 'user-clear', triage });
+    } catch { /* metric emission is best-effort */ }
+    sendJson(res, 200, { ok: true, clearedAt: rec.at, message: 'the current ref state is the new journaled baseline; land is unblocked' });
     return true;
   }
 
@@ -5677,8 +6259,123 @@ function projectForSurvivor(st: HostStatus): ReturnType<typeof reg.getProject> {
   return null;
 }
 
-function releaseSocketSession(session: AgentSession | null, reason: string): void {
+/**
+ * BUG-293 — the session's LIVE permission mode, for a client that is not
+ * attached to its stream (a history-parked tab, or one whose join has not
+ * landed yet). An attached client gets the same facts pushed (effective-config
+ * fans out to every client — FEAT-197); this is the read for everyone else, so
+ * no tab falls back to its own localStorage guess for a session that is running.
+ */
+function livePermissionFacts(b: AgentSession, sdkId?: string): Record<string, unknown> {
+  try {
+    const ec = b.effectiveConfig() as {
+      effective?: { permissionMode?: string; model?: string | null; effort?: string | null };
+      permissionModeSource?: string;
+      permissionModePendingNextTurn?: string;
+    };
+    const mode = ec.effective?.permissionMode;
+    const out: Record<string, unknown> = {};
+    // BUG-313 r7 — carry the server-owned record's monotonic `settingsRev` on the
+    // live-bridge row too. The bridge is the freshest owner of the MODE, but the
+    // client's per-session chokepoint (ingestPermRecord) gates every ingestion on a
+    // strictly-newer rev, so a row WITHOUT a rev was the one hole a late/out-of-order
+    // poll could use to roll a device back. The record is the one rev authority
+    // (applied-then-persisted on every accepted change, same counter the push carries).
+    if (sdkId) {
+      const rec = getSessionSettings(sdkId);
+      if (rec) out.settingsRev = rec.rev;
+    }
+    if (typeof mode === 'string') {
+      out.permissionMode = mode;
+      out.permissionModeSource = ec.permissionModeSource ?? null;
+      if (ec.permissionModePendingNextTurn) out.permissionModePendingNextTurn = ec.permissionModePendingNextTurn;
+    }
+    // BUG-313 — model/effort travel on the same live row so an attached tab paints
+    // the true live values (not just permissionMode). A driving bridge is the
+    // freshest owner; the stored record backfills rows that have no bridge.
+    if (ec.effective && 'model' in ec.effective) out.model = ec.effective.model ?? null;
+    if (ec.effective && 'effort' in ec.effective) out.effort = ec.effective.effort ?? null;
+    return out;
+  } catch { return {}; }
+}
+
+/**
+ * BUG-313 — the server-owned per-session settings for a row that has NO live
+ * bridge on this server (detached, parked, or driven elsewhere). This is the read
+ * that makes a second device (the user's phone) see the TRUE chosen permissionMode/
+ * model/effort for a session it is not attached to — the ARCH-010 fix. A live row
+ * that DOES have a bridge keeps the bridge's fresher facts (this only fills gaps).
+ */
+function storedSessionFacts(sdkId: string): Record<string, unknown> {
+  const rec = getSessionSettings(sdkId);
+  if (!rec) return {};
+  const out: Record<string, unknown> = { settingsRev: rec.rev };
+  if (rec.permissionMode !== undefined) {
+    out.permissionMode = rec.permissionMode;
+    out.permissionModeSource = 'session-record';
+  }
+  if (rec.model !== undefined) out.model = rec.model ?? null;
+  if (rec.effort !== undefined) out.effort = rec.effort ?? null;
+  return out;
+}
+
+/**
+ * BUG-313 — per-session serialization for THE settings writer. The route's critical
+ * section is rev-pre-check → apply to the live CLI (an `await`) → persist (compare-and-set).
+ * The `await` on the CLI yields the event loop, so without this lock two devices writing
+ * the same session could both pass the rev pre-check, both switch the running CLI, and
+ * leave the sealed record disagreeing with the live mode. Serializing per sid makes the
+ * sequence atomic: the second writer re-reads the (now bumped) rev and is rejected stale
+ * BEFORE it touches the CLI. (Found by independent-verify: a stale write returned 409 yet
+ * had already switched the live CLI.) A simple per-key promise queue; the entry is dropped
+ * once it is the tail so the map cannot grow without bound.
+ */
+const sessionSettingsLocks = new Map<string, Promise<unknown>>();
+function withSessionSettingsLock<T>(sid: string, fn: () => Promise<T>): Promise<T> {
+  const prev = sessionSettingsLocks.get(sid) ?? Promise.resolve();
+  const run = prev.then(fn, fn); // run after the previous holder settles, either way
+  const tail = run.then(() => {}, () => {}); // a non-rejecting link so the chain never breaks
+  sessionSettingsLocks.set(sid, tail);
+  void tail.then(() => { if (sessionSettingsLocks.get(sid) === tail) sessionSettingsLocks.delete(sid); });
+  return run;
+}
+
+/**
+ * FEAT-197 — tell EVERY client of `session` that a message was accepted into
+ * it. The sender already shows the bubble (it carries the same uuid, re-stamped
+ * by the ack that precedes this frame on its socket) and skips it; every other
+ * client paints it. Ringed, so a client reconnecting mid-turn replays it.
+ */
+function announceUserTurn(
+  session: AgentSession,
+  turn: { text: string; uuid?: string; attachments?: AttachmentRef[]; queued?: boolean; from?: SenderTag },
+): void {
+  recordSenderTag(session.sdkSessionId, turn.uuid, turn.from); // FEAT-197 — the caption survives a reload
+  try {
+    session.announce({
+      t: 'user-turn', sessionId: session.sdkSessionId ?? null, text: turn.text,
+      // The server's turn clock (BUG-033) — a queued message does not start a turn (review F10).
+      turnStartedAt: turn.queued ? null : (session.turnStartedAt ?? null),
+      ...(turn.uuid ? { uuid: turn.uuid } : {}),
+      ...(turn.attachments?.length ? { attachments: turn.attachments } : {}),
+      ...(turn.queued ? { queued: true } : {}),
+      ...(turn.from ? { from: turn.from } : {}),
+    });
+  } catch { /* a peer that misses it reads the transcript */ }
+}
+
+/**
+ * FEAT-197 — `sink` is the leaving socket's own sink. A session other clients
+ * still hold is left exactly as it is (it is not this socket's to detach or
+ * close); only the LAST client leaving takes the lifecycle path below.
+ */
+function releaseSocketSession(session: AgentSession | null, reason: string, sink?: EventSink): void {
   if (!session || session.closed) return;
+  if (sink) {
+    if (!session.hasSink(sink)) return; // never attached (or already released): not this socket's session to decide
+    if (session.clientCount > 1) { session.detachSink(sink); return; }
+    // The last client: fall through — the lifecycle decision below detaches (or closes) it.
+  }
   // BUG-018: a busy session detaches — an open approval card and the running
   // turn must survive an ordinary "I'm looking at something else now".
   // BUG-157 (round 4): `detach()` now ARMS the close-on-detach fuse on every path
@@ -5877,6 +6574,27 @@ function publishAccountFact(sid: string | null | undefined): void {
   const frame = JSON.stringify({ t: 'session-account', ...accountFactOf(sid) });
   for (const ws of accountFactSockets) {
     try { if (ws.readyState === ws.OPEN) ws.send(frame); } catch { /* a dying socket; its reconnect re-reads */ }
+  }
+}
+
+/*
+ * BUG-313 (round 5) — the per-session permissionMode record's FAN-OUT. The POST
+ * route is the one durable writer; this pushes each successful write to EVERY tab's
+ * socket (the same page-lifetime `accountFactSockets` set session-account uses), so a
+ * second device with the SAME idle session open converges with NO reload. Convergence
+ * is by construction: one write → one push → every viewer. An agent cannot make this
+ * fire for a forged elevation — only the user-gated POST reaches it, and it broadcasts
+ * only the mode already sealed into the record. The client renders the toggle from the
+ * pushed record (a detached tab) or simply agrees (an attached tab, whose effective-
+ * config stays authoritative); the rev keeps every device's next compare-and-set fresh.
+ */
+function publishPermFact(sid: string | null | undefined): void {
+  if (!sid || !validSessionId(sid)) return;
+  const rec = getSessionSettings(sid);
+  if (!rec || typeof rec.permissionMode !== 'string') return;
+  const frame = JSON.stringify({ t: 'session-perm', sessionId: sid, permissionMode: rec.permissionMode, rev: rec.rev });
+  for (const ws of accountFactSockets) {
+    try { if (ws.readyState === ws.OPEN) ws.send(frame); } catch { /* a dying socket; its reconnect re-reads via GET */ }
   }
 }
 
@@ -6318,6 +7036,7 @@ function runNewSessionStart(a: {
   prompt: string;
   attachments?: AttachmentRef[]; // FEAT-177 — first-turn attachments
   firstUuid?: string; // BUG-278 — the first turn's client identity uuid
+  firstFrom?: SenderTag; // FEAT-197 r3 — the first turn's sender; the session records it at init
   instructions?: { templateId: string; enabled: boolean }[];
   overrides?: Parameters<typeof startSession>[0]['overrides'];
   /** BUG-255 r4 — the new session's account pick, its initial binding (never an override). */
@@ -6356,12 +7075,17 @@ function runNewSessionStart(a: {
     firstPrompt: a.prompt,
     firstAttachments: a.attachments, // FEAT-177
     firstUuid: a.firstUuid, // BUG-278
+    ...(a.firstFrom ? { firstFrom: a.firstFrom } : {}), // FEAT-197 r3
     instructions: a.instructions,
     overrides: a.overrides,
     ...(a.initialBinding ? { initialBinding: a.initialBinding } : {}),
     ...(a.continuedFrom ? { continuedFrom: a.continuedFrom } : {}),
     ...(a.handoffMode ? { handoffMode: a.handoffMode } : {}),
     onEvent,
+    // FEAT-197 — `onEvent` wraps the caller's sink; key it by the caller's own, so
+    // that socket's close releases it (found by mutant M2: without this the
+    // creating tab's close released nothing and a last-client close leaked).
+    sinkKey: a.onEvent,
     abandoned: a.abandoned,
     firstPromptHooks: {
       onInit: (sdk) => decide({ kind: 'started', sdkSessionId: sdk }, { kind: 'delivered', via: 'start', startedAs: sdk }),
@@ -6492,7 +7216,7 @@ const outboxWiring: OutboxWiring = {
     };
   },
 
-  async handOver(sid, go, prompt, resume, attachments): Promise<HandOutcome> {
+  async handOver(sid, go, prompt, resume, attachments, uuid): Promise<HandOutcome> {
     if (go.route === 'new') {
       // BUG-253: start a new session with the first message (no tab: it runs detached and closes itself after the turn).
       const project = reg.getProject(resume.projectId);
@@ -6503,9 +7227,13 @@ const outboxWiring: OutboxWiring = {
       catch (err) { return { kind: 'failed', reason: `the settings it was sent with are no longer valid (${(err as Error).message}) — Edit it into a new message instead` }; }
       const instructions = resume.templateIds ? resume.templateIds.map((templateId) => ({ templateId, enabled: true })) : undefined;
       const row = startRowOf(sid);
-      const run = runNewSessionStart({ project, prompt, attachments, instructions, overrides: split.overrides, initialBinding: split.initialBinding, onEvent: () => {}, startRow: row ? { box: sid, ...row } : null, settle: false });
+      // FEAT-197 — the handover holds its OWN sink and releases only that (a full
+      // detach only when it was the last): a client that joined meanwhile keeps its stream.
+      const handSink: EventSink = () => {};
+      // FEAT-197 r3 — Send again keeps the first message's sender (stored on its start row).
+      const run = runNewSessionStart({ project, prompt, attachments, instructions, overrides: split.overrides, initialBinding: split.initialBinding, onEvent: handSink, startRow: row ? { box: sid, id: row.id, attempt: row.attempt } : null, ...(row?.from ? { firstFrom: row.from } : {}), settle: false });
       let startedUuid: string | undefined;
-      try { const sess = await run.session; startedUuid = sess.firstUuid ?? undefined; sess.detach(); } catch { /* the outcome says what happened */ }
+      try { const sess = await run.session; startedUuid = sess.firstUuid ?? undefined; sess.detachSink(handSink); } catch { /* the outcome says what happened */ }
       const out = await run.outcome;
       if (out.kind === 'delivered') console.log(`[orchard] BUG-253: outbox started session ${out.startedAs} with a first message that had not started one (${sid})`);
       // BUG-278 — carry the first turn's minted identity so the outbox-turn bubble is reconcilable.
@@ -6514,7 +7242,7 @@ const outboxWiring: OutboxWiring = {
     if (go.route === 'bridge' || go.route === 'strand') {
       const live = go.ctx as AgentSession;
       let sent: { delivered: boolean; queued: boolean; uuid: string };
-      try { sent = live.send(prompt, attachments); } catch (err) {
+      try { sent = live.send(prompt, attachments, uuid); } catch (err) { // BUG-302 — the row's message identity
         const e = err as Error & { retryable?: boolean; code?: string };
         if (e.code === 'rebuild-hold') return { kind: 'refused', hold: { kind: 'rebuild', text: e.message }, retryMs: 2000 }; // FEAT-175
         if (e.retryable) return { kind: 'refused', hold: { kind: 'adopting', text: e.message }, retryMs: 3000 };
@@ -6524,7 +7252,7 @@ const outboxWiring: OutboxWiring = {
       return { kind: 'delivered', via: go.route, uuid: sent.uuid }; // BUG-278
     }
     if (go.route === 'gated') {
-      const r = await (go.ctx as AgentSession).sendGated(prompt, attachments);
+      const r = await (go.ctx as AgentSession).sendGated(prompt, attachments, uuid); // BUG-302
       if (r.outcome === 'delivered') return { kind: 'delivered', via: 'gated', uuid: r.uuid }; // BUG-278
       if (r.outcome === 'refused') return { kind: 'refused', hold: { kind: 'adopting', text: r.message, ...(r.drain ? { drain: r.drain } : {}) }, retryMs: 3000 };
       return { kind: 'uncertain', reason: `${r.message}` };
@@ -6543,6 +7271,7 @@ const outboxWiring: OutboxWiring = {
     if (!project) return { kind: 'failed', reason: 'its project is no longer registered' };
     resumeStarting.add(sid);
     let lastError: { message?: string; code?: string; needsFork?: unknown } | null = null;
+    const resumeSink: EventSink = (e) => { if (e.t === 'error') lastError = e as typeof lastError; };
     try {
       const enc = resume.encodedDir ?? hist.encodeCwd(project.hostPath);
       if (!(hist.resolveSessionFile(enc, sid) ?? ot.resolveOrchardSessionFile(enc, sid)?.filePath)) {
@@ -6562,14 +7291,15 @@ const outboxWiring: OutboxWiring = {
         project,
         firstPrompt: prompt,
         firstAttachments: attachments, // FEAT-177
+        ...(uuid ? { firstUuid: uuid } : {}), // BUG-302 — the row's message identity
         resumeSessionId: sid,
         resumeEncodedDir: resume.encodedDir ?? undefined,
         instructions,
         overrides,
-        onEvent: (e) => { if (e.t === 'error') lastError = e as typeof lastError; },
+        onEvent: resumeSink,
       });
       const resumedUuid = s.firstUuid ?? undefined; // BUG-278 — the resumed turn's identity
-      s.detach();
+      s.detachSink(resumeSink); // FEAT-197 — only the handover's own sink; full detach when it was the last
       outboxResumeFailures.delete(sid);
       console.log(`[orchard] BUG-217: outbox resumed session ${sid} (no tab driving) to deliver queued messages`);
       return { kind: 'delivered', via: 'resume', uuid: resumedUuid };
@@ -6590,6 +7320,15 @@ const outboxWiring: OutboxWiring = {
     } finally {
       resumeStarting.delete(sid);
     }
+  },
+
+  // BUG-302 — the session's own record of a message identity: the live bridge's HANDED-OVER ids (an id the bridge
+  // reserved for a send its gate or broker refused is not one — reading it as delivered would lose the message),
+  // then the transcript on disk. A uuid is never a substring of anything but itself, so a byte search is exact enough.
+  holdsMessage(sid, resume, uuid) {
+    const running = bridgeForSession(sid);
+    if (running && !running.closed && running.holdsSendUuid(uuid)) return true;
+    return outboxWiring.transcriptHas(sid, resume, uuid, 0);
   },
 
   transcriptHas(sid, resume, needle, from) {
@@ -6619,6 +7358,8 @@ const outboxWiring: OutboxWiring = {
   },
 
   announce(sid, e) {
+    // FEAT-197 — keep the device caption past a reload (keyed by the delivered uuid).
+    if (e.uuid && e.from) recordSenderTag(sid, e.uuid, e.from);
     const running = bridgeForSession(sid);
     running?.announce(e);
   },
@@ -6684,14 +7425,36 @@ const wsKeepalive = WS_PING_MS > 0
     }, WS_PING_MS)
   : null;
 wsKeepalive?.unref();
+/**
+ * FEAT-197 — TEST KNOB, off by default: `CLAUDE_STATION_DISABLE_REPLAY_FASTPATH=1`
+ * makes every reconnect replay request answer `replay-gap`, so a dropped tab
+ * always takes the transcript-recovery path. The fast path (a reconnecting tab
+ * handed exactly the frames it missed from the stream ring — see
+ * CLAUDE_STATION_STREAM_RING in agent-bridge.ts) recovers a still-live session
+ * before the transcript is ever read, which hides the transcript fallback from
+ * suites that exist to test it (verify:bug-278-quiet-turn-reply legs N and P).
+ * Never set it on a real server: a dropped tab then repaints from disk.
+ */
+const REPLAY_FASTPATH_OFF = process.env.CLAUDE_STATION_DISABLE_REPLAY_FASTPATH === '1';
 
-wss.on('connection', (ws: WebSocket) => {
+wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
   // BUG-278 — the keepalive's liveness flag. A `pong` (or a fresh connection)
   // marks the socket live for the next cycle; a missed cycle terminates it.
   const wsLive = ws as WebSocket & { isAlive?: boolean };
   wsLive.isAlive = true;
   ws.on('pong', () => { wsLive.isAlive = true; });
   accountFactSockets.add(ws); // BUG-255 r2 — every tab's socket hears every account-fact change
+  /*
+   * FEAT-197 round 2 — WHO this socket is, decided here, once, by the server.
+   * `connId` names it when its answer settles a card; `sender` tags what it says.
+   * No client field is ever read as identity (an independent verify forged both
+   * `by` and `from` when they were client fields). A browser upgrades `sender`
+   * to its stable per-browser identity with `hello` (a secret key it holds).
+   */
+  const connId = newConnId();
+  const userAgent = req?.headers?.['user-agent'];
+  let sender: SenderTag = senderOf(null, userAgent, connId);
+  let helloDone = false;
   let session: AgentSession | null = null;
   /** BUG-253: the start boxes this socket minted (its tab shows their "starting…" itself while it is open). */
   const startBoxes: string[] = [];
@@ -6789,6 +7552,18 @@ wss.on('connection', (ws: WebSocket) => {
       // (and answered) here, ahead of the session switch.
       if (handleLoginCommand(cmd)) return;
       switch (cmd.type) {
+        case 'hello': {
+          // FEAT-197 round 2 — the browser presents its SECRET key (or has none: one
+          // is minted and handed to this socket only). The public id is its hash.
+          // ONE hello per socket, before it starts/joins anything: a socket's identity
+          // never changes under a session it is already part of.
+          if (helloDone || session || starting) return send({ t: 'error', fatal: false, message: 'hello refused: this socket already has its identity' });
+          helloDone = true;
+          const presented = isBrowserKey(cmd.key) ? cmd.key : null;
+          const key = presented ?? newBrowserKey();
+          sender = senderOf(key, userAgent, connId);
+          return send({ t: 'hello', connId, sender, ...(presented ? {} : { key }) });
+        }
         case 'start': {
           // FEAT-175: the grant rebuild closed this socket's (idle) session — it is resumable, so the socket is free
           // again, exactly as FEAT-160's account switch frees it.
@@ -6943,22 +7718,27 @@ wss.on('connection', (ws: WebSocket) => {
                     : 'another tab is delivering a message into this session right now — your message is queued and sends itself in a moment',
                 });
               }
+              /*
+               * FEAT-197 — a promptless JOIN during another client's confirmed
+               * delivery is still held off (the BUG-191 window is short and the
+               * delivering socket reattaches when it lands), but it is now
+               * TRANSIENT: `retryable` tells the client to try joining again in
+               * a moment instead of settling into read-only for good.
+               */
               return send({
-                t: 'error', code: 'live-elsewhere', fatal: true,
-                message: 'this session is being driven in another tab — a session streams to one tab at a time. Close it there (or send from there) to take it over here; until then you can watch it here read-only.',
+                t: 'error', code: 'live-elsewhere', fatal: true, retryable: true,
+                message: 'another device is delivering a message into this session right now — this tab joins it in a moment.',
               });
             }
             /*
              * BUG-217 round 5 — queued messages for this session go first: the
              * server's outbox says so (it owns the order), and this prompt joins
-             * them. Unless another tab drives the session: then BUG-149's refusal
-             * below answers, exactly as before.
+             * them. FEAT-197: whoever else is attached — there is no longer a
+             * "driven elsewhere" exception (a co-driver joins the session; its
+             * prompt must still not jump the outbox).
              */
-            if (typeof cmd.prompt === 'string' && cmd.prompt.trim() && outboxHasPending(cmd.resumeSessionId)) {
-              const holder = bridgeForSession(cmd.resumeSessionId);
-              if (!holder || holder.detached) {
-                return send({ t: 'error', fatal: false, retryable: true, code: 'outbox-pending', message: OUTBOX_PENDING_MESSAGE });
-              }
+            if (typeof cmd.prompt === 'string' && cmd.prompt.trim() && outboxBlocks(cmd.resumeSessionId)) {
+              return send({ t: 'error', fatal: false, retryable: true, code: 'outbox-pending', message: OUTBOX_PENDING_MESSAGE });
             }
             /*
              * BUG-033 — LIVENESS GATE, before the bridge is treated as live.
@@ -7013,30 +7793,25 @@ wss.on('connection', (ws: WebSocket) => {
               }
             }
             if (running) {
-              if (!running.detached) {
-                /*
-                 * BUG-149 — one driver at a time is STRUCTURAL, not policy, and
-                 * the client's copy has to be able to say so truthfully: the
-                 * bridge holds a SINGLE `#emit` sink and `attach()` REPLACES it
-                 * (see agent-bridge.ts). A second socket taking over would not
-                 * "share" the session — it would silently blind the first tab
-                 * mid-turn, redirecting its reply and its still-open approval
-                 * cards to a window whose user never asked for them. Two drivers
-                 * pushing prompts into one CLI stream is the BUG-022 shape on top
-                 * of that. Reading is unaffected: the transcript on disk is the
-                 * record, so the refused tab genuinely can watch read-only.
-                 *
-                 * `fatal` stays true (an older client's behaviour is unchanged),
-                 * but `code` lets a current client tell this recoverable refusal
-                 * from a dead session and KEEP the user's typed text — before
-                 * BUG-149 this frame reached only console.log and the message
-                 * was dropped on the floor.
-                 */
+              /*
+               * FEAT-197 — a session ATTACHED to another client is no longer
+               * refused (BUG-149's live-elsewhere): the bridge fans every event
+               * out to every attached client, so this socket JOINS the session
+               * as a co-driver instead of blinding the first one. Input order
+               * stays the server's: a busy session holds a message (BUG-159),
+               * and the outbox goes first (checked above).
+               *
+               * A RECONNECTING client names its stream position. It is handed
+               * exactly the frames it missed — or, when the ring no longer holds
+               * them (or it is a different bridge), refused with `replay-gap`
+               * BEFORE anything attaches, so it falls back to the transcript.
+               */
+              // Promptless only: a message-bearing start is a send, not a catch-up.
+              const replayReq = cmd.replay && typeof cmd.replay === 'object' && !(typeof cmd.prompt === 'string' && cmd.prompt.trim()) ? cmd.replay : null;
+              if (replayReq && (REPLAY_FASTPATH_OFF || !running.canReplaySince(replayReq.epoch, replayReq.sinceSeq))) {
                 return send({
-                  t: 'error',
-                  code: 'live-elsewhere',
-                  fatal: true,
-                  message: 'this session is being driven in another tab — a session streams to one tab at a time. Close it there (or send from there) to take it over here; until then you can watch it here read-only.',
+                  t: 'error', code: 'replay-gap', fatal: false,
+                  message: 'this tab missed more of the live stream than the server still holds — re-reading the transcript instead',
                 });
               }
               /*
@@ -7048,10 +7823,18 @@ wss.on('connection', (ws: WebSocket) => {
                */
               const resumeId: string = cmd.resumeSessionId;
               const reattach = (live: AgentSession, ackExtra: Record<string, unknown> = {}) => {
+                // FEAT-197 — decided BEFORE attach, in the same tick as the replay,
+                // so no live frame can land between the missed ones and the new.
+                const replayOk = !!replayReq && !REPLAY_FASTPATH_OFF && live === running && live.canReplaySince(replayReq.epoch, replayReq.sinceSeq);
                 live.attach(send);
                 session = live;
                 send({
                   t: 'ack', of: 'start', reattached: true, busy: live.busy, ...ackExtra,
+                  // FEAT-197 — the shared stream's identity + position, so a client
+                  // that joins on an idle session still has a reconnect baseline.
+                  streamEpoch: live.streamEpoch, streamSeq: live.streamSeq,
+                  clients: live.clientCount,
+                  ...(replayReq ? { replay: { ok: replayOk } } : {}),
                   // BUG-033: the REAL start of the in-flight turn (null when none).
                   // The client must not stamp "now" — a timer counting from when
                   // the tab found out is a fabricated duration.
@@ -7088,14 +7871,30 @@ wss.on('connection', (ws: WebSocket) => {
                  * the handshake) so the user can answer the still-open turn instead
                  * of watching a "still working" session that is blocked forever.
                  */
-                live.replayPending();
+                /*
+                 * FEAT-197 — a reconnecting client gets the frames it missed, in
+                 * order, BEFORE the snapshots below (which then correct anything
+                 * the replayed deltas left stale).
+                 */
+                if (replayOk && replayReq) {
+                  const n = live.replaySince(send, replayReq.sinceSeq);
+                  // The watermark (review F11): the client counts its recovery done
+                  // HERE, and the snapshots below land after it, so current state wins.
+                  send({ t: 'replay-complete', count: n, busy: live.busy, turnStartedAt: live.turnStartedAt, streamSeq: live.streamSeq });
+                }
+                // FEAT-197 (review F7) — the FULL effective config, pending next-turn
+                // mode included, to the joining client: it missed every earlier broadcast.
+                send({ t: 'effective-config', ...live.effectiveConfig() });
+                // FEAT-197 — every snapshot below goes to THIS client only: the
+                // clients already attached hold them, and must not see cards twice.
+                live.replayPending(send);
                 /*
                  * BUG-187 I4 — then the AUTHORITATIVE list of what is still
                  * pending, so a card this tab kept from before a restart (or that
                  * was answered elsewhere) settles as expired instead of re-arming
                  * into nothing. `complete:false` while an adoption is recovering.
                  */
-                live.emitApprovalsSnapshot();
+                live.emitApprovalsSnapshot(send);
                 /*
                  * BUG-020: `replayPending()` only covers open approval/question/
                  * plan cards. A sub-agent (Task tool) keeps running server-side
@@ -7105,7 +7904,7 @@ wss.on('connection', (ws: WebSocket) => {
                  * Replay the session's current agent snapshot so the strip shows
                  * ground truth immediately, not by luck.
                  */
-                live.replayAgents();
+                live.replayAgents(send);
                 /*
                  * ARCH-001 phase 2 / BUG-034 — and the CORRECTING answer right
                  * behind the replay: the server's own running-set snapshot. The
@@ -7115,7 +7914,7 @@ wss.on('connection', (ws: WebSocket) => {
                  * holding rows the server does not believe in is corrected — and
                  * EMPTIED if that is the truth — without a page reload.
                  */
-                live.pushRunningSnapshot(true);
+                live.pushRunningSnapshot(true, send);
               };
               const prompt = typeof cmd.prompt === 'string' && cmd.prompt.trim() ? cmd.prompt : null;
               /*
@@ -7148,7 +7947,8 @@ wss.on('connection', (ws: WebSocket) => {
                 deliveryInFlight.set(sid, token);
                 starting = true;
                 const live = running;
-                void live.sendGated(prompt, undefined, startUuid) // BUG-278
+                // FEAT-197 (review F9) — the resolved attachments ride the delivery; they used to be dropped here.
+                void live.sendGated(prompt, startAttachments.length ? startAttachments : undefined, startUuid) // BUG-278
                   .then((r) => {
                     if (r.outcome === 'refused') return send({ t: 'error', fatal: false, retryable: true, message: r.message, drain: r.drain });
                     if (r.outcome === 'uncertain') return send({ t: 'error', fatal: false, uncertain: true, message: r.message });
@@ -7159,6 +7959,7 @@ wss.on('connection', (ws: WebSocket) => {
                     // BUG-278 — echo the resolved send identity so the client re-stamps its
                     // optimistic first bubble if the server replaced a malformed/duplicate uuid.
                     reattach(live, { promptDelivered: true, uuid: r.uuid });
+                    announceUserTurn(live, { text: prompt, uuid: r.uuid, attachments: startAttachments, from: sender });
                   })
                   .catch((err) => { send({ t: 'error', fatal: false, uncertain: true, message: `the delivery could not be confirmed (${(err as Error).message}) — it is not resent automatically; check the transcript before sending it again` }); })
                   .finally(() => {
@@ -7182,7 +7983,7 @@ wss.on('connection', (ws: WebSocket) => {
                */
               if (prompt && !running.busy) {
                 let sent: { delivered: boolean; queued: boolean; uuid: string };
-                try { sent = running.send(prompt, undefined, startUuid); }
+                try { sent = running.send(prompt, startAttachments.length ? startAttachments : undefined, startUuid); } // FEAT-197 F9
                 catch (err) {
                   reattach(running);
                   const e = err as Error & { retryable?: boolean; code?: string };
@@ -7191,7 +7992,14 @@ wss.on('connection', (ws: WebSocket) => {
                   else send({ t: 'error', message: e.message, fatal: false });
                   return;
                 }
-                reattach(running, startUuid && sent.uuid !== startUuid ? { uuid: sent.uuid } : {});
+                /*
+                 * BUG-302 — say it was DELIVERED. `send` has just opened the turn, so `busy` on this ack is
+                 * true BECAUSE OF this prompt; without `promptDelivered` the tab read "busy, so your prompt was
+                 * not handed over", moved the text into the outbox, and the outbox sent it a second time at the
+                 * pause. (regressed-from: BUG-278 r14, which moved the send ahead of this ack.)
+                 */
+                reattach(running, { promptDelivered: true, ...(startUuid && sent.uuid !== startUuid ? { uuid: sent.uuid } : {}) });
+                announceUserTurn(running, { text: prompt, uuid: sent.uuid, attachments: startAttachments, queued: sent.queued, from: sender });
                 return;
               }
               reattach(running);
@@ -7436,6 +8244,7 @@ wss.on('connection', (ws: WebSocket) => {
                 // pump's Send again re-validates them with the same validator, as the resume route does.
                 overrides: rawWithPick && typeof rawWithPick === 'object' && !Array.isArray(rawWithPick) ? rawWithPick as Record<string, unknown> : null,
                 templateIds: Array.isArray(cmd.templateIds) ? cmd.templateIds.filter((x): x is string => typeof x === 'string') : null,
+                from: sender, // FEAT-197 r3 — Send again keeps the caption
               }, { watched: true });
               startBoxes.push(startRow.box);
             } catch (err) {
@@ -7451,6 +8260,7 @@ wss.on('connection', (ws: WebSocket) => {
               project, prompt: cmd.prompt, attachments: startAttachments, instructions, overrides, initialBinding, onEvent: send,
               ...(continuation ? { continuedFrom: continuation, handoffMode } : {}), // FEAT-120
               firstUuid: startUuid, // BUG-278
+              firstFrom: sender, // FEAT-197 r3 — tagged by the session at init, when its id exists
               // FEAT-175: a start waiting for a git-grant container rebuild is dropped before admission if this socket closes.
               abandoned: () => closedEarly,
               startRow, settle: true,
@@ -7460,6 +8270,8 @@ wss.on('connection', (ws: WebSocket) => {
               firstPrompt: cmd.prompt,
               firstAttachments: startAttachments, // FEAT-177
               firstUuid: startUuid, // BUG-278
+              // FEAT-197 r3 — a fork's / prompt-bearing resume's first turn, tagged by the session at init.
+              ...((typeof cmd.prompt === 'string' && cmd.prompt.trim()) || startAttachments.length ? { firstFrom: sender } : {}),
               resumeSessionId: cmd.resumeSessionId,
               fork: cmd.fork,
               resumeEncodedDir: cmd.resumeEncodedDir,
@@ -7474,6 +8286,10 @@ wss.on('connection', (ws: WebSocket) => {
             .then((s) => {
               starting = false;
               if (closedEarly) {
+                // FEAT-197 — another client that joined meanwhile keeps the session:
+                // this socket releases only its own sink (none can today — registration
+                // and this continuation share one macrotask — but never close under a peer).
+                if (s.clientCount > 1 && s.hasSink(send)) { s.detachSink(send); return; }
                 void s.close('socket closed during start').catch(() => {});
                 return;
               }
@@ -7591,9 +8407,13 @@ wss.on('connection', (ws: WebSocket) => {
             }
             const token = Symbol('delivery');
             if (sid) deliveryInFlight.set(sid, token);
+            const gatedSession = session;
             void session.sendGated(cmd.prompt, sendAttachments, clientUuid)
               .then((r) => {
-                if (r.outcome === 'delivered') return send({ t: 'ack', of: 'send', delivered: true, queued: false, sendId, uuid: r.uuid });
+                if (r.outcome === 'delivered') {
+                  send({ t: 'ack', of: 'send', delivered: true, queued: false, sendId, uuid: r.uuid });
+                  return announceUserTurn(gatedSession, { text: cmd.prompt, uuid: r.uuid, attachments: sendAttachments, from: sender });
+                }
                 if (r.outcome === 'refused') return send({ t: 'error', fatal: false, retryable: true, of: 'send', sendId, message: r.message, drain: r.drain });
                 return send({ t: 'error', fatal: false, uncertain: true, of: 'send', sendId, message: r.message });
               })
@@ -7609,7 +8429,10 @@ wss.on('connection', (ws: WebSocket) => {
             if (e.retryable) return send({ t: 'error', fatal: false, retryable: true, of: 'send', sendId, message: e.message, drain: e.drain as never, ...(e.code === 'rebuild-hold' ? { code: 'rebuild-hold' as const } : {}) });
             throw err;
           }
-          return send({ t: 'ack', of: 'send', delivered: sent.delivered, queued: sent.queued, sendId, uuid: sent.uuid });
+          send({ t: 'ack', of: 'send', delivered: sent.delivered, queued: sent.queued, sendId, uuid: sent.uuid });
+          // FEAT-197 — every other client of this session shows the message too (after the ack, so the sender's bubble already carries the resolved uuid).
+          if (sent.delivered || sent.queued) announceUserTurn(session, { text: cmd.prompt, uuid: sent.uuid, attachments: sendAttachments, queued: sent.queued, from: sender });
+          return;
         }
         case 'interrupt':
           if (!session) return send({ t: 'error', message: 'no session on this socket', fatal: false });
@@ -7632,7 +8455,8 @@ wss.on('connection', (ws: WebSocket) => {
           // 2026-10-13 — read BEFORE answering: an answer to a card the deadline already
           // refused is recorded as a late-answer incident and the client is told why.
           const late = session.wasRefusedForNoAnswer(cmd.requestId, 'approval');
-          const ok = session.answerApproval(cmd.requestId, cmd.allow, cmd.message);
+          // FEAT-197 round 2 — the answerer is THIS socket (`connId`), never a client field.
+          const ok = session.answerApproval(cmd.requestId, cmd.allow, cmd.message, connId);
           return send({ t: 'ack', of: 'approval-response', requestId: cmd.requestId, matched: ok, allow: cmd.allow, ...(late ? { refusedForNoAnswer: true } : {}) });
         }
         case 'question-response': {
@@ -7646,7 +8470,7 @@ wss.on('connection', (ws: WebSocket) => {
            * without me" pass — the UI must not show "answered" for the latter.
            */
           const lateQ = session.wasRefusedForNoAnswer(cmd.requestId, 'question');
-          const r = session.answerQuestion(cmd.requestId, cmd.answers);
+          const r = session.answerQuestion(cmd.requestId, cmd.answers, connId);
           return send({
             t: 'ack',
             of: 'question-response',
@@ -7659,7 +8483,7 @@ wss.on('connection', (ws: WebSocket) => {
         case 'plan-response': {
           if (!session) return send({ t: 'error', message: 'no session on this socket', fatal: false });
           const lateP = session.wasRefusedForNoAnswer(cmd.requestId, 'plan');
-          const ok = session.answerPlan(cmd.requestId, cmd.approved, cmd.message);
+          const ok = session.answerPlan(cmd.requestId, cmd.approved, cmd.message, connId);
           return send({
             t: 'ack',
             of: 'plan-response',
@@ -7670,23 +8494,23 @@ wss.on('connection', (ws: WebSocket) => {
           });
         }
         case 'set-permission-mode': {
-          if (!session) {
-            // Honest and specific: nothing to change, and the caller should use
-            // start.overrides instead of assuming this silently queued.
-            return send({
-              t: 'ack', of: 'set-permission-mode', requestId: cmd.requestId, mode: cmd.mode, ok: false,
-              error: 'no live session on this socket — set permissionMode in start.overrides instead',
-            });
-          }
-          void session
-            .setPermissionMode(cmd.mode)
-            .then((r) =>
-              send({ t: 'ack', of: 'set-permission-mode', requestId: cmd.requestId, mode: r.mode, ok: r.ok, error: r.error, appliesFrom: r.appliesFrom }),
-            )
-            .catch((err: Error) =>
-              send({ t: 'ack', of: 'set-permission-mode', requestId: cmd.requestId, mode: cmd.mode, ok: false, error: err.message }),
-            );
-          return;
+          /*
+           * BUG-313 — a BORN session's permissionMode has ONE owner: the sealed record,
+           * written only through the user-gated POST /api/sessions/:id/settings route
+           * (which applies it to the live CLI AND persists atomically). This legacy WS op
+           * changed the live CLI WITHOUT touching the record, so a stale tab (one loaded
+           * before this change) that still sent it drove the live mode and the record out
+           * of sync — the record then re-armed the OLD mode on the next resume (the exact
+           * reported symptom, via the drift path). The current client no longer sends this
+           * op; refuse it so it can never be a second, un-gated, un-provenanced writer of
+           * the live mode. Pre-start arming still rides start.overrides (no session yet).
+           */
+          return send({
+            t: 'ack', of: 'set-permission-mode', requestId: cmd.requestId, mode: cmd.mode, ok: false,
+            error: session
+              ? 'permissionMode is owned by the per-session settings record — change it through POST /api/sessions/:id/settings, not this socket'
+              : 'no live session on this socket — set permissionMode in start.overrides instead',
+          });
         }
         case 'set-model': {
           if (!session) {
@@ -7903,7 +8727,7 @@ wss.on('connection', (ws: WebSocket) => {
                 let processNote: string;
                 if (!live.closed) {
                   if (heldBySocket && !closedEarly && session === null) session = live;
-                  else if (heldBySocket) releaseSocketSession(live, 'socket closed');
+                  else if (heldBySocket) releaseSocketSession(live, 'socket closed', send);
                   processNote = 'the session keeps running on its current account';
                 } else {
                   try { live.reapAfterFailedClose(); } catch (rerr) { console.error(`[orchard] BUG-255: reap after a failed account-switch stop failed: ${(rerr as Error).message}`); }
@@ -7949,7 +8773,7 @@ wss.on('connection', (ws: WebSocket) => {
             send({
               t: 'session-appended',
               sessionId: batch.sessionId, dir: batch.dir,
-              messages: batch.messages, bytesRead: batch.bytesRead,
+              messages: attachSenderTags(String(batch.sessionId ?? cmd.sessionId), batch.messages), bytesRead: batch.bytesRead, // FEAT-197 r4
               fileBytes: batch.fileBytes, resynced: batch.resynced,
             });
           });
@@ -7988,7 +8812,7 @@ wss.on('connection', (ws: WebSocket) => {
           // injected turn keeps running in the survivor; any later approval it
           // raises takes the bounded deny (nobody is attached to answer).
           if (delivery) { delivery.attachClient(null); delivery = null; }
-          releaseSocketSession(session, 'client closed');
+          releaseSocketSession(session, 'client closed', send);
           session = null;
           return send({ t: 'ack', of: 'close' });
         default:
@@ -8027,7 +8851,7 @@ wss.on('connection', (ws: WebSocket) => {
     // socket re-attaches). An idle session closes as before: resume recreates
     // it cheaply, and keeping idle CLIs alive would just leak processes —
     // UNLESS live background work outlives the turn (BUG-043).
-    releaseSocketSession(session, 'socket closed');
+    releaseSocketSession(session, 'socket closed', send);
     session = null;
   });
 });
@@ -8165,7 +8989,7 @@ void (async () => {
 // BUG-217 round 5: load every session's outbox and start delivering — a row
 // queued before this boot goes by itself, whether or not any tab ever opens.
 startOutbox(outboxWiring);
-grantRebuild.start(); // FEAT-175
+grantRebuild.start(); // FEAT-175 — BUG-297 round 6: no boot identity settle needed (fs identity is fresh per read)
 // FEAT-200 — read container-access request files and deliver decided requests' resume messages. Level-based:
 // each pass looks at the files and records as they are; a missed pass is just the next one.
 {
@@ -8277,10 +9101,31 @@ server.listen(PORT, HOST, () => {
         console.log(`[orchard] lane ledger reconciled: ${laneRecon.checked} non-terminal record(s) — ${laneRecon.adopted} adopted, ${laneRecon.cut} cut, ${laneRecon.leftRunning} left to a live owner; ${laneRecon.groupsClosedByDeadline} group(s) closed by a passed deadline`);
         for (const d of laneRecon.details) console.log(`[orchard]   ${d}`);
       }
+      // FEAT-191 Phase 5 — eagerly re-establish branch-mode session bindings from the durable store
+      // at boot (next to the lane-ledger reconcile), so a restart-orphaned branch-mode lane has its
+      // ORCHARD_AGENT/ORCHARD_TICKET markers back WITHOUT waiting for its first git tool call to
+      // lazily resolve one. Each entry is validated against gitbin ground truth; a stale/forged
+      // entry is dropped, not restored. Best-effort: never blocks boot.
+      try {
+        const lb = loadPersistedBindings();
+        if (lb.restored.length || lb.dropped.length) {
+          console.log(`[orchard] FEAT-191 branch bindings re-established at boot: ${lb.restored.length} restored${lb.restored.length ? ` (${lb.restored.slice(0, 6).join(', ')}${lb.restored.length > 6 ? '…' : ''})` : ''}, ${lb.dropped.length} dropped as stale`);
+        }
+      } catch (err) {
+        console.warn(`[orchard] FEAT-191 branch-binding reload skipped (server unaffected): ${(err as Error).message}`);
+      }
     } catch (err) {
       console.warn(`[orchard] lane ledger reconciliation failed (server unaffected): ${(err as Error).message}`);
     }
   })();
+  /*
+   * FEAT-191 IV r1 finding 8 — Plan §2 step 6: an interrupted land (a journal entry with no `done`) is
+   * reconciled "on server start, and before any land". The land CLI does the before-land half; this is
+   * the SERVER-START half. Deferred off the boot path (setImmediate) and best-effort: it never blocks
+   * startup and never throws into it. Only branch-mode projects; the journal is the global
+   * ticket-branch journal (ticketBranchStateDir), the same file the land CLI reconciles.
+   */
+  setImmediate(() => { void reconcileBranchLandsAtBoot(); });
   /*
    * FEAT-108 round 2 — durable trail of PERMITTED agent git writes. The store's
    * ledger is memory-only (cleared on restart, fail-closed); this appends each

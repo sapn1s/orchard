@@ -13,7 +13,7 @@
   "owner": "unassigned",
   "work_state": "open",
   "human_action": "none",
-  "updated": "2026-08-27",
+  "updated": "2026-11-11",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -27,7 +27,110 @@
   "code_refs": [],
   "related": [],
   "recurrence_evidence": [],
-  "verification": [],
+  "verification": [
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "0a58170e-900a-4197-890f-e2dbd8630f4a",
+      "verdict": "broken",
+      "raw_verdict": "broken",
+      "verdict_on": "2026-09-29",
+      "harness": "scripts/independent-verify.mjs",
+      "line_sha256": "5e9b15ffc745abe1b0fa5c38b042504a2ee7e57ceb180eb0864b71c70d08cd58",
+      "origin": "legacy-prose-freeze"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "1791f15b-5377-4fc1-a4eb-a44b409dad02",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T11:55:32.713Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "3997670fb9eb5366526af29f4a22fffcb36c550f48b57efd9ab0f41b3b403cdc",
+      "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "62aa3ef6-ece7-43b2-ac52-5e747c4edfae",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T12:51:06.542Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "765d8d0e341f6dcf2a94e77d8f41b06b8d9f66dc9699da79935a1eeff0639572",
+      "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "openai",
+      "model": null,
+      "run_id": "01a1cb7d-cf7c-7fc0-801d-6636b72e4242",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T16:47:44.062Z",
+      "author": "dispatch openai",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "be6c4b9457ff414a49241795fefffb16956950a3b4b343b7da871b7dd87aa4f4",
+      "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "openai",
+      "model": null,
+      "run_id": "5156f825-7306-4968-8d11-5182e225d54b",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T18:38:49.739Z",
+      "author": "dispatch openai",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "2885871431edf924be1579386131c26b5d7d6cd988e5a37b15fa5c0f53d0e69f",
+      "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "09a3c158-b12f-49b0-82eb-3d985b15bed9",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T20:52:57.803Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "d6bbda63a083d698180d5337562f2b2e9f7a92ea1a2c948d0494799f93ed14cf",
+      "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "51847cea-cbba-4d2a-b140-8acb8a46aa80",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T21:57:57.425Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "add3694ff459821b1e690e11721046079c6ea1b2b2f971dbbb8edae6008ab032",
+      "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "2831ee8d-5300-4285-964f-1a5e5bba1f99",
+      "verdict": "broken",
+      "verdict_on": "2026-11-11",
+      "recorded_at": "2026-11-11T22:38:11.621Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "e3ebe07ca71445de814eaa696aaef01a7be34e9cb5a850c39362c2a32b72b221",
+      "verify_mode": "mixed-state"
+    }
+  ],
   "verification_class": "fix",
   "body_slots": {
     "Diagnosis": false,
@@ -226,3 +329,361 @@ Discriminator settled (server-side, BUG-157 regression) with live reproductions.
 - **Files that WOULD change: `src/server/liveness.ts`, `src/server/agent-bridge.ts` (patch in `~/scratch/bug159v/round5-fix.patch`; NOT applied to the working tree — collision).** Harnesses (outside the repo): `~/scratch/bug159v/verify-r5-interject.mjs`, `~/scratch/bug159v/verify-r5-f2-container-reap-unit.ts`. This Activity-log entry (append-only) is the only in-repo change from this lane.
 
 - **regressed-from:** BUG-157 round 1 (the self-woken `busy` this gate exists to tame). **Independent clean-room pass WARRANTED** (session-lifecycle, ARCH-001 authority, regression-prone): after the patch is applied, confirm both findings must-FAIL on a freshly-materialised clean HEAD without the patch and PASS with it, and re-run `verify-liveness-conformance` + `verify-zombie-busy` (the latter was untested by round-1 verify) + the direct-path `verify-r3-direct.mjs`.
+
+### 2026-11-11 — fix lane (round 6, class=fix) — NEW incident: a turn ending on an API-error frame pins the broker "working" forever
+
+- **Verdict: hypothesis CONFIRMED and FIXED. A NEW root cause, in a DIFFERENT file from rounds 1–5 (`src/server/session-host.mjs`, the broker/host layer — not `liveness.ts`/`agent-bridge.ts`). The broker's `midTurn` was ONE-SIDED: opened by any foreground frame, closed ONLY by a `result`. A turn that ends on an API-error frame emits NO `result`, so `midTurn` stayed true forever, the server derived `busy:true` (index.ts snapshot), and the session read "working" with a blocked composer until a service restart.**
+
+- **Root cause — `src/server/session-host.mjs`, `onStreamJsonLine` turn-boundary chain (the `else` catch-all at the old line 503).** A foreground `assistant` frame the SDK emits when the turn errors out at the API (top-level `error: SDKAssistantMessageError` — `authentication_failed`, `rate_limit`, `overloaded`, …; the transcript form also carries `isApiErrorMessage:true`) is turn-terminal but was NOT recognised: it fell to `else → state.midTurn = true` and nothing cleared it. Confirmed against the REAL live transcript `c8d394b5-…`: its final frame (2026-11-11T10:29:27Z) is exactly this — `error:"authentication_failed", isApiErrorMessage:true, model:"<synthetic>"`, no `result` after. Measured across that whole transcript: **69 terminal error frames (`authentication_failed` + `rate_limit`), every one carrying BOTH fields; 2001 normal assistant frames, every one with `error` ABSENT** — a clean discriminator, zero false positives. The earlier 68 errors recovered (a later turn's `result` cleared `midTurn`); the 69th stuck because no further turn came.
+
+- **Fix (ONE file, structural, UNSTAGED for the user): `src/server/session-host.mjs`.** The turn-end branch now fires on BOTH terminal signals the CLI can emit — `m.type === 'result' || isForegroundTurnError(m)` — where `isForegroundTurnError(m) = m.type === 'assistant' && (m.isApiErrorMessage === true || typeof m.error === 'string')`. It reuses the identical close (`midTurn=false`, clear `midTurnCommitWaitSince`, release a pending reap's drain commit). This is turn-end **by construction** for ANY surfaced API error, not a special case for auth. Background-lane error frames carry `parent_tool_use_id` and are caught by the pre-existing `isBackgroundLaneFrame` guard first, so a sub-agent's API error never closes the foreground turn. `api_retry` is a `type:'system'` frame (not an assistant error) and is untouched — a retried turn still reads busy.
+
+- **Must-FAIL + anti-regression — REAL code path, REAL frame. `scripts/verify-bug159-autherror-strand.mjs` (new, in-repo regression guard).** Each scenario boots the ACTUAL broker (`session-host.mjs`) as a subprocess with a fake CLI on the `command` seam (no model/account/network; free socket, OS tmp, killed by pid) and reads the broker's own status file. Fixture [1] is the live incident's exact tail (`init → content → the real auth-error frame`, no result).
+  - **must-FAIL (fix reverted in place, then restored byte-for-byte):** `[1] midTurn=true` (stuck, `midTurnSince` set — the phantom), `[2] rate_limit` also stuck. `3 CHECK(S) FAILED`.
+  - **PASS (HEAD + fix):** `[1]` auth-error → `midTurn=false, midTurnSince=null`; `[2]` rate_limit → `false`; `[3]` normal `result` still closes; `[4]` NON-VACUITY — a content frame with no result still reads `midTurn=true` (close is not over-eager); `[5]` a BACKGROUND-lane error frame leaves the foreground turn busy. `ALL PASS`. Command: `node scripts/verify-bug159-autherror-strand.mjs`.
+- **Gate:** `npm run gate` → **PASS (exit 0)** (leak-gate + typecheck).
+- **Not run (environmental, NOT my change):** `verify-bug-074-ghost-drain` and the other session-host suites seed a REAL haiku turn ("seed turn never started" in this lane — no reachable model), so they could not run here; flag for the independent pass. My change is covered by the real-broker subprocess test above plus scenarios [3]/[4]/[5] as its anti-regression.
+
+- **LIVE instance `c8d394b5` (host `h-mvnxe6jt-c9ib1z`, broker pid 3183391 / CLI 3183399) — remedy WITHOUT restart, WITHOUT losing history, WITHOUT touching `bmitccj6s`.** Read from ground truth (host status + `ps`): both processes alive on the OLD (pre-fix) code; `state:draining` but `acceptingInput:true`, `stdinEnded` unset — **the CLI's stdin is still OPEN**; the drain is parked because `backgroundLive:1` (the BUG-044 lifetime gate holds EOF while `bmitccj6s` lives), so nothing EOFs the CLI. The CLI is `--resume=c8d394b5` (full transcript history). The code fix does NOT reach this host (it runs old code), and a service restart would respawn the broker and so KILL `bmitccj6s` — do NOT restart; it is neither needed nor safe here.
+  - **What unsticks it:** the OLD broker still clears `midTurn` on a real `result`. The user has re-authenticated, so delivering ONE message to the still-open stdin runs a real turn whose `result` self-heals the stuck `midTurn`. The server's shipped hold-not-throw send (`agent-bridge.ts:2460`, a busy `send()` pushes the text into the runtime InputQueue at send time → the broker socket → the CLI stdin, `{delivered:true, queued:true}`) is exactly that path — it works WHILE `busy:true`, so the blocked composer is bypassed via the session's send/interject (force-send) affordance. There is no live foreground turn to interrupt (it errored 3h ago) and a foreground interrupt does not stop a `run_in_background` task, so this does not disturb `bmitccj6s`. Once that turn's `result` lands, `midTurn→false`, "working" clears, the composer unblocks, history intact.
+  - **Not executed by this lane** (it is the user's real session; a send consumes their input — the user/orchestrator performs it). Preconditions verified from ground truth; the Part-A send path is shipped at HEAD but was not driven against this specific `draining`+`responder:none` host.
+
+- **regressed-from:** the one-sided `midTurn` (opened by frames, closed only by `result`) predates the liveness work of rounds 1–5; BUG-187 H9 refined the `else`/`system` handling of this same chain but never added the error-frame close. Not a regression from a BUG-159 round — a pre-existing gap the same ticket's "a turn that ends without a terminal signal sticks busy" theme now closes for the broker layer.
+
+- **Independent clean-room pass WARRANTED** (session-lifecycle, broker turn-boundary, high-stakes): confirm `verify-bug159-autherror-strand.mjs` must-FAILs on a freshly-materialised clean HEAD without the one-line fix and PASSes with it, and run the real-haiku session-host suites (`verify-bug-074`, `verify-bug-044`, `verify-bug-187`, `verify-feat-065-delivery`) to completion in an environment with a reachable model.
+
+- **Files changed: `src/server/session-host.mjs` (fix, UNSTAGED), `scripts/verify-bug159-autherror-strand.mjs` (new regression test, UNSTAGED).** This Activity-log entry (append-only) is the only ticket change.
+
+### 2026-11-11 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 1791f15b-5377-4fc1-a4eb-a44b409dad02 — VERDICT: BROKEN — mixed-state candidate 3997670fb9eb. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-11 — design-review + fix lane (round 7, class=plan+review) — VERDICT: round 6's premise REFUTED; REDESIGNED (turn end = CLI-emitted signals only)
+- **Hypothesis settled from evidence — API-error frames are NOT always terminal, and terminal ones DO get a `result`.**
+  - *Transcripts (source: all 1821 main transcripts under `~/.claude/projects` carrying an API-error frame; scanner `/tmp/b159r7/scan2.mjs`):* 2072 foreground error frames. Followed by more foreground assistant/tool frames in the SAME turn: **4** (server_error "mid-response" ×2 on 2.1.220/2.1.261; invalid_request ×2 on 2.1.158). Otherwise turn-end marker 23, next user/meta input 259, EOF 1786. By kind: rate_limit 1995, authentication_failed 44, server_error 16, invalid_request 8, model_not_found 6, unknown 2, oauth_org_not_allowed 1. Transcripts never record `result`, so they cannot show whether one followed. Round 6 inferred "no result" from them.
+  - *Real CLI stdout (source: the broker's own binary, 2.1.281, broker flags, local fake Messages API; driver `/tmp/b159r7/cli/drive.mjs`; captures `/tmp/b159cli-*/frames.json`):* a `result` (is_error:true) follows the error frame within 1–2 ms in **every** terminal case driven: api-key 401, OAuth-token 401, expired stored OAuth (the live incident's exact text "Failed to authenticate: OAuth session expired and could not be refreshed"), and 429. A mid-stream server error after a yielded tool_use is **non-terminal**: the tool runs, the turn continues, and `result` comes at the end. Under round-6 logic that turn reads busy `-B-B-`, which is the verifier's window on real frames. The CLI code confirms it: a partial response is finalized with stop_reason tool_use, and the loop continues. A `max_output_tokens` error frame with a continue path also exists.
+  - *Broker stdout log:* none exists. The live stdout cannot be recovered.
+  - *Live session:* the CLI's own registry (`claude-accounts/5a23…/sessions/3183399.json`) reads `status:"idle"` at 10:29:27.382. The broker set `midTurn` true at .383. Whether that session got no `result`, or got one and a later frame re-opened the turn, cannot be told from the evidence.
+- **Disposition: REDESIGN.** (1) RESCOPE loses because non-terminal error frames occur in real transcripts and on real stdout. (3) KEEP PATCHING loses because it needs a case list (error kind × open tool_use × max-tokens recovery), and it still would not cover the live strand, whose terminal error got its `result`.
+  - **Turn END** is now one of two signals the CLI itself emits: `result`, or `system/session_state_changed` state `idle`. The broker spawns the CLI with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`. Measured on 2.1.281: `idle` comes right after the result, including with a live background bash. With a background AGENT it comes late (BUG-187 A17), so `running` never opens a turn.
+  - An API-error frame is ordinary turn activity.
+  - **Turn OPEN** is an allow-list: assistant, user, stream_event, tool_progress. It is not a catch-all, so rate_limit_event, auth_status, prompt_suggestion and unknown types can never re-pin busy.
+  - New field `midTurnOpenedBy` in the status file.
+- **Critique.** OpenAI's quota was spent (dispatch failed `[quota-window]`), so one Claude Plan subagent served as critic. Verdict: SOUND-WITH-CHANGES. Adopted: (A) an idle gate: after `idle`, an activity frame cannot open a turn until `running`. This covers the live re-opener whatever it was; the real woken turn emits `running` first, which test H2 pins. (B) `midTurnOpenedBy`. Recorded, NOT done: (C) `system/init` force-closing at every turn start, plus system-only stretches (api_retry backoff, hooks) reading not-busy. Both predate this change; a separate ticket is needed.
+- **Files:**
+  - `src/server/session-host.mjs` (round-6 close reverted, redesign applied).
+  - `scripts/verify-bug159-turn-end.mjs` (new; replaces round 6's `scripts/verify-bug159-autherror-strand.mjs`, which asserted the refuted premise and was deleted).
+  - `scripts/fixtures/bug-159/real-cli-2.1.281-frames.json` (real stdout frames).
+- **Verification:**
+  - `node scripts/verify-bug159-turn-end.mjs` → **17/17 PASS**. It polls the status file every 5 ms, so a transient window would be seen.
+  - Must-FAIL: a synthesized round-6 broker (HEAD plus the round-6 hunk) passes 10/17 and fails 7, including [A]/[A2] `-B-B-`. HEAD passes 11/17 and fails 6. Command: `B159_HOST=/tmp/b159r7/room/{r6,head}/session-host.mjs node scripts/verify-bug159-turn-end.mjs`.
+  - C/C2/D/H are SYNTHETIC ORDERINGS of real frames, and are labelled so.
+  - `verify-bug-187-responderless-cli` (fake arms) 104/104. `verify-feat-064-drain-truth` broker sections S1–S2 8/8; S3 FATAL at session start (memory symlink ENOENT, environmental).
+  - `verify-bug-072` FATAL at the same start step (environmental).
+  - `npm run gate` exit 0.
+- **Live session `c8d394b5` — "send one message" is NOT supported by code.**
+  - Its host runs the old broker, has `responder:none`, and is a draining survivor.
+  - Delivery into a survivor requires `midTurn===false` (`survivorAdmits`, `src/server/survivor-delivery.ts:110`), and forced rows go through the same gate.
+  - The only busy-send UI is the queued row's **"Interrupt & send"** button (`public/app.js:15680` → `forceSend` → outbox `interrupt:true`). Its server side (`index.ts:6948`) interrupts only an attached in-process bridge that is busy, and returns null when there is none.
+  - So by code reading, neither Send nor Interrupt & send reaches this host while `midTurn` is stuck. Not driven live.
+  - Non-destructive exit: the broker commits its drain when background task `bmitccj6s` ends. The next send then resumes the session.
+  - Ending it sooner (stop that task, or restart) kills `bmitccj6s`. That is the user's decision.
+- **Could not test:** the live stdout of the incident (no log exists); a background-AGENT lane with an error turn on the real CLI; container sessions (they do not use this broker); the UI path against the live host; the real-haiku suites (074/044/065).
+- **regressed-from:** BUG-159 round 6. Its fix rested on a premise inferred from transcripts, which never record `result`. Session-lifecycle, high-stakes: an **independent clean-room verify is warranted**.
+
+### 2026-11-11 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 62aa3ef6-ece7-43b2-ac52-5e747c4edfae — VERDICT: BROKEN — mixed-state candidate 765d8d0e341f. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-11 — independent verify lane
+- **round 7 verify, class=verify:** VERDICT: BROKEN (VALID, manifest-backed). dispatch anthropic run 62aa3ef6-ece7-43b2-ac52-5e747c4edfae (openai quota-window → same-room anthropic fallback; author anthropic too → decorrelation reduced). Mixed-state candidate 765d8d0e341f (src/server/session-host.mjs + the two round-7 harness/fixture files, 3 frozen).
+
+  TWO-BREAK → ROUTE TO DESIGN REVIEW; no guard proposed. The round-6/7 fix lives entirely in the BROKER layer (session-host.mjs midTurn status file). The verifier's adversarial run (scripts/adv-b159-bridge-idle.mjs, run 84965f1a522c, exit 1) boots a REAL server + real AgentSession + real SDK with only a fake CLI, replays the real expired-OAuth frames with NO result, then reads /api/health sessions[].busy — the flag the UI and server act on. Control (error→result): busy=false. Incident (error→NO result→CLI idle): broker midTurn=false BUT session busy=true, state 'busy', no turn-end — stuck busy forever, the original incident unfixed for an attached in-process session.
+
+  ROOT (verifier, code-cited): in src/server/agent-bridge.ts, AgentSession.busy clears ONLY on case 'result' (~line 5576), stream end, or close. #handleSystem has NO session_state_changed handling, so the CLI's idle never ends the SESSION's turn. The bridge reads the broker's midTurn only at ADOPT (agent-bridge.ts:2063, this.busy = st.midTurn===true), never live. So patching the broker's midTurn (rounds 6-7) does not reach the live busy the requirement covers. This is a DIFFERENT path than every break in the log (rounds 2-5 = liveness.ts gate ordering + turnUserInitiated provenance; round 6 = broker one-sided midTurn). The busy-clears-on-turn-end property has now broken in a second distinct location; successive broker-layer point fixes relocate rather than close it → design review, not another guard.
+
+  FIXER-TEST verify-bug159-turn-end.mjs: 23/23 ALL PASS (exit 0) — but it polls ONLY the broker status-file midTurn, never the live AgentSession.busy, which is why it stays green while the user-facing bug survives.
+
+  COULD-NOT-TEST (verifier): whether real CLI 2.1.281 ever emits idle without result for a real expired-OAuth (fixture = real frames with result removed); survival-off/container sessions where broker+EMIT_SESSION_STATE_EVENTS are absent; CLI crash/EOF mid-turn (child-exit writes state 'exited' but leaves midTurn true); truncated/>16MB result lines; late idle after next turn's running; a new turn whose first activity frame precedes running.
+
+  regressed-from: BUG-159 round 6. Status STAYS OPEN. High-stakes session-lifecycle — this verify IS the independent clean-room pass round 7 asked for.
+
+### 2026-11-11 — design adjudication + fix lane (round 8, class=plan+review) — VERDICT: REDESIGNED to ONE turn owner (ARCH-010); built; live busy layer verified
+- **Hypothesis CONFIRMED (code-cited).** "Is the foreground turn over?" had THREE owners, each deriving it from CLI frames with its own rule, and they disagreed:
+  1. broker `midTurn` — `src/server/session-host.mjs` `onStreamJsonLine` (round-7 chain): close on `result`|`idle`, **`system/init` CLOSED the turn**;
+  2. bridge `AgentSession.busy` — `src/server/agent-bridge.ts` open at start (~2081), `send()` (~2555), `sendGated` (~4077), **`init` OPENED the turn** (`#markForegroundTurnLive`, ~4434); closed only by `result` (~5576), stream end, `close()`; `session_state_changed` ignored; broker `midTurn` read only at adopt (~2063);
+  3. survivor-delivery relay — `src/server/survivor-delivery.ts:206` finished the delivered turn only on `result` → `deliveryEvidenceFor().turnLive` → `liveness.ts:477` → `index.ts:3636` busy for unadopted survivor rows.
+  Readers (not owners): `liveness.ts:485-494` and `survival.ts:945` read broker `midTurn`; `survivor-delivery.ts:110` (`survivorAdmits`), `agent-bridge.ts:4011` (`sendGate`); `/api/health` (`index.ts:1095`) and `index.ts:3653` read `busy`; the client (`public/app.js` `turn-end` → `setBusy(false)`) mirrors it. `claude-runtime.ts` `messages()` keys its git-window end on `result` (a per-turn cleanup, not the busy fact — left as is). `liveness.ts` `livenessOfBridge` keeps its own main-thread downgrade gate (ARCH-001 liveness, reads `busy`; not changed).
+- **Disposition: REDESIGN to a single owner.** RESCOPE loses (the user-facing busy IS the bridge's; the incident is exactly what the user sees). KEEP PATCHING loses (adding `idle` handling to the bridge and the relay = a 3rd/4th copy of a rule the copies already disagreed on — init open vs close — and ARCH-010 rejects it by name).
+  - **Owner:** new pure module `src/server/turn-state.mjs`. Per session exactly ONE tracker runs, in the first process that reads the CLI's stdout: the broker for a survival session (it sees frames first and decides alone when no server is attached); the bridge's frame ingress when there is no broker (survival off, container, codex). The broker DECLARES every decision in-band on the stream it forwards (`{type:'system', subtype:'orchard_turn_state', midTurn, since, openedBy, closedBy, cause, inputSeq}`, written in the SAME write as the frame that caused it; held while a giant line is mid-passthrough); a current-state declaration is sent on every client attach. Readers consume it: the bridge (`#applyTurnDeclaration`) and the survivor-delivery relay. `orchard_broker_*` lines were NOT usable: survival.ts consumes them out of order with the frames.
+  - **Rule (measured on real CLI 2.1.281):** OPEN on an input the owner saw on the CLI's stdin, on `init` announced by `running` (or following an input), or on foreground activity once an input/init ARMED the turn — a lone activity frame after a close no longer re-opens it. CLOSE on `result` or the CLI's `idle`. STALE IDLE: a `result` owes an `idle`; if an input lands in between, that ONE idle is swallowed (`init`/`running` cancel the swallow). Never: lane frames, `running`, other types.
+  - **Bridge:** `busy` = owner's declared turn OR this bridge's own unacknowledged input (`#inputsSent > #inputsAcked`, per-connection count echoed as `inputSeq`; transport latency only). `result` is now the turn's DATA: stashed, and every turn-end effect (sweep, outcome record, `turn-end` event, budget stop, auto-continue, detached-close fuse) runs in `#finishTurn` on the owner's declared close — so a turn closed by `idle` with no `result` also emits `turn-end` (subtype `ended-without-result`) and clears the client. Adopting a broker without `turnDeclarations` (pre-change) falls back to a local tracker seeded from its record (bounded migration path).
+  - All Claude CLIs (direct/container too) now get `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` (`claude-runtime.ts`).
+- **Critique (BEFORE build).** OpenAI dispatch failed `[quota-window]`; one Claude Plan subagent critic. Verdict SOUND-WITH-CHANGES. ADOPTED: (1) stale-idle rule narrowed to "one owed idle, cancelled by init/running" (the plan's awaitRunning could pin busy); (2) real-CLI measurements of the races (below); (3) per-connection input sequence, refusals counted, no count for the broker `deliver` path; (4)+(5) frame+declaration in one write and ALL turn-end effects moved to the declared close (auto-continue no longer races the declaration); (6) snapshot declaration on attach; nice-2 (activity reopens only after input/init). NOT ADOPTED: (7) a codex-specific owner — codex keeps the local tracker; its queued-send turns read not-busy between turns exactly as before (pre-existing, unchanged); nice-3 (declare close on child exit — stream end already tears down), nice-5 (fuse re-check).
+- **Real-CLI measurements (new fixture `scripts/fixtures/bug-159/real-cli-2.1.281-input-races.json`, real CLI 2.1.281 + local fake API, driver `/tmp/b159r8/cli/drive2.mjs`):** `/cost` while idle → running, init, assistant, result, idle; a message written the instant the result was read → the CLI emits the OLD turn's `idle` AFTER that input (the stale-idle race is real); an interject mid-stream → result, then `init` (no running/idle) and a second turn.
+- **Files:** NEW `src/server/turn-state.mjs`, `src/server/turn-state.d.mts`, `scripts/verify-bug159-bridge-turn-end.mjs`, `scripts/adv-b159-bridge-idle.mjs` (RECREATED from the verify entry — the verifier's original lived in its room and is not on disk), `scripts/fixtures/bug-159/real-cli-2.1.281-input-races.json`. CHANGED `src/server/session-host.mjs`, `src/server/agent-bridge.ts`, `src/server/survivor-delivery.ts`, `src/server/runtime/claude-runtime.ts`, `scripts/verify-bug159-turn-end.mjs` (+[I] in-band declarations, +[R] real races, +[L] runs the live-layer suite). Collateral test fixes: `scripts/verify-bug-187-responderless-cli.mjs`, `scripts/verify-bug-191-adopt-window-send.mjs`, `scripts/verify-bug-114-orphan-bound.mjs` (their scratch copies of the broker now also copy `turn-state.mjs`), `scripts/verify-feat-064-drain-truth.mjs` (its fake opens the injected turn with `init` first, as the real CLI always does — a lone activity frame no longer opens a turn). All UNSTAGED.
+- **Verification (fixed tree):** `node scripts/verify-bug159-turn-end.mjs` → **28/28** (broker 18 + [I] 5 + [R] 4 + [L] live layer). `node scripts/verify-bug159-bridge-turn-end.mjs` → **36/36** (survival AND direct × incident/control/midturn/bgframes/newturn; `/api/health` busy polled every ~10 ms; turn-end events; send ack `queued`). `node scripts/adv-b159-bridge-idle.mjs` → **6/6**. `npm run gate` → **exit 0**.
+- **Must-FAIL (synthesized pre-fix = the exact pre-round-8 bytes of the 4 changed source files, taken from the round-7 verify's mixed-tree object `5d6d0cd6`, in a scratch copy `/tmp/b159r8/room`):** live layer **30/36, 6 FAIL** — incident in both modes: `busy:true, state:busy, brokerMidTurn:false`, 0 turn-end events, follow-up ack `queued:true` (send gate reads busy) — the verifier's finding reproduced. adv **3/6**. Round-7 suite 18 pass, 5 FAIL, then crash at [R] (no owner module). Non-vacuity mutants: swallow disabled → newturn 4 FAIL and [R2] FAIL; round-6-style "close on error frame" → midturn FAIL (`first not-busy read 1439 ms before the result's turn-end`).
+- **Anti-regressions (fixed tree; harness shim `/tmp/b159r8/wait-runtime-preload.mjs` waits out the scratch server's boot runtime check, which these suites do not retry):** `verify-bug-157-woken-turn-and-revival` 12/12 (scenarios run singly; the combined run's 2nd server never becomes healthy — harness, same DATA dir). `verify-bug-187-responderless-cli` **103/104** — A5.3 FAILS identically on the pre-fix room (pre-existing). `verify-bug-191-adopt-window-send` 33/39 in a concurrent run; alone: P1 (2) FAIL identically pre-fix (pre-existing), B1 2/2 (2 of 3 standalone runs; 1 flaked under load), B4 2/2 (exercises the OLD-broker local-fallback path). `verify-feat-064-drain-truth` S1–S2 **8/8** (S3 FATAL: memory symlink ENOENT, environmental, as round 7). `verify-bug-044-restart-background` **15/15**. `verify-zombie-busy` A 13/13, B 5/5, D 8/8; C FATAL and E 1/5 — **both identical on the pre-fix room** (pre-existing). `verify-liveness-conformance` 86/88 (L2b env, L4 lanes.ts/claude-runtime `isOwnerLive`/harness-watchdog — pre-existing, none in this diff). NOT RUN to completion (environmental, identical pre-fix where tried): `verify-detach` (writes the real store; refused), `verify-bug-072`, `verify-feat-065` (memory symlink FATAL), `verify-bug-074` (seed turn needs a model). `verify-bug-217`: see the follow-up line below.
+- **Service restart (the user's call) IS needed** for the bridge half: the running server's `agent-bridge.ts` still derives busy from `result`. Brokers spawned from disk after this change already declare; the old server ignores the unknown `system` subtype (its `#handleSystem` default returns), so nothing breaks before a restart. After a restart, surviving PRE-change brokers (incl. the stuck `c8d394b5` host) are adopted on the local-fallback tracker seeded from their record — a host whose record says `midTurn:true` stays busy until its next `result`/`idle`; this change does not rescue that one host.
+- **Could not test:** a real expired-OAuth turn that genuinely omits `result` (fixture = real frames with result removed, as the verifier); container sessions end to end; the codex path under the new owner (typecheck + design only); a broker restart mid-turn; the UI click-path in a browser for the idle-close `turn-end` (asserted on the event stream, not visually).
+- **regressed-from:** BUG-159 round 6/7 (fixed the broker copy only) and BUG-157 fix A (the bridge's init-opens rule that contradicted the broker). High-stakes session-lifecycle redesign: an **independent clean-room verify is warranted** (scripts/independent-verify.mjs --ticket BUG-159), attacking the live busy layer, the stale-idle rule, adopt of old vs new brokers, and codex.
+- **Follow-up (same lane):** `verify-bug-217-queued-message-strand` (fixed tree, 45-min cap) → 60 PASS, 1 FAIL before the cap (reached the P8D must-fail arm): D3 (data-dir drift, holder exit 0 not 75) FAILS identically on the pre-fix room — pre-existing, in that ticket's lock code, not this diff.
+
+### 2026-11-11 — dispatch openai
+- **Verification recorded:** dispatch openai run 01a1cb7d-cf7c-7fc0-801d-6636b72e4242 — VERDICT: BROKEN — mixed-state candidate be6c4b9457ff. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-11 — design adjudication + fix lane (round 9, class=plan+review) — VERDICT: REDESIGNED (turn end CORRELATED to the inputs it answers); built inside turn-state.mjs
+- **Hypothesis CONFIRMED (code + real CLI).** Round 8's owner closed "the current turn" on ANY `result`/`idle`; nothing tied an end signal to the turn it ended. The round-8 verify (openai 01a1cb7d, adversarial run 8f0a1a8b406f) held turn 1's `result` past its `idle` and a new send, and that stale result closed turn 2.
+- **Evidence (real claude CLI 2.1.281, stream-json, session-state events on, local fake Messages API; driver `/tmp/b159r9/cli/stress.mjs`; fixture `scripts/fixtures/bug-159/real-cli-2.1.281-correlation-races.json`):** 57 runs, 171 stdin inputs written when the CLI emitted result / 2–10 ms after it / message_stop / the first assistant / the first delta / idle, on instant, 2.5 s-stream and background-bash (woken-turn) replies.
+  - 177 turns, 177 results (exactly one per turn). An idle before its own turn's result: **0**. A result after the next turn's init: **0**. The CLI's own SDK schema text says "'idle' fires after heldBackResult flushes … authoritative turn-over signal". Every idle site in the bundled code is guarded by `!drain.running`, which is cleared in the turn's finally after the result is routed. **The round-8 verify's ordering cannot occur on the real CLI.**
+  - **The correlation exists:** when the user line carries a top-level `uuid`, the CLI emits `command_lifecycle` queued/started/completed for it (171/171 each). Every input-driven result names the inputs it answered in `user_message_uuid(s)`. An input written mid-turn can be ABSORBED into the running turn, and that turn's result then names both. Woken-turn results have no ids. Without a top-level uuid there are no lifecycle frames and no ids (1 control run).
+  - **Round 8 has a REAL false-free window**, not only the synthetic one. Replayed over the 57 captures, the round-8 tracker reads not-busy while an input it wrote is unanswered in **27/57 runs (150 frame reads)**. The shape: an input written before the previous result, read by the CLI only after that turn's idle (`IN u3, R2, idle, running, queued(u3) … init3`), or an interject (`R1 … init2`).
+  - Inputs the broker wrote did not all carry a top-level uuid. The `deliver` path (survivor delivery; the gated deliver puts the uuid INSIDE `message`) wrote none.
+- **Disposition: REDESIGN (correlate).**
+  - RESCOPE loses: the contract holds on the real CLI, but the uncorrelated rule has a real false-free window on real frames, and the charter requires fail-safe when the contract is broken.
+  - Keep-patching loses: this was the third relocation of the same "any end signal closes the current turn" rule.
+- **Design (all in `src/server/turn-state.mjs`, single owner, no second derivation):**
+  - The owner keeps `pending`, the inputs it wrote (keyed by top-level uuid, else anonymous).
+  - A result settles the ids it names. The turn closes only when nothing is pending; otherwise the result is `result-partial` and the turn the user waits on goes on.
+  - A result is `result-stale` and is DROPPED only on positive proof:
+    - every id it names was already answered or idle-closed;
+    - or it is id-less after an idle closed a result-less turn, with no init since;
+    - or it is id-less with nothing at all since the last close (a duplicate).
+  - Unknown ids settle ANONYMOUS pending inputs only. Id-less results from uncorrelated producers (codex is strictly serial) settle FIFO.
+  - The idle owed by the last result is swallowed while correlated inputs are still pending. Uncorrelated: only when an input came after that result (round 8's rule). Any other idle closes and clears everything, so the CLI's idle bounds any stay-busy.
+  - A lifecycle refusal of the last pending input after a swallowed idle closes the turn.
+  - The broker stamps a top-level uuid on every user line it writes: it lifts `message.uuid` on `deliver`, else mints one. Raw lines without one are re-serialised.
+  - The broker and the bridge's local owner both declare `result-partial`/`result-stale` too. The bridge drops a stale stashed result with no turn-end. For a partial result it keeps only the cost.
+- **Critique (BEFORE build): OpenAI dispatch run 01a1cb91 — UNSOUND, 5 defects, ALL ADOPTED:**
+  1. `queued` must not settle an input; only explicit terminal states may.
+  2. Lifecycle `completed` is not "answered": it neither settles nor closes. Only refused/discarded/etc. do.
+  3. FIFO for unknown ids is restricted to anonymous inputs, and the settled-id memory was raised to 4096.
+  4. Partial/stale are forwarded in the bridge-local path too.
+  5. Every flag's reset is explicit (`activitySinceClose` at close, `inputSinceResult` at result).
+- **Files changed:**
+  - `src/server/turn-state.mjs`, `src/server/turn-state.d.mts`, `src/server/session-host.mjs`, `src/server/agent-bridge.ts`.
+  - `scripts/verify-bug159-turn-end.mjs`: the [R3] assertion now expects one continuous busy period. It had encoded round 8's R1→init2 false-free window.
+  - NEW `scripts/verify-bug159-correlated-turn-end.mjs`.
+  - NEW `scripts/fixtures/bug-159/real-cli-2.1.281-correlation-races.json`.
+  - NEW `scripts/independent-idle-before-result.mjs`: RECREATED from the verifier transcript (its four textual edits) plus ONE labelled harness edit. The verifier sampled "turn 2 still busy" 100 ms after `pollBusy` saw a 2nd turn-end. On round 8 that 2nd turn-end was the stale close; once fixed it is turn 2's real end, so the sample landed after the turn. The edit samples at 900 ms after the send, i.e. ~200 ms after the late result and before turn 2's frames. It still must-FAILs on round 8 (below).
+  - All UNSTAGED.
+- **Verification (fixed tree):**
+  - `node scripts/verify-bug159-correlated-turn-end.mjs` → **24/24**. Cases:
+    - [RC] 57 real runs: 0 false-free reads, 57/57 end closed, 0 real results judged stale.
+    - [RU] the same runs with ids and lifecycle stripped: 57/57 end closed.
+    - Synthetic orderings: S1 idle-before-result + new send (correlated), S2 the same id-less, S3 a result for turn N after N+1's init, S4 a duplicate (closed, during the next turn, id-less), S5 an idle with no turn open, S6 a refused input (owed idle held, then closed; next idle closes).
+    - S7 absorbed input (real shape). S8 codex-style serial. S9 adopted seed. S10 the incident then a fresh send.
+  - `env B159_ONLY=newturn node scripts/independent-idle-before-result.mjs` → **10/10** (survival + direct). With the verifier's untouched timing it is 8/10: only the mis-timed sample fails, explained above.
+  - `node scripts/verify-bug159-turn-end.mjs` → **28/28 ALL PASS**, including [L] the live layer.
+  - `node scripts/verify-bug159-bridge-turn-end.mjs` → **36/36**. `node scripts/adv-b159-bridge-idle.mjs` → **6/6**.
+  - **REAL broker + REAL CLI** (`/tmp/b159r9/cli/broker-real.mjs`): `session-host.mjs` drove CLI 2.1.281 against the fake API with raw lines without uuid, a second at the result, and a `deliver` with the uuid inside `message`.
+    - Fixed: 3/3 inputs correlated, deliver uuid echoed, declarations `attach:- input:B result:- input:B input:B result-partial:B result:-`, timeline `-B-B-`.
+    - Round-8 broker: 0 correlated, timeline `-B-B-B-` (closes at R2, re-opens at init3).
+  - `npm run gate` → **exit 0**.
+- **Must-FAIL (round-8 state):** the exact pre-change bytes of the 3 changed source files plus `.d.mts` were saved before editing. They were run in a scratch copy of the repo, `/tmp/b159r9/room` (md5-checked).
+  - The new suite with `B159_TRACKER=<r8 turn-state.mjs>`: **11/24, 13 FAIL**. These include the real-frame false-free reads, S1/S2/S3 (busy:false at the late result, 3 closes for 2 turns), S4 duplicates, S6 (round 8 STAYS BUSY after a refused input), and S8.
+  - `independent-idle-before-result.mjs` in the room: **4/10, 6 FAIL** in both modes. That is the verifier's finding plus the busy-throughout check.
+- **Anti-regressions (fixed tree):**
+  - `verify-bug-187-responderless-cli` **104/104**. `verify-bug-114-orphan-bound` **17/17**.
+  - `verify-feat-064-drain-truth` S1–S2 **8/8**. S3 FATAL: memory symlink ENOENT, environmental, as in rounds 7 and 8.
+  - `verify-bug-157-woken-turn-and-revival`, scenarios run singly with round 8's runtime-check shim: **12/12**.
+  - `verify-liveness-conformance` **86/88**: L2b env, L4 lanes.ts/claude-runtime, both pre-existing.
+  - `verify-zombie-busy`: A 9/13 + B 5/5, then FATAL at C. These are **identical in the round-8 room** (the same 4 A FAILs and the same C FATAL), so pre-existing in today's tree, not this diff.
+  - `verify-bug-191-adopt-window-send`:
+    - P1 (2) FAILS everywhere (pre-existing).
+    - B1 FLAKES in full runs on BOTH trees. Fixed: 0/4 full runs, 2/2 alone, 1/1 in the 11-arm subset. Round-8 room with the same pinned tree: 1 pass and 1 fail in 2 full runs, the same signature (the typed text never reaches the server).
+    - Round 8 logged the same flake. Recorded with counts; not attributed to this diff, but not fully exonerated.
+- **Could not test:**
+  - A real CLI that genuinely emits idle before result (none exists in the evidence; synthetic only).
+  - Codex end to end (pure-tracker S8 + typecheck only).
+  - Container sessions end to end.
+  - A broker restart mid-turn.
+  - The UI click-path for a partial result (event stream and health only).
+  - Interrupt with queued inputs on the real CLI. The lifecycle path covers refused/cancelled states, but the states were not driven live.
+- **Fail-safe boundary (documented in turn-state.mjs):** on UNCORRELATED frames (no ids/lifecycle — codex, fakes, a CLI given no uuid), a stale result arriving AFTER the next turn's `init` cannot be told from that turn's own result. On the real CLI every input now carries a uuid, so this needs a non-real producer.
+- **regressed-from:** BUG-159 round 8. Its owner was uncorrelated: it had the synthetic stale-result break plus a measured real false-free window.
+- **High-stakes session-lifecycle change: an independent clean-room verify is warranted.** Attack correlated vs uncorrelated producers, the broker's uuid stamping on `deliver`, lifecycle refusals, and codex.
+
+### 2026-11-11 — dispatch openai
+- **Verification recorded:** dispatch openai run 5156f825-7306-4968-8d11-5182e225d54b — VERDICT: BROKEN — mixed-state candidate 2885871431ed. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-11 — final adjudication + build lane (round 10, class=plan+review) — VERDICT: hypothesis CONFIRMED; REDESIGNED to declared facts; built; one verify round remains
+- **Evidence (REAL claude CLI 2.1.281, stream-json, every stdin line with a top-level uuid, local fake Messages API; driver `/tmp/b159r10/cli/drive.mjs`; new fixture `scripts/fixtures/bug-159/real-cli-2.1.281-contract.json`, 74 runs, plus round 9's 57).** 131 runs, 333 uuid inputs. Scenarios: /cost (idle, after a turn, at result, mid-turn, twice), /context, /compact, an unknown slash command, interrupt (mid-stream, with a queued input, late, while idle, before read), auth error, auth with a queued input, ok-then-auth, 429, a mid-tool server error, interject during a tool, background-bash woken turns, duplicate uuids, and 10 runs with session states OFF.
+  - Inputs the CLI acknowledged with `command_lifecycle queued`: **333/333**. Inputs with exactly one terminal state: 333/333. Inputs named by a result: **333/333**.
+  - Result shapes that name ids: success/completed, api_error (auth and 429), local slash with no terminal_reason, and error_during_execution/aborted_streaming (interrupt). Id-less results: 17, all woken turns. None arrived while an acknowledged input was open.
+  - **Idle with an ACKNOWLEDGED input unfinished: 0 of 264. Idle with a WRITTEN input still unread: 33 of 264.** The hypothesis holds: idle is authoritative for what the CLI has read, and the false-free window is server-side in flight. The round-9 attacker's "id-less /cost" was an artefact of a capture written without a uuid. With a uuid, /cost is acknowledged and named.
+  - Is there a "queue empty" signal? No dedicated frame. The CLI's schema says "'idle' fires after heldBackResult flushes and the bg-agent do-while exits — authoritative turn-over signal", and its dedup path emits idle only when the queue is empty. Together with 0/264 above, idle plus every write acknowledged is the equivalent.
+  - Ack latency from write to `queued`: p50 3 ms, max 355 ms. In 3 of the 33 unread cases, stream frames from the old turn arrived after the write, so progress cannot stand in for an acknowledgement on a correlating CLI. An init came before the ack in 0 of 33.
+  - A duplicate uuid gets NO lifecycle frame (a lone redundant idle). Round 9's tracker **ends busy on these real captures** (dup-idle and dup-mid).
+  - BUG-187 A17 still applies: `running` spans a background agent. So the charter's "busy = written-unacked OR CLI not idle" would rebuild the original phantom "main running" behind a lane. The CLI-turn term is init → result/idle instead.
+- **Design (`src/server/turn-state.mjs`, the single owner):** `midTurn = (an input this owner wrote is unsettled) OR (a CLI turn is open)`.
+  - An input is settled by: a result naming it; a cancelled, discarded or refused lifecycle; or idle, if the CLI acknowledged the input before that idle.
+  - A CLI turn opens on init and closes on a non-stale result or on idle.
+  - A result is stale only if every id it names was already answered. Stale results close nothing and are not a rest point.
+  - No case list on result shapes, and no swallowed idles: an idle never needs to be ignored, because whatever it does not cover is exactly what the CLI never acknowledged.
+  - Non-correlating producers:
+    - codex: `serial` (every result answers the oldest input).
+    - Others: ack is inferred from progress until any lifecycle frame is seen. This boundary is documented.
+  - **Liveness fallback QUIET:** 90 s, the broker's DRAIN_MIDTURN_MS idea, with its own knob `CLAUDE_STATION_TURN_QUIET_MS`. If the CLI's last foreground word was a result or an idle and nothing has followed (no progress, no new input) for 90 s, everything closes (`closedBy:'quiet'`).
+    - Mid-turn silence is never a rest point: long tool calls and permission cards are safe.
+    - `running` does not end a rest point.
+    - Ticked on a timer by the broker and by the bridge's local tracker.
+  - **Container:** `container-manager.ts` `execArgv` SETS `CLI_TURN_ENV` (`CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, exported by turn-state.mjs) as an Orchard-owned exec env, like HOME and the exec tag. It does not go through ENV_PASSTHROUGH. The `CLAUDE_CODE_` prefix stays reserved for container.env. session-host and claude-runtime use the same constant.
+- **Critique BEFORE build: openai dispatch, UNSOUND, 5 defects.**
+  - Adopted: (1) a stale result no longer arms QUIET; (2) a seeded/adopted turn is not at rest; (4) `running` and control_request no longer end a rest point; (5) codex `serial` answers a result-only rejection. The container mechanism was judged right.
+  - (3) partly adopted: any lifecycle frame now marks the CLI correlating. Rebutted: their ordering needs a woken turn in a fresh CLI before any lifecycle frame. On 2.1.281 that is not reachable: woken turns need earlier turns, and internal commands emit lifecycle. The residual stays a documented boundary.
+  - Their point stands that a 90 s timeout is a liveness bound, not proof. See the residual below.
+- **The side chosen to fail (residual, on a CONTRACT VIOLATION only):** a correlating CLI that never acknowledges a written input (the round-9 attacker's synthetic frames) stays busy until QUIET (90 s) and then closes.
+  - Closing at the idle instead would re-open the real 33/264 window, where that exact state means "still unread".
+  - Price: up to 90 s of stale busy on a broken CLI. If a CLI is silent for over 90 s and only then reads the line, busy reads free in between until its init re-opens it.
+  - On the real contract QUIET never fires: all 131 real runs close on the CLI's own signals.
+- **Files changed (UNSTAGED):** `src/server/turn-state.mjs`, `src/server/turn-state.d.mts`, `src/server/session-host.mjs`, `src/server/agent-bridge.ts`, `src/server/runtime/claude-runtime.ts`, `src/server/container-manager.ts`. Tests: `scripts/verify-bug159-declared-turn-state.mjs` (NEW), `scripts/fixtures/bug-159/real-cli-2.1.281-contract.json` (NEW), `scripts/verify-bug159-bridge-turn-end.mjs` (+`quiet` live scenario), `scripts/verify-bug159-turn-end.mjs` (one assertion: openedBy is now `system/init`, because init opens the CLI turn itself), and `scripts/verify-bug-091-path-augment.mjs` (wiring regex accepts the `{...augmentedPathEnv(process.env), …}` spread; regressed-from BUG-159 r7, which failed it identically).
+- **Verification (fixed tree):**
+  - `node scripts/verify-bug159-declared-turn-state.mjs` → **40/40**. [K] contract counts above. [R] 0 false-free reads and every run closed without QUIET, across 64 states-on runs, 10 states-off runs, 64 runs with states stripped and 57 r9 runs. [A] the attacker, recreated in both direct and container (no idle) form: held, not closed at 89 s, closed by QUIET at 90 s; the real /cost closes at its result. [Q] QUIET safety. [X] early correlation and codex serial. [E] container argv.
+  - `B159_ONLY=quiet node scripts/verify-bug159-bridge-turn-end.mjs` (live /api/health, survival and direct) → 8/8. The full suite → **44/44**.
+  - `verify-bug159-turn-end` **28/28**. `verify-bug159-correlated-turn-end` **24/24**. `adv-b159-bridge-idle` **6/6**. `independent-idle-before-result` **38/38** (all scenarios).
+  - **REAL broker + REAL CLI** (`/tmp/b159r10/cli/broker-real.mjs`; session-host.mjs drives CLI 2.1.281; the client writes raw lines without uuid and interrupts): cost, cost-at-result, interrupt-queued, interject, auth, auth-queued → **6/6 with 0 false-free reads, all closed, every input correlated**. The round-9 broker also passes these six, so they do not separate the rounds; the dup captures and the synthetic cases do.
+  - **REAL container** (Orchard runtime image `claude-station-rt:2.1.281`, isolated Docker sandbox, real `execArgv`; driver `/tmp/b159r10/ctr/run.mjs`): fixed → the CLI emits running/idle. Round 9 → **no session states at all** (the verifier's finding #2, reproduced).
+  - `npm run gate` → **exit 0**.
+- **Must-FAIL (round-9 state):** the exact pre-change bytes of the 6 source files are saved under `/tmp/b159r10/r9/` (md5 recorded), in a repo copy at `/tmp/b159r10/room`.
+  - New suite → **31/40, 9 FAIL**: real dup-uuid captures end busy; both attacker cases never close; Q5b, Q6, X1, X1b; E1 (no env in argv).
+  - Live `quiet` scenario → **4/8, 4 FAIL**: busy never clears and there is no turn-end, in both modes.
+  - Container run → no idle.
+- **Anti-regressions (fixed tree):**
+  - `verify-bug-187-responderless-cli` 104/104. `verify-bug-114-orphan-bound` 17/17.
+  - `verify-bug-157-woken-turn-and-revival` 12/12 (scenarios run singly, with round 8's runtime-check shim).
+  - `verify-feat-064-drain-truth` S1–S2 8/8, then S3 FATAL (memory symlink ENOENT, environmental, as rounds 7–9).
+  - `verify-zombie-busy` A 14/14, B 5/5, then C FATAL (pre-existing; round 9 had A 9/13).
+  - `verify-liveness-conformance`: L2b and L4 fail, both pre-existing.
+  - `verify-bug-091` 21/21 after the regex fix. `verify-bug-118` 110/111: C1 PATH fails identically in the round-9 room (pre-existing).
+  - `verify-bug-191-adopt-window-send`: see the follow-up line.
+- **Could not test:**
+  - A background AGENT lane on the real CLI with this tracker (needs a real model; A17 is from BUG-187).
+  - A container session end to end through the server and the bridge (container proof is CLI plus real argv only).
+  - Codex live (pure tracker plus typecheck).
+  - The UI click-path for a `quiet` close (event stream and health only).
+  - An older CLI without lifecycle frames (synthetic "auto" path only).
+- **regressed-from:** BUG-159 round 9. Its id-less-result and swallowed-idle rules stuck busy on a contract violation and on real duplicate-uuid frames. Its container env gap dates from round 8.
+- **Independent clean-room verify WARRANTED** (session lifecycle, high stakes). Attack: QUIET (any real path to a 90 s silent rest with work pending), the unacked-input hold, codex serial, container exec env, adoption seeds.
+
+### 2026-11-11 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 09a3c158-b12f-49b0-82eb-3d985b15bed9 — VERDICT: BROKEN — mixed-state candidate d6bbda63a083. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-11 — adjudication + build lane (round 11, class=plan+review) — VERDICT: RESCOPE + contain (fail-busy); built; must-FAIL proven on the round-10 state
+- **Hypothesis, checked first: it holds.** Every stdin write path, listed:
+  1. Bridge → SDK: `agent-bridge.ts` send() at 2573 (interject) and 2603 (fresh turn), plus the first prompt (`claude-runtime.ts` 1898/1929/1930). All go through `userMessage()` (`claude-runtime.ts:143`), which sets a top-level uuid. `#resolveSendUuid` (`agent-bridge.ts:2442`) always returns one.
+  2. New broker (`session-host.mjs`): `deliver()` lifts or mints a top-level uuid (806–807); `onClientLine()` mints one for any user line without it (855–862). `writeToCli()` otherwise writes only control frames.
+  3. Bridge → broker `deliver` (`sendGated`, `agent-bridge.ts:4093`). A new broker stamps it. An OLDER broker (HEAD `session-host.mjs` 735–745: protocol 2, no `turnDeclarations`) writes `{type:'user', message}`, so the uuid is inside `message` and not top-level.
+  4. `survivor-delivery.ts:410` (FEAT-065 relay). It feeds no turn tracker.
+  5. Codex: a separate protocol; the tracker runs `serial`.
+  - So the chokepoint already exists for all new code. The only anonymous input is (3) on an older broker, noted at `agent-bridge.ts` ~4120 `#noteOwnInput(null)`. It is reachable only in `responder-only` (a declined reclaim on a protocol-2 non-declaring broker that is draining behind a live lane).
+  - The real CLI names every uuid input (round 10: 333/333).
+- **Disposition: RESCOPE + contain.**
+  - A full chokepoint REDESIGN loses. Those older brokers are running processes and their `deliver` cannot be changed. Writing a raw uuid line instead would forfeit their `deliver_ack` (BUG-191's written-evidence), so a message could be lost silently.
+  - Refusing delivery into them loses too: it brings back the original incident (a message stranded behind a lane drain).
+  - Further inference loses: no CLI fact ties an input to anything without a top-level uuid.
+- **Built (`src/server/turn-state.mjs`, `.d.mts`, `src/server/agent-bridge.ts`):**
+  - (1) An ANONYMOUS input is never settled by inference on any producer except `serial`. Progress, idle, id-less results and unknown-id results no longer settle it (the unknown-id→anon FIFO is deleted). Only QUIET settles it, so it fails toward busy and stays bounded.
+  - (2) New `LEGACY_BROKER_TRACKER_OPTS = {requireCorrelation:true}`. The bridge passes it when it hosts the owner for an adopted non-declaring broker, so there is no progress inference there. The reason is a NEW hole (D5/L1): an owner attached in the middle of a woken turn settled a NAMED unread send on the woken turn's id-less result. Its own named result was then judged stale, and the turn stuck.
+  - (3) Per critique #1, an input that only QUIET can settle always reaches QUIET. An anonymous input written with no turn open arms a rest point. An unattributable result is a rest point (`result-partial`, not stale).
+  - (4) Per critique #3, the bridge keeps the last PARTIAL result. When the turn then closes by QUIET with `lastEnd:'result'` (new declaration field), turn-end carries that result, error included, not a synthesized ended-without-result.
+- **Critique (BEFORE build): openai dispatch (transcript `01a1cc6b`), SOUND-WITH-CHANGES, 4 defects, all adopted.**
+  - (1) QUIET could never arm. This is fixed and tested in C1–C4.
+  - (2) The (b) claim needs a stated boundary. ADOPTED as the boundary: QUIET settles whatever is still open, so a CLI that leaves a written input unread for the whole window after its last end reads free afterwards. In the timed replay QUIET never fires inside a real run (T1).
+  - (3) Error and outcome loss. Fixed; see (4) above.
+  - (4) The test enumerated every second adopt point instead of all of them, and option propagation was unproven. Now every adopt point is replayed, and option propagation is proven live in L1.
+- **Verification (fixed tree):**
+  - `node scripts/adv-b159-anon.mjs` (NEW; recreates the verifier's `adv/anon.mjs`, whose room is gone) → **21/21**:
+    - [V] 57 r9 runs + 74 r10 runs, inputs anonymous: 0 false-free (was 12).
+    - [S] the real no-uuid shape (lifecycle and ids stripped): 0.
+    - [D] adoption at every frame index (5140 adopt points named, all points for the anonymous case): 0, none stuck.
+    - D5/D5b, then [C] C1–C5.
+    - [T] timed replay of the r10 runs (named and anonymous): QUIET never fires inside a run, 0 false-free.
+    - [N] named inputs: 0 false-free, all closed without the fallback.
+  - `node scripts/verify-bug159-legacy-broker-live.mjs` (NEW; real isolated server, the COMMITTED HEAD broker extracted with `git show` as the older broker, fake CLI = SYNTHETIC frames, QUIET 4 s) → **11/11**:
+    - L1 (`adopted`, named send during a woken turn, broker SIGSTOPped so the woken result and idle precede the read): no turn-end and no busy:false before the CLI's answer; closed afterwards.
+    - L2 (`responder-only`, gated anonymous delivery): busy throughout, exactly one turn-end 4.8 s after the answer, carrying `subtype:success`, then not busy.
+  - Existing BUG-159 suites:
+    - `verify-bug159-declared-turn-state` 40/40.
+    - `verify-bug159-correlated-turn-end` 24/24.
+    - `verify-bug159-turn-end` ALL PASS, including [L], the live layer 44/44, and new [R0].
+    - `adv-b159-bridge-idle` 6/6.
+    - `independent-idle-before-result` 38/38.
+    - Test edits: the [RU]/[S2]/[S4b] inputs in the correlated suite, and the [R1–R3] inputs in the turn-end suite, were ANONYMOUS stand-ins for "a producer that echoes nothing". They now pass a named uuid over the same stripped frames, and every expected outcome is unchanged. The anonymous variant is asserted fail-busy (new [R0]).
+  - `npm run gate` → **exit 0**.
+- **Must-FAIL (round-10 state):** the exact pre-change bytes are saved in `/tmp/b159r11/r10/` (md5 turn-state `dbbb9d05`, agent-bridge `d4cea5f9`) and run in the repo copy `/tmp/b159r11/room`.
+  - anon → **11/21, 10 FAIL**: V1 12 false-free (the verifier's number), S1, D3 1749 reads, D5/D5b (false-free, then stuck), C1/C3 stuck forever, C2/C4/C5.
+  - Live → L1 FAILS: a `turn-end success` arrives before the CLI's answer, which is the false-free, live.
+  - L2 differs only by price on round 10: it closes at the fake's prompt result, which is not a defect demonstration.
+- **Anti-regressions:**
+  - `verify-bug-187-responderless-cli` 104/104.
+  - `verify-bug-114-orphan-bound`: 17/17 on the 3rd run. Run 1 (under parallel load) failed case2 and run 2 failed case5, so a different check failed each time. The round-10 room gave 17/17 in its one run.
+  - `verify-liveness-conformance` 86/88: L2b and L4, pre-existing.
+  - `verify-bug-191` 35/39: P1 ×2 pre-existing, and B1 ×2, the known flake on both trees.
+  - `verify-zombie-busy` (real model):
+    - Run 1: A 14/14, then B 2/5 (the "long" turn ended in under 3 s with no marker), then FATAL at C.
+    - Runs 2–3: FATAL "session never initialised", and A 11/14 then FATAL.
+    - The round-10 room: FATAL "session never initialised" twice.
+    - The real-model environment was failing, so B is UNATTRIBUTED, not cleared.
+- **Residual and price:**
+  - (i) A gated message into an older draining broker reads busy until 90 s after its answer. Its turn-end comes then, carrying the result. The older broker's own record gates the next delivery, so it is not delayed.
+  - (ii) If the CLI behind an adopted older broker predates `command_lifecycle`, every send on it reads busy up to 90 s past its end.
+  - (iii) Boundary (b) after QUIET, stated above.
+  - All of this is transitional: no non-declaring broker is spawned after deploy.
+- **Could not test:**
+  - A real CLI behind a real older broker (fake CLI only).
+  - zombie-busy B and C, and bug-157 (the real-model environment failed).
+  - Two gated deliveries within one QUIET window (one turn-end; reasoned, not run).
+  - The UI click-path for the delayed turn-end.
+- **regressed-from:** BUG-159 round 10. **Independent clean-room verify WARRANTED** (session lifecycle). Attack: anonymous and legacy-opts inputs, the partial→QUIET outcome, and the QUIET boundary.
+
+### 2026-11-11 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 51847cea-cbba-4d2a-b140-8acb8a46aa80 — VERDICT: BROKEN — mixed-state candidate add3694ff459. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-12 — independent adjudication + build lane (round 12, class=plan+review) — VERDICT: disposition (1) GENERALIZE, refined; built; must-FAIL proven on the round-11 state
+- **Hypothesis, checked first: it holds, with one refinement.** Round 11's containment asked "is a pending input anonymous?" (`uncorrelatablePending()` in `onResult`). The right question is "can this result be PROVEN stale?" Round 9's own principle was "stale only on positive proof", and the `!settledAny && !turnWasOpen` branch broke it: it labelled an UNPROVABLE result (id-less or unknown-id, input pending, no turn open) stale, so no rest point, so QUIET never armed. K1 reproduced from the verifier's own `adv-cost.mjs` (recreated verbatim from transcript 51847cea): round-11 tracker `cause=result-stale restSince=null pending=1`, busy forever.
+  - The charter's literal form ("arm QUIET on ANY result") LOSES: a PROVEN-stale duplicate result during an open turn's silent tool call would arm QUIET and free a running turn at 90 s, breaking (b). New checks L8/L9 pin that a proven-stale result is never a rest point.
+- **Disposition (1), refined: a result is a rest point unless proven stale.** One branch changes in `src/server/turn-state.mjs`: `uncorrelatablePending()` becomes `st.pending.size > 0` (the helper is deleted), and the comments are rewritten.
+  - (b) holds: the branch fires only when no CLI turn is open, so no known turn is in flight, and any later progress or input ends the rest point. Turns already open close on any result and arm rest at line ~262, as before.
+  - **Real frames never reach the branch:** 139 real CLI 2.1.281 sequences in `scripts/fixtures/bug-159/` (131 replayable runs) hold 352 results, and **0** arrive without a `system/init` since the previous one (/cost /context /compact, interrupts, auth and 429 errors, woken turns included). On all 131 runs the new tracker makes frame-for-frame identical decisions to round 11 (R2, 0 differ).
+  - (2) PARK loses. HEAD has no turn owner, and its stuck-busy happens live: c8d394b5 (2026-11-11, round 6) and the 87564f3e 180 min hold. A scan of 5701 transcripts since 2026-08-01 found user messages delivered after ≥3 h queues 3 times (180m, 361m, 712m). Not every one is proven to be stuck busy; some may be long turns. The remaining defect is one keying error on a contract-violation path.
+  - (3) Nothing better: a new `result-unattributed` cause would touch the bridge and broker contract for a path that real frames never reach.
+- **Critique (BEFORE build).** `dispatch-client --check` showed openai unavailable (broker socket ECONNREFUSED), so one Claude Plan subagent served. Verdict SOUND-WITH-CHANGES; it found no reachable path where pending>0, no turn is open, silent work is in flight, and an unprovable result arrives.
+  - Adopted: (1) the [S2] expectation in `verify-bug159-correlated-turn-end.mjs` is now `result-partial`. Turn 2 still stays busy, which is what the check guards. (3) Stale comments rewritten. (4) A result naming only a CANCELLED input is deliberately a rest point (new K7).
+  - (2) Recorded, not built: an unprovable result is now `result-partial`, so the bridge counts its cost and may carry it as the outcome of a QUIET close. That is correct for K1 (it IS the answer) and for S2 (turn 1's uncounted cost). An id-less DUPLICATE would count its cost twice. No real frame reaches this.
+- **Files:**
+  - `src/server/turn-state.mjs` (fix).
+  - NEW `scripts/verify-bug159-unattributed-result.mjs`.
+  - `scripts/verify-bug159-bridge-turn-end.mjs` (+ live `k1` scenario).
+  - `scripts/verify-bug159-correlated-turn-end.mjs` (S2 expectation).
+  - All UNSTAGED. Round-11 bytes are saved at `/tmp/b159r12/r11/` (turn-state md5 `c315d2c8`).
+- **Verification (fixed tree):**
+  - `node scripts/verify-bug159-unattributed-result.mjs` → **25/25**:
+    - K1, K1b, unknown-id K1u, K1s.
+    - K2: named, then an interrupt before init, then an id-less error result.
+    - K3 and K3n: two named inputs, one result correlated and one not.
+    - K4: legacy owner. K5 and K6: non-vacuity. K7: the cancelled-input result.
+    - The verifier's 7 long-tool cases L1–L7, verbatim, plus L8/L9.
+    - R0/R1 on the real runs: QUIET never fires in a run, 0 false-free reads, every run closed.
+    - With `B159_BASELINE=/tmp/b159r12/r11/turn-state.mjs`, R2 → 131 runs, 0 differ.
+  - The verifier's own `adv-cost.mjs` gives 3/3, and `adv-longtool.mjs` gives 8/8, all 7 cases busy at 300 s.
+  - `B159_ONLY=k1 node scripts/verify-bug159-bridge-turn-end.mjs` → **8/8**, live through real server, bridge and broker, survival and direct, with a SYNTHETIC frame ordering. Busy is held at 2 s, QUIET frees it at about 5.1 s, and the turn-end carries the CLI's `success` result.
+  - The other BUG-159 suites:
+    - The full bridge suite → **52/52**.
+    - `verify-bug159-turn-end` 31/31. `verify-bug159-declared-turn-state` 40/40. `verify-bug159-correlated-turn-end` 24/24.
+    - `adv-b159-anon` 21/21. `adv-b159-bridge-idle` 6/6. `independent-idle-before-result` 38/38. `verify-bug159-legacy-broker-live` 11/11.
+  - Anti-regressions: `verify-bug-187-responderless-cli` 104/104, `verify-bug-114-orphan-bound` 17/17.
+  - `npm run gate` → exit 0.
+- **Must-FAIL (round-11 state):**
+  - New suite with `B159_TRACKER=/tmp/b159r12/r11/turn-state.mjs` → **17/25, 8 FAIL** (K1, K1b, K1u, K1s, K2, K3, K3n, K4). K3n fails the other way: it frees 60 s after the second result.
+  - Live `k1` in a repo copy with the round-11 tracker → **4/8, 4 FAIL**: busy is still true at 14 s and no second turn-end arrives, in both modes.
+  - `adv-cost.mjs` on round 11 → K1 FAIL.
+- **Could not test:**
+  - A real CLI producing K1's shape (none does in the captures; every K case is synthetic).
+  - Container sessions end to end.
+  - Codex live.
+  - The UI click-path for the QUIET turn-end.
+  - zombie-busy and bug-157 were not rerun this round. The changed branch is unreached by their frames, by reasoning, not measured.
+- **regressed-from:** BUG-159 round 11 (the containment was keyed on anonymity). High-stakes session lifecycle: an **independent clean-room verify is warranted**. Attack unprovable results with no turn open, proven-stale results during silent work, and the partial-outcome accounting.
+
+### 2026-11-11 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 2831ee8d-5300-4285-964f-1a5e5bba1f99 — VERDICT: BROKEN — mixed-state candidate e3ebe07ca714. Typed entry in the record's verification[]; this line is an echo, not proof.

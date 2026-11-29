@@ -52,6 +52,9 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+// FEAT-217 — cap a direct Codex session in agents.slice (it has no survival
+// broker to inherit the scope from, so it would otherwise be a plain server child).
+import { agentSpawnArgs } from '../agent-slice.ts';
 import { gitWriteBlockEnabled } from '../../../scripts/lib/git-write-policy.mjs';
 import { installGitShim, gitShimMissingRefusal } from '../../../scripts/lib/git-shim.mjs';
 import { getShimSecret, getShimBootId } from '../../../scripts/lib/git-shim-secret.mjs';
@@ -466,7 +469,15 @@ export class CodexRuntime implements AgentRuntime {
       // (docker exec / survival broker), we own the protocol on its stdio.
       child = config.spawnProcess({ command, args, cwd: config.cwd, env }) as ChildLike;
     } else {
-      child = spawn(command, args, { cwd: config.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }) as unknown as ChildLike;
+      // FEAT-217 — no survival/container seam here, so this Codex app-server
+      // would otherwise be a plain child of the Orchard server, OUTSIDE the
+      // memory-capped slice. Route it through the shared chokepoint: when the
+      // slice is enabled and systemd-run is available it becomes
+      // `systemd-run --user --scope … codex …` (the scope execs codex in place,
+      // so child.pid, stdio and env below are codex's); otherwise it is the
+      // plain spawn exactly as before.
+      const plan = agentSpawnArgs(command, args, { collect: true });
+      child = spawn(plan.command, plan.args, { cwd: config.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }) as unknown as ChildLike;
     }
     this.#child = child;
 

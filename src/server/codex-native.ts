@@ -75,6 +75,15 @@ interface RolloutHead {
   seenMessages: number;
   /** Bytes actually read from the file — proves the scan stays bounded. */
   bytesRead: number;
+  /**
+   * `session_meta.payload.originator` — WHO launched this codex run, as the
+   * codex CLI itself declares it. `codex-tui` is the interactive terminal UI (a
+   * human at a prompt); every other value (`orchard`, `claude-station`,
+   * `codex_exec`, `probe`, …) is a non-interactive/agent launch. FEAT-211 uses
+   * this as DECLARED provenance so `from:me` never counts an agent-launched
+   * codex session's user-role turns as the human's own words.
+   */
+  originator: string | null;
 }
 
 /**
@@ -127,6 +136,7 @@ export function readRolloutHead(filePath: string, headBytes = HEAD_BYTES): Rollo
     firstUserMessage: null,
     seenMessages: 0,
     bytesRead: 0,
+    originator: null,
   };
   let fd: number | null = null;
   try {
@@ -162,6 +172,7 @@ export function readRolloutHead(filePath: string, headBytes = HEAD_BYTES): Rollo
         if (typeof payload.cwd === 'string') res.cwd = payload.cwd;
         if (typeof payload.timestamp === 'string') res.startedAt = payload.timestamp;
         if (typeof payload.model === 'string') res.model = payload.model;
+        if (typeof payload.originator === 'string') res.originator = payload.originator;
         continue;
       }
       if (type === 'turn_context' && payload && typeof payload.model === 'string' && !res.model) {
@@ -362,6 +373,10 @@ export function listNativeCodexSessions(hostPath: string, opts: ListOptions = {}
       // Codex rollouts carry no Claude-CLI `entrypoint`; these are Orchard-owned
       // sessions surfaced by provider, never external programmatic clutter.
       entrypoint: null,
+      // FEAT-211 — codex's own launcher declaration (codex-tui = interactive
+      // human; anything else = agent). Threaded into the `from:me` lane test so
+      // an agent-launched codex session contributes no "me" text.
+      codexOriginator: head.originator,
       warnings: [],
       provider: 'openai',
       native: true,

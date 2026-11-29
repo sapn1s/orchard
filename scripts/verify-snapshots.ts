@@ -627,6 +627,113 @@ async function s4Failures(): Promise<void> {
   }
 }
 
+/* ===================================== 4b. unreadable entries degrade, not fail */
+
+/**
+ * BUG (2026-10-16): a single file `cp` cannot open for reading — a root-owned,
+ * mode-0600 artifact a container left in a user's project tree — made
+ * `cp --reflink=always` exit 1 and failed the WHOLE session-start snapshot, so
+ * the project was left with no restore point on every session start.
+ *
+ * The fixture reproduces the real condition without needing root: a file owned
+ * by this user with mode 000 is just as unreadable to its owner (EACCES on
+ * open) as a root-owned 0600 file is, and so is a mode-000 subdirectory. A
+ * snapshot must CAPTURE EVERYTHING IT CAN and RECORD what it could not, rather
+ * than failing entirely.
+ */
+async function s4bUnreadable(): Promise<void> {
+  section('4b. an unreadable entry is skipped+recorded, not fatal');
+
+  const proj = path.join(SCRATCH, 'p4u');
+  fs.mkdirSync(path.join(proj, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'src', 'ok.ts'), 'export const ok = 1;\n');
+  fs.writeFileSync(path.join(proj, 'readable.txt'), 'plain readable file\n');
+  // The real artifact: nested, under a directory this user owns and can read.
+  fs.mkdirSync(path.join(proj, '.work', 'batch8'), { recursive: true });
+  const unreadableFile = path.join(proj, '.work', 'batch8', 'dev-grafana-data.tgz');
+  fs.writeFileSync(unreadableFile, 'pretend container artifact\n');
+  fs.chmodSync(unreadableFile, 0o000);
+  // A whole subdirectory we cannot read (e.g. a root-owned 0700 container dir).
+  const unreadableDir = path.join(proj, 'secrets');
+  fs.mkdirSync(unreadableDir, { recursive: true });
+  fs.writeFileSync(path.join(unreadableDir, 'inside.txt'), 'hidden\n');
+  fs.chmodSync(unreadableDir, 0o000);
+
+  // Precondition: prove the fixture really is unreadable to US (not root), so the
+  // test is not vacuously green on a machine where the chmod had no effect.
+  let fileUnreadable = false;
+  try { fs.accessSync(unreadableFile, fs.constants.R_OK); } catch { fileUnreadable = true; }
+  check('precondition: the fixture file is genuinely unreadable to this user', fileUnreadable, `accessSync(R_OK) threw EACCES: ${fileUnreadable}`);
+
+  const p = makeProject('p4u', proj);
+
+  // THE must-FAIL assertion: before the fix, create() threw copy-failed here.
+  let meta: snaps.SnapshotMeta | null = null;
+  let threw: snaps.SnapshotError | null = null;
+  try {
+    meta = snaps.create(p, { reason: 'manual', label: 'partial' }).meta;
+  } catch (err) {
+    threw = err instanceof snaps.SnapshotError ? err : null;
+    console.log(`        (create threw: ${(err as Error).message.slice(0, 120)})`);
+  }
+  check(
+    'a snapshot of a tree with an unreadable entry SUCCEEDS instead of failing',
+    meta !== null && threw === null,
+    meta ? `snapshot ${meta.id} taken, ${meta.fileCount} files` : `FAILED: ${threw?.code} ${threw?.message.slice(0, 100)}`,
+  );
+
+  if (meta) {
+    const tree = snaps.snapshotTree('p4u', meta.id);
+    check(
+      'readable files ARE captured',
+      fs.existsSync(path.join(tree, 'readable.txt')) && fs.existsSync(path.join(tree, 'src', 'ok.ts')),
+      `readable.txt=${fs.existsSync(path.join(tree, 'readable.txt'))}, src/ok.ts=${fs.existsSync(path.join(tree, 'src', 'ok.ts'))}`,
+    );
+    check(
+      'the unreadable FILE is absent from the snapshot and RECORDED in meta.unreadableSkipped',
+      !fs.existsSync(path.join(tree, '.work', 'batch8', 'dev-grafana-data.tgz')) &&
+        meta.unreadableSkipped.includes('.work/batch8/dev-grafana-data.tgz'),
+      JSON.stringify(meta.unreadableSkipped),
+    );
+    check(
+      'the unreadable DIRECTORY is absent and recorded too',
+      !fs.existsSync(path.join(tree, 'secrets')) && meta.unreadableSkipped.includes('secrets'),
+      `secrets in tree: ${fs.existsSync(path.join(tree, 'secrets'))}; recorded: ${meta.unreadableSkipped.includes('secrets')}`,
+    );
+    // The surrounding readable structure (.work/batch8) is still there, minus the
+    // one file — a restore brings back everything that could be read.
+    check(
+      'the readable parent of the unreadable file is still captured',
+      fs.existsSync(path.join(tree, '.work', 'batch8')),
+      `.work/batch8 present: ${fs.existsSync(path.join(tree, '.work', 'batch8'))}`,
+    );
+  }
+
+  // Session-start path: status is "taken" (a restore point EXISTS), and the user
+  // is told it is partial through onError.
+  const statuses: string[] = [];
+  const errs: string[] = [];
+  const r = snaps.snapshotOnSessionStart(
+    makeProject('p4u2', proj, 'container'),
+    'cs-test',
+    { onStatus: (s) => statuses.push(s), onError: (m) => errs.push(m) },
+  );
+  check(
+    'snapshotOnSessionStart returns "taken" (there IS a restore point), not "failed"',
+    r.status === 'taken' && r.meta !== null,
+    `status=${r.status}, code=${r.code}, skipped=${JSON.stringify(r.meta?.unreadableSkipped)}`,
+  );
+  check(
+    'and it WARNS that the snapshot is partial (restore will not bring the entries back)',
+    errs.some((m) => /restore of this snapshot will not/i.test(m) && /dev-grafana-data\.tgz/.test(m)),
+    `${errs[0]?.slice(0, 150) ?? 'no warning emitted'}`,
+  );
+
+  // Cleanup: restore perms so SCRATCH can be removed at the end of the run.
+  try { fs.chmodSync(unreadableFile, 0o644); } catch { /* best effort */ }
+  try { fs.chmodSync(unreadableDir, 0o755); } catch { /* best effort */ }
+}
+
 /* ============================================================ 5. HTTP API */
 
 let server: ChildProcess | null = null;
@@ -811,6 +918,7 @@ async function main(): Promise<void> {
   await s3Restore();
   await s3bRestoreAtKeepLimit();
   await s4Failures();
+  await s4bUnreadable();
   await s5Http();
   await s6Live();
 }

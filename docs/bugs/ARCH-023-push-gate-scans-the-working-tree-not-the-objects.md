@@ -321,6 +321,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r10 IV re-run mx1ofyqg-3ae1b2b5 (confined run, 19/0). No unjudged object. BROKEN on 2 reachable non-leak findings: unfetched-remote over-scan false refusal; preflight ignores pushRemote."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "46c842cf-a7ff-4771-ae31-efada324d57b",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T10:41:31.566Z",
+      "author": "drain-r5-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r11 IV mx1phrez-0bee0d7b (confined, fixer 17/0). No unjudged object; the hook refuses in every case. BROKEN on 4 reachable preflight/hint findings: URL branch remote, push.default=matching, misleading hint in a single-branch clone, current/simple destination name."
     }
   ],
   "verification_class": "arch",
@@ -713,3 +727,36 @@ worth its risk.
   regressed-from: ARCH-023 r10 (the F1 over-scan without guidance). F2 is pre-existing.
   Bucket: SECURITY, so ONE clean-room IV follows.
   Evidence: drain-2026-11-29/r5/ (a023-after.txt, a023-mustfail.txt, ar-*.txt).
+
+### 2026-11-29 — drain-r5-lane
+- **Verification recorded:** dispatch anthropic run 46c842cf-a7ff-4771-ae31-efada324d57b — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r11 IV mx1phrez-0bee0d7b (confined, fixer 17/0). No unjudged object; the hook refuses in every case. BROKEN on 4 reachable preflight/hint findings: URL branch remote, push.default=matching, misleading hint in a single-branch clone, current/simple destination name.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — drain-r5-lane
+- **r11 IV BROKEN (4 preflight/hint findings) — parked:** r11 IV BROKEN. The one IV is spent, so this is PARKED for an orchestrator call.
+
+  The run was IV mx1phrez-0bee0d7b (anthropic run 46c842cf, same-provider; a cross-provider pass is still owed), range 615cc69. It ran confined, and the fixer suite gave 17/0 in the room. The r10 and push-range anti-regressions passed in the room.
+
+  No unjudged object reached a destination: in every finding the authoritative pre-push hook still refused. All 4 findings are REACHABLE, and each concerns either the preflight disagreeing with the real push or the hint misleading the user.
+
+  Findings:
+  - G1. URL branch remote. After `git push -u <fork-url> topic`, branch.topic.remote is a URL and @{upstream} does not resolve. The preflight then falls back to the single named remote (origin) and says PASS, while the real bare push goes to the fork URL and is refused. This is a preflight PASS on a destination the push does not go to. r11 reads branch.<b>.remote only when @{upstream} resolves.
+  - G2. push.default=matching (alone, or with remote.pushDefault). A bare push sends every matching branch, but the preflight judges only the current branch. It said PASS while the real push sent 2 ref updates and refused a new secret on the other branch.
+  - G3. Hint in a --single-branch clone (and in --depth clones, which imply it). The hint counts every absent refs/heads/* tip. In a fully fetched single-branch clone, a refusal on a genuinely NEW secret still says FETCH FIRST, and keeps saying it after a fetch, because the clone's refspec never fetches those branches.
+  - G4. push.default=current/simple with feat tracking origin/main. The preflight reports and judges destination main, but git pushes feat:feat (current) or refuses the push outright (simple). The leak verdicts did not diverge; only the reported destination branch differs.
+
+  Untested in the room:
+  - real hosted remotes and network transports;
+  - the r9, bug-272-r7 and bug-272-r8 suites (these were run here, confined, and gave 15/0, 49/0 and 39/0 on 615cc69);
+  - the hint against the cap with N pushurls;
+  - remote.<name>.push and push.followTags configs.
+
+  Pattern: r11 hand-modelled git's destination rules, and each config git supports that the model left out is a new mismatch. G1, G2 and G4 are all of this one class.
+
+  Options:
+  - (A) Recommended. The preflight asks git itself what a bare push would send: `git push --dry-run --porcelain --no-verify`, giving the destination plus the exact ref updates. It then feeds those lines to the gate once per push URL, exactly as the hook gets them. This removes the class: it covers URL remotes, matching, current, simple, upstream, remote.<name>.push and pushurls. For G3, count a missing branch tip only when a fetch refspec configured for that destination's remote would bring it; otherwise word the hint as `git fetch <remote> <branch>`. Cost: 1 build and 1 IV. The dry-run contacts the remote, which the gate's ls-remote already does.
+  - (B) Fail closed instead of modelling. For configs the preflight does not model (a URL branch remote, push.default other than simple/upstream/unset, a branch name that differs under current), return verdict error, "preflight cannot model this push; the hook decides", and never PASS. Fix G3's wording as in A. This is cheaper, but adds more config checks of the kind just shown to be brittle.
+  - (C) Accept the preflight residuals. The pre-push hook is the authoritative gate, and all three IVs found no unjudged object. ARCH-023 would land with G1-G4 recorded as a known preflight/hint residual. This unblocks pushing 433c323 now, but leaves a preflight that can say PASS for a push that will be refused.
+
+  433c323 stays unpushable until ARCH-023 HOLDS or C is chosen.
+
+  IV output: drain-2026-11-29/r5/a023-iv.out.

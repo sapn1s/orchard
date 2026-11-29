@@ -450,14 +450,16 @@ function destinationAdvertisedTips() {
   }
   return { shas: have, listed: true, note: null, missing: missingShas.size, fetchRemotes: [...remotes] };
 }
-/** r12 — the configured remotes whose fetch or push location is `url`, with their fetch refspecs. */
+/** r12 — the configured remotes whose FETCH location is `url`, with their fetch refspecs. A fetch
+ *  reads only remote.<name>.url, never a pushurl: a remote that fetches from A and pushes to B
+ *  cannot bring B's tips, so it must not be named (IV mx1q2kp3 C1). */
 function fetchRemotesFor(url) {
   let names = [];
   try { names = gitIn(['remote']).toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean); } catch { return []; }
   const res = [];
   for (const name of names) {
     const urls = new Set();
-    for (const a of [['remote', 'get-url', '--all', name], ['remote', 'get-url', '--push', '--all', name], ['config', '--get-all', `remote.${name}.url`]]) {
+    for (const a of [['remote', 'get-url', '--all', name], ['config', '--get-all', `remote.${name}.url`]]) {
       try { for (const u of gitIn(a).toString('utf8').split('\n')) if (u.trim()) urls.add(u.trim()); } catch { /* none */ }
     }
     if (!urls.has(url)) continue;

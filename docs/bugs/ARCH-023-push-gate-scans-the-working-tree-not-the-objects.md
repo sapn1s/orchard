@@ -335,6 +335,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r11 IV mx1phrez-0bee0d7b (confined, fixer 17/0). No unjudged object; the hook refuses in every case. BROKEN on 4 reachable preflight/hint findings: URL branch remote, push.default=matching, misleading hint in a single-branch clone, current/simple destination name."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "0d8e4c55-bc8f-4e57-bcf7-43a17bc5cef8",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T10:59:37.702Z",
+      "author": "drain-r6-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r12 IV mx1q2kp3-d67c1f17 (confined, 19/0). No unjudged object. BROKEN: preflight vs real push on non-fast-forward (3rd agreement break, fallback C); URL echo in range/git stderr; FETCH FIRST names a remote whose url != pushurl."
     }
   ],
   "verification_class": "arch",
@@ -806,3 +820,37 @@ worth its risk.
   regressed-from: ARCH-023 r11 (G1/G2/G4: hand-modelled destination; G3: hint counted unfetchable branches).
   Bucket: SECURITY, so ONE clean-room IV follows.
   Evidence: drain-2026-11-29/r6/.
+
+### 2026-11-29 — drain-r6-lane
+- **Verification recorded:** dispatch anthropic run 0d8e4c55-bc8f-4e57-bcf7-43a17bc5cef8 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r12 IV mx1q2kp3-d67c1f17 (confined, 19/0). No unjudged object. BROKEN: preflight vs real push on non-fast-forward (3rd agreement break, fallback C); URL echo in range/git stderr; FETCH FIRST names a remote whose url != pushurl.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — drain-r6-lane
+- **r12 IV BROKEN (agreement, 3rd break) — fallback C applied:** r12 rescope, applying the orchestrator's PRE-DECIDED fallback (option C).
+
+  IV mx1q2kp3-d67c1f17 broke "the preflight agrees with the real push" a third time, on a non-fast-forward push (B1, B1b): git rejects the ref, but the hook passes it. Per the decision, the agreement is NOT patched.
+  - The preflight is ADVISORY, and every answer (text and reason) carries "PUSH PREFLIGHT (advisory): ... The installed pre-push hook is the only gate, and git itself may still reject the push (e.g. a non-fast-forward ref)."
+  - The nothing-to-push wording no longer claims "everything is up to date" alone. It names the case where git rejects the refs.
+  - The verify is re-run with the property "no object reaches a destination unscanned" (the hook), plus H1-H4.
+  - H4 was not defined by the dispatch. The lane defined it as: "the preflight never echoes a push URL, credential or git-quoted path."
+
+  Two non-agreement findings of the same room were REGRESSIONS introduced by r12 itself, so they are fixed, not accepted:
+  - (3) URL echo. range.remote carried git's $1, which is the URL for a URL push, and the error reason quoted git's stderr (URLs, paths). Now only a CONFIGURED remote name is ever shown, and git's stderr is classified into a fixed reason, never echoed.
+  - (C1) The FETCH FIRST remote match also counted pushurls. A fetch reads only remote.<name>.url, so pushurls no longer count.
+
+  SUITE verify-arch-023-r12 (confined): 25/0.
+  Must-FAIL against 88e87e9 (the r12 build): 19 passed, 6 failed. The 6 are the new R1-R5b cases.
+  Anti-regressions (confined):
+  - r11 17/0
+  - r10 19/0
+  - push-range 77/0
+  - r9 15/0
+  - bug-272-r7 49/0
+  - bug-272-r8 39/0
+  - bug-272 47/0
+  - bug-272-r3 27/27
+  - bug-268-leak-check 19/0
+  - bug-268-leak-check-client 43/0
+  - tsc clean
+
+  regressed-from: ARCH-023 r12 build 88e87e9 (findings 3 and C1).
+  Evidence: drain-2026-11-29/r6/ (a023-iv1.out, a023-req-c.md, ar2-*.txt, a023-mustfail-*.txt).

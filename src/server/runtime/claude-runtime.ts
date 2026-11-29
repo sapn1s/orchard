@@ -668,8 +668,24 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
   try { localSha = String((await execFileAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: repoPath, timeout: 10_000 })).stdout).trim(); }
   catch { localSha = ''; }
   const noRange = { branch, upstream: null, remote: null, remoteBranch: branch, local: localSha, remoteSha: null };
-  // Never echo a URL's embedded credential in a reason.
-  const scrub = (t: string) => t.replace(/(\/\/)[^/@\s]*@/g, '$1***@');
+  // ARCH-023 r12 rescope (option C after IV mx1q2kp3): this preflight is ADVISORY. It forecasts the
+  // leak gate for a bare push; it does not promise git will accept the push (git may still reject a
+  // non-fast-forward ref, for one). Every answer says so.
+  const ADVISORY = 'PUSH PREFLIGHT (advisory): forecasts the pre-push leak gate for a bare `git push`. The installed pre-push hook is the only gate, and git itself may still reject the push (e.g. a non-fast-forward ref).';
+  // Only a CONFIGURED remote name is ever shown. git's `$1` is the URL itself for a URL push, and
+  // git's own messages quote URLs and paths, which can carry a credential or a private path (IV
+  // mx1q2kp3 property 3). So git's stderr is never echoed: it is classified into a fixed reason.
+  let remoteNames = new Set<string>();
+  try { remoteNames = new Set(String((await execFileAsync('git', ['remote'], { cwd: repoPath, timeout: 10_000 })).stdout).split('\n').map((s) => s.trim()).filter(Boolean)); }
+  catch { remoteNames = new Set(); }
+  const gitRefusal = (stderr: string, code: number): string => {
+    if (/upstream branch of your current branch does not match/i.test(stderr)) return 'push.default=simple: the current branch\'s name differs from its upstream branch';
+    if (/not currently on a branch/i.test(stderr)) return 'HEAD is detached (no current branch)';
+    if (/push\.default is "nothing"/i.test(stderr)) return 'push.default is "nothing" and no refspec is given';
+    if (/has no upstream branch/i.test(stderr)) return 'the current branch has no upstream branch';
+    if (/does not appear to be a git repository|Could not read from remote|unable to access|Authentication failed|could not resolve host|Connection refused|Failed to connect/i.test(stderr)) return 'the push destination could not be reached or read';
+    return `git push --dry-run exited ${code}`;
+  };
   let capDir: string;
   try { capDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orchard-push-preflight-')); }
   catch (e) { return { ok: false, verdict: 'error', reason: `cannot create a scratch dir for the push preflight: ${(e as Error).message}`, range: noRange }; }
@@ -705,23 +721,23 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
   } finally {
     try { fs.rmSync(capDir, { recursive: true, force: true }); } catch { /* best-effort */ }
   }
-  if (dry.code === -1) return { ok: false, verdict: 'error', reason: 'asking git what a bare `git push` would send timed out after 60s (`git push --dry-run`) — the pre-push hook still decides the real push', range: noRange };
+  if (dry.code === -1) return { ok: false, verdict: 'error', reason: `asking git what a bare \`git push\` would send timed out after 60s (\`git push --dry-run\`). ${ADVISORY}`, range: noRange };
   if (!dests.length) {
-    const msg = scrub(dry.stderr.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ')).slice(0, 400);
-    if (/No configured push destination/i.test(msg)) return { ok: true, verdict: 'nothing-to-push', reason: 'no push destination is configured for this repo — there is nothing to push', range: noRange };
-    if (dry.code === 0) return { ok: true, verdict: 'nothing-to-push', reason: `a bare \`git push\` would send nothing${msg ? ` (${msg})` : ''}`, range: noRange };
-    return { ok: false, verdict: 'error', reason: `a bare \`git push\` would be refused by git itself before any leak scan: ${msg || `git push --dry-run exit ${dry.code}`}`, range: noRange };
+    if (/No configured push destination/i.test(dry.stderr)) return { ok: true, verdict: 'nothing-to-push', reason: `no push destination is configured for this repo — there is nothing to push. ${ADVISORY}`, range: noRange };
+    if (dry.code === 0) return { ok: true, verdict: 'nothing-to-push', reason: `a bare \`git push\` would send nothing. ${ADVISORY}`, range: noRange };
+    return { ok: false, verdict: 'error', reason: `a bare \`git push\` would be refused by git itself before any leak scan: ${gitRefusal(dry.stderr, dry.code)} (run \`git push --dry-run\` to see git's own message). ${ADVISORY}`, range: noRange };
   }
   const updates = dests.flatMap((d) => d.lines);
   const first = dests.find((d) => d.lines.length) ?? dests[0];
   const f0 = (first.lines[0] ?? '').split(' ');
+  const shownName = (d: Dest): string | null => (d.name && remoteNames.has(d.name) ? d.name : null);
   const range = {
-    branch, upstream: null, remote: first.name || null,
+    branch, upstream: null, remote: shownName(first),
     remoteBranch: (f0[2] ?? '').replace(/^refs\/heads\//, '') || branch,
     local: f0[1] && f0[1] !== ZERO ? f0[1] : localSha,
     remoteSha: f0[3] && f0[3] !== ZERO ? f0[3] : null,
   };
-  if (!updates.length) return { ok: true, verdict: 'nothing-to-push', reason: 'everything is up to date — a bare `git push` would send no ref update', range };
+  if (!updates.length) return { ok: true, verdict: 'nothing-to-push', reason: `git would hand the pre-push hook no ref update (everything is up to date, or git itself rejects the refs, e.g. non-fast-forward), so there is nothing for the leak gate to judge. ${ADVISORY}`, range };
   const gate = hostLeakGatePath();
   const runGate = (url: string, stdin: string) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     // The same command line the installed hook execs: `leak-gate.mjs --summary --push-range --push-url="$2"`.
@@ -745,8 +761,9 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
     const result = await runGate(d.url, `${d.lines.join('\n')}\n`);
     const combined = `${result.stdout}${result.stdout && result.stderr ? '\n' : ''}${result.stderr}`.trim();
     // Never echo the URL itself: it can carry an embedded credential. $1 is a remote name, or the
-    // URL itself for a URL push, so it is only shown when it is not URL-like.
-    const who = d.name && d.name !== d.url && !/[:/\\]/.test(d.name) ? ` of ${d.name}` : '';
+    // URL itself for a URL push, so it is only shown when it is a configured remote name.
+    const nm = shownName(d);
+    const who = nm ? ` of ${nm}` : '';
     const label = judged.length > 1 ? `PUSH LOCATION ${i + 1}/${judged.length}${who}:\n` : '';
     if (result.code === 0 || result.code === 1) {
       if (result.code === 1) failed = true;
@@ -761,7 +778,7 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
     const where = judged.length > 1 ? ` (push location ${i + 1}/${judged.length}${who})` : '';
     return { ok: false, verdict: 'error', reason: `push-range scan aborted (fail-closed)${where}: ${cause.slice(0, 300)}`, range };
   }
-  const text = capGateOutput(texts.join('\n'));
+  const text = capGateOutput(`${ADVISORY}\n${texts.join('\n')}`);
   return failed ? { ok: false, verdict: 'fail', text, range } : { ok: true, verdict: 'pass', text, range };
 }
 

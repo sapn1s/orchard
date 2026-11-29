@@ -250,6 +250,54 @@ try {
     const pf6 = await runPushLeakCheckForRepoAsync(r.dir);
     check('S6 detached HEAD: an error quoting git (git refuses a bare push), never PASS', pf6.verdict === 'error', pfs(pf6));
   }
+  console.log('\n── R. r12 rescope (IV mx1q2kp3): advisory, no URL echo, the hint reads only fetch locations');
+  {
+    const ADV = /PUSH PREFLIGHT \(advisory\)/;
+    const leaks = (pf, needle) => JSON.stringify({ t: pf.text ?? '', r: pf.reason ?? '', g: pf.range ?? null }).includes(needle);
+    // R1: URL branch remote: the URL appears nowhere, including range.
+    const r = publishedRepo('r1', { withSecret: false });
+    const fork = bare('r1-fork');
+    gitf(r.dir, 'checkout', '-q', '-b', 'topic');
+    gitf(r.dir, 'config', 'branch.topic.remote', `file://${fork}`); gitf(r.dir, 'config', 'branch.topic.merge', 'refs/heads/topic');
+    w(r.dir, 'src/n.js', 'export const n = 1;\n'); commitAll(r.dir, 'clean');
+    const pf = await runPushLeakCheckForRepoAsync(r.dir);
+    check('R1 must-FAIL: a URL branch remote — the push URL is in neither text, reason nor range (range.remote is null)', !leaks(pf, fork) && pf.range?.remote === null && ADV.test(pf.text ?? ''), pfs(pf));
+    // R2: an unreachable credentialed URL and a dead path: git's message (which quotes them) is never echoed.
+    gitf(r.dir, 'config', 'branch.topic.remote', ['https://user', ':tok-CREDSECRET', '@127.0.0.1:1/private-PATHSECRET/repo.git'].join(''));
+    const pf2 = await runPushLeakCheckForRepoAsync(r.dir);
+    check('R2 must-FAIL: unreachable credentialed URL — error, and neither the credential, the host nor the path is echoed', pf2.verdict === 'error' && !leaks(pf2, 'CREDSECRET') && !leaks(pf2, 'PATHSECRET') && !leaks(pf2, '127.0.0.1') && ADV.test(pf2.reason ?? ''), pfs(pf2));
+    gitf(r.dir, 'checkout', '-q', 'main');
+    gitf(r.dir, 'remote', 'set-url', '--push', 'origin', '/nonexistent/tok-PATHSECRET/repo.git');
+    w(r.dir, 'src/m.js', 'export const m = 1;\n'); commitAll(r.dir, 'clean 2');
+    const pf3 = await runPushLeakCheckForRepoAsync(r.dir);
+    check('R3 must-FAIL: a dead pushurl path — error, path not echoed', pf3.verdict === 'error' && !leaks(pf3, 'PATHSECRET'), pfs(pf3));
+  }
+  {
+    // R4: origin fetches from A (fully fetched) and pushes to B whose main moved: a fetch of origin reads A only.
+    const a = publishedRepo('r4', { withSecret: false });
+    const b = bare('r4-b');
+    const s = send(a.dir, '-q', '--no-verify', b, 'main'); if (s.code !== 0) throw new Error(`r4 seed b: ${s.err}`);
+    teammateAdvances(b, 'r4');
+    gitf(a.dir, 'remote', 'set-url', '--push', 'origin', b);
+    gitf(a.dir, 'checkout', '-q', '-b', 'leak');
+    w(a.dir, 'src/leak.js', `export const k = "${SECRET}";\n`); commitAll(a.dir, 'genuinely new secret');
+    const p = send(a.dir, 'origin', 'leak');
+    check('R4 must-FAIL: url=A (fetched), pushurl=B (moved) — refusing a NEW secret does not tell the user to `git fetch origin` (it reads A)', p.code !== 0 && /LEAK GATE: FAIL/.test(p.err) && !HINT.test(both(p)), `${brief(p)}; hint ${(both(p).split('\n').find((l) => HINT.test(l)) ?? '').slice(0, 160)}`);
+  }
+  {
+    // R5: non-fast-forward — the preflight forecasts only the leak gate and SAYS so.
+    const r = publishedRepo('r5', { withSecret: false });
+    teammateAdvances(r.remote, 'r5');
+    w(r.dir, 'src/n.js', 'export const n = 1;\n'); commitAll(r.dir, 'diverged');
+    const pf = await runPushLeakCheckForRepoAsync(r.dir);
+    const real = send(r.dir);
+    check('R5 non-fast-forward, un-fetched: git rejects the real push; the preflight output states it is advisory and that git may still reject (e.g. non-fast-forward)',
+      real.code !== 0 && /PUSH PREFLIGHT \(advisory\)/.test(`${pf.text ?? ''}${pf.reason ?? ''}`) && /non-fast-forward/.test(`${pf.text ?? ''}${pf.reason ?? ''}`), `${pfs(pf)}; real exit ${real.code}`);
+    gitf(r.dir, 'fetch', '-q', 'origin');
+    const pf2 = await runPushLeakCheckForRepoAsync(r.dir);
+    check('R5b same, after fetch (git rejects locally, the hook gets no update): nothing-to-push does NOT claim "everything is up to date" alone; it names the rejection case',
+      pf2.verdict === 'nothing-to-push' && /rejects the refs, e\.g\. non-fast-forward/.test(pf2.reason ?? ''), pfs(pf2));
+  }
   void ZERO; void runHook;
 } catch (e) {
   failN++;

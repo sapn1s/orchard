@@ -1204,6 +1204,116 @@ section('N. r10 parsePackedRefs — the 13-item attack list (uppercase/mixed oid
   }
 }
 
+/* ───────────────────────────── O. r11 — shapes git never writes fail CLOSED (dup packed line, non-UTF-8 names) ───────────────────────────── */
+section('O. r11 — a packed-refs DUPLICATE or a non-UTF-8 ref name is refused unverifiable, never modelled');
+{
+  const { diffRefLedger } = await import('./lib/ref-ledger.mjs');
+  const commonDirOf = (main) => gitOut(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const landNow = (main, sr, journal, tip, ticket = 'FEAT-O') => landTicket({ git: GIT, mainRepo: main, ticket, scratchRoot: sr, journalPath: journal, orchardRoot: ORCHARD_ROOT, verifications: holdsFor(main, tip), title: 'x', runLandCheck: okStub, rawObjectScan: okScan });
+  // r10 candidate parser VERBATIM (the must-FAIL anchor): name-keyed map, last line wins, utf8 decode.
+  function r10ParsePacked(buf) {
+    const refs = {};
+    for (const rawLine of buf.toString('utf8').split('\n')) {
+      const line = rawLine.replace(/\r$/, '');
+      if (line === '' || /^# pack-refs with:/.test(line) || /^\^[0-9a-fA-F]{40,64}[ \t]*$/.test(line)) continue;
+      const m = line.match(/^([0-9a-fA-F]{40,64})[ \t]+(\S.*?)[ \t]*$/);
+      if (m) { refs[m[2]] = { oid: m[1].toLowerCase(), symref: null }; continue; }
+      refs['packed-raw:x'] = { oid: 'raw', symref: null };
+    }
+    return refs;
+  }
+  const bytes = (str, ...tail) => Buffer.concat([Buffer.from(str, 'utf8'), Buffer.from(tail)]);
+  function setup() {
+    const { main, sr, journal } = freshMain();
+    const { tip } = branchCommit(main, sr, 'FEAT-O', { 'b.txt': 'feature\n' });
+    git(main, ['pack-refs', '--all']);
+    const common = commonDirOf(main);
+    const prPath = path.join(common, 'packed-refs');
+    const base = refLedgerSnapshot(main, { git: GIT });
+    appendJournal(journal, { type: 'baseline', snapshot: base });
+    const A = gitOut(main, ['rev-parse', 'main']);
+    const B = gitOut(main, ['commit-tree', `${A}^{tree}`, '-m', 'other']);
+    return { main, sr, journal, tip, common, prPath, base, A, B };
+  }
+  const refused = (s) => {
+    const snap = refLedgerSnapshot(s.main, { git: GIT });
+    return { snap, land: landNow(s.main, s.sr, s.journal, s.tip) };
+  };
+
+  // O1/O2 a DUPLICATE packed line for main / for the ticket branch, inserted BEFORE the real one.
+  for (const [label, ref] of [['O1 dup-before-main', 'refs/heads/main'], ['O2 dup-before-ticket', 'refs/heads/ticket/FEAT-O']]) {
+    const s = setup();
+    const lines = fs.readFileSync(s.prPath, 'utf8').split('\n');
+    const at = lines.findIndex((l) => l.endsWith(` ${ref}`));
+    lines.splice(at, 0, `${s.B} ${ref}`);
+    fs.writeFileSync(s.prPath, lines.join('\n'));
+    const gitNow = gitOut(s.main, ['rev-parse', ref]);
+    const r10 = r10ParsePacked(fs.readFileSync(s.prPath));
+    // git's sorted-file lookup may resolve EITHER line (IV run mx18m2gg saw the inserted one win) — the
+    // ledger must not depend on which, so this is reported, not asserted.
+    console.log(`        info: git resolves ${ref} → ${gitNow} (baseline ${s.base.refs[ref]?.oid})`);
+    check(`${label} packed-refs now lists ${ref} TWICE (the crafted shape is in place)`, fs.readFileSync(s.prPath, 'utf8').split('\n').filter((x) => x.endsWith(` ${ref}`)).length === 2);
+    check(`${label} r10 parser is BLIND (last line wins → value == baseline; must-FAIL anchor)`, r10[ref]?.oid === s.base.refs[ref]?.oid, JSON.stringify(r10[ref]));
+    const { snap, land: l } = refused(s);
+    check(`${label} r11 snapshot reports unverifiable packed-duplicate`, (snap.unverifiable || []).some((u) => u.reason === 'packed-duplicate'), JSON.stringify(snap.unverifiable));
+    check(`${label} land REFUSED (unverifiable-worktree, or an earlier fail-closed gate such as stale-holds when git resolves the moved tip)`, l.ok === false && ['unverifiable-worktree', 'stale-holds'].includes(l.reason), `${l.ok} ${l.reason}`);
+  }
+
+  // O3 two packed refnames differing only in non-UTF-8 bytes collapse under a utf8 decode.
+  {
+    const s = setup();
+    fs.appendFileSync(s.prPath, Buffer.concat([bytes(`${s.A} refs/heads/x`, 0xff, 0x0a), bytes(`${s.B} refs/heads/x`, 0xfe, 0x0a)]));
+    const r10 = r10ParsePacked(fs.readFileSync(s.prPath));
+    const r10Keys = Object.keys(r10).filter((k) => k.startsWith('refs/heads/x'));
+    check('O3 nonutf8-packed r10 parser COLLAPSES two distinct refnames to one key (must-FAIL anchor)', r10Keys.length === 1, JSON.stringify(r10Keys));
+    const { snap, land: l } = refused(s);
+    check('O3 nonutf8-packed r11 snapshot reports unverifiable non-utf8', (snap.unverifiable || []).some((u) => u.reason === 'non-utf8'), JSON.stringify(snap.unverifiable));
+    check('O3 nonutf8-packed land REFUSED unverifiable-worktree', l.ok === false && l.reason === 'unverifiable-worktree', `${l.ok} ${l.reason}`);
+  }
+
+  // O4 two LOOSE ref files whose names differ only in non-UTF-8 bytes.
+  {
+    const s = setup();
+    const dir = path.join(s.common, 'refs', 'heads');
+    fs.writeFileSync(bytes(`${dir}/y`, 0xfe), s.A + '\n');
+    fs.writeFileSync(bytes(`${dir}/y`, 0xff), s.A + '\n');
+    const decoded = fs.readdirSync(dir).filter((n) => n.startsWith('y'));
+    check('O4 nonutf8-loose a utf8 readdir (the r10 walk) yields two IDENTICAL names (must-FAIL anchor)', decoded.length === 2 && decoded[0] === decoded[1], JSON.stringify(decoded));
+    const { snap, land: l } = refused(s);
+    check('O4 nonutf8-loose r11 snapshot reports unverifiable non-utf8', (snap.unverifiable || []).some((u) => u.reason === 'non-utf8'), JSON.stringify(snap.unverifiable));
+    check('O4 nonutf8-loose land REFUSED unverifiable-worktree', l.ok === false && l.reason === 'unverifiable-worktree', `${l.ok} ${l.reason}`);
+  }
+
+  // O5 a worktree ADMIN dir whose name is not UTF-8 (the decoded path does not exist → r10 skipped it).
+  {
+    const s = setup();
+    const admin = bytes(`${path.join(s.common, 'worktrees')}/g`, 0xff);
+    fs.mkdirSync(Buffer.concat([admin, Buffer.from('/refs/heads')]), { recursive: true });
+    fs.writeFileSync(Buffer.concat([admin, Buffer.from('/refs/heads/evil')]), s.A + '\n');
+    const decodedPath = path.join(s.common, 'worktrees', fs.readdirSync(path.join(s.common, 'worktrees')).find((n) => n.startsWith('g')));
+    check('O5 nonutf8-admin the utf8-decoded admin path does NOT exist (r10 lstat → absent → skipped; must-FAIL anchor)', !fs.existsSync(decodedPath), decodedPath);
+    const { snap, land: l } = refused(s);
+    check('O5 nonutf8-admin r11 snapshot reports unverifiable non-utf8', (snap.unverifiable || []).some((u) => u.reason === 'non-utf8'), JSON.stringify(snap.unverifiable));
+    check('O5 nonutf8-admin land REFUSED unverifiable-worktree', l.ok === false && l.reason === 'unverifiable-worktree', `${l.ok} ${l.reason}`);
+  }
+
+  // O6 positive controls — ordinary git is never refused by the new rules.
+  {
+    const s = setup();
+    git(s.main, ['update-ref', 'refs/heads/ü-ticket', s.A]); // a VALID UTF-8 non-ASCII name
+    let snap = refLedgerSnapshot(s.main, { git: GIT });
+    const d = diffRefLedger(s.base, snap);
+    check('O6 a valid UTF-8 non-ASCII ref is NOT unverifiable and IS detected as added', (snap.unverifiable || []).length === 0 && d.added.includes('refs/heads/ü-ticket'), JSON.stringify({ u: snap.unverifiable, added: d.added }));
+    git(s.main, ['update-ref', 'refs/heads/main', s.B]); git(s.main, ['update-ref', 'refs/heads/main', s.A]); // loose override of a packed ref
+    git(s.main, ['pack-refs', '--all']);                                                                  // git re-packs: no duplicate
+    snap = refLedgerSnapshot(s.main, { git: GIT });
+    check('O6 a real loose-over-packed update + pack-refs --all leaves NO packed-duplicate', !(snap.unverifiable || []).some((u) => u.reason === 'packed-duplicate'), JSON.stringify(snap.unverifiable));
+    const t = setup();
+    const l = landNow(t.main, t.sr, t.journal, t.tip);
+    check('O6 a normal land over a real packed-refs SUCCEEDS (no false refusal)', l.ok === true, `${l.ok} ${l.reason}`);
+  }
+}
+
 /* ───────────────────────────── summary ───────────────────────────── */
 console.log(`\n${failN === 0 ? 'ALL PASS' : 'FAILURES'}: ${pass} passed, ${failN} failed`);
 if (fails.length) for (const f of fails) console.log(`  ✗ ${f}`);

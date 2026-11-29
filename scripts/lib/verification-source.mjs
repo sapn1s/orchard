@@ -331,7 +331,7 @@ export function entryProblems(e) {
     if (typeof e.candidate !== 'string' || !/^[0-9a-f]{64}$/.test(e.candidate)) p.push('a committed verdict is bound to a candidate hash');
     if (typeof e.bound_head !== 'string' || !/^[0-9a-f]{40,64}$/.test(e.bound_head)) p.push('bound_head must be a git commit id for a committed verdict');
     if (typeof e.bound_ticket !== 'string' || !TICKET_ID_RE.test(e.bound_ticket)) p.push('bound_ticket must be a ticket id for a committed verdict');
-    if (!Array.isArray(e.bound_files) || !e.bound_files.length || e.bound_files.some((b) => !b || typeof b.path !== 'string' || /[\r\n\u2028\u2029]/.test(b.path) || !(b.blob === null || (typeof b.blob === 'string' && /^[0-9a-f]{40,64}$/.test(b.blob))))) p.push('bound_files must be [{path, blob|null}] for a committed verdict');
+    if (!Array.isArray(e.bound_files) || !e.bound_files.length || e.bound_files.some((b) => !b || typeof b.path !== 'string' || /[\r\n\u2028\u2029]/.test(b.path) || !(b.blob === null || (typeof b.blob === 'string' && /^[0-9a-f]{40,64}$/.test(b.blob))) || !(b.mode === null ? b.blob === null : (typeof b.mode === 'string' && /^\d{6}$/.test(b.mode) && b.blob !== null)))) p.push('bound_files must be [{path, blob|null, mode|null}] (mode null exactly when blob is null) for a committed verdict');
   } else if (e.verify_mode !== undefined && e.verify_mode !== null && !['clean-candidate', 'mixed-state', 'branch'].includes(e.verify_mode)) {
     p.push(`verify_mode ${JSON.stringify(e.verify_mode)} is not one of clean-candidate|mixed-state|committed|branch`);
   }

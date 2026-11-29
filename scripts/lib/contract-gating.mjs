@@ -110,7 +110,8 @@ export function countableEntries(entries, { boardDir = null, id = null, env = pr
 
 /* ── FEAT-215 r15: READ-TIME currency of a COMMITTED verdict ─────────────────────────────────
  * A verdict recorded on a committed candidate (verify_mode "committed") binds ticket bound_ticket's
- * code as committed at bound_head: bound_files is [{path, blob|null}] at that HEAD. It counts only
+ * code as committed at bound_head: bound_files is [{path, blob|null, mode|null}] at that HEAD (mode: a
+ * chmod or a file-to-symlink swap is a change too, as it is for the candidate identity). It counts only
  * while the board repo's CURRENT HEAD still holds exactly those blobs — so a range verdict stops
  * counting the moment a later commit changes one of T's files — and only for bound_ticket. When the
  * board dir is unknown, git cannot answer, or the binding is malformed, it does NOT count
@@ -123,7 +124,7 @@ function gitIn(dir, args) {
 /** null when HEAD (in `dir`'s repo) holds exactly `bound`; else a short reason. */
 export function committedBindingDrift(dir, bound) {
   if (!dir) return 'no board repo to check against';
-  if (!Array.isArray(bound) || !bound.length || bound.some((b) => !b || typeof b.path !== 'string' || !(b.blob === null || (typeof b.blob === 'string' && /^[0-9a-f]{40,64}$/.test(b.blob))))) return 'malformed binding';
+  if (!Array.isArray(bound) || !bound.length || bound.some((b) => !b || typeof b.path !== 'string' || !(b.blob === null || (typeof b.blob === 'string' && /^[0-9a-f]{40,64}$/.test(b.blob))) || !(b.mode === null ? b.blob === null : (typeof b.mode === 'string' && /^\d{6}$/.test(b.mode) && b.blob !== null)))) return 'malformed binding';
   const head = gitIn(dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
   if (!head) return 'git cannot read HEAD';
   const key = JSON.stringify([path.resolve(dir), head.trim(), bound.map((b) => b.path)]);
@@ -134,12 +135,12 @@ export function committedBindingDrift(dir, bound) {
     at = new Map();
     for (const line of out.split('\0').filter(Boolean)) {
       const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(line);
-      if (m && m[2] === 'blob') at.set(m[4], m[3]);
+      if (m) at.set(m[4], m[2] === 'blob' ? `${m[1]} ${m[3]}` : `${m[2]} ${m[3]}`);
     }
     if (lsCache.size > 512) lsCache.clear();
     lsCache.set(key, at);
   }
-  const changed = bound.filter((b) => (at.get(b.path) ?? null) !== b.blob).map((b) => b.path);
+  const changed = bound.filter((b) => (at.get(b.path) ?? null) !== (b.blob === null ? null : `${b.mode} ${b.blob}`)).map((b) => b.path);
   return changed.length ? `changed at HEAD since the verdict: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` (+${changed.length - 5})` : ''}` : null;
 }
 /** Does a committed-mode entry still stand for ticket `id` now? (Non-committed entries: always.) */

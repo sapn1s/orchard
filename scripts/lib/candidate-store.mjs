@@ -876,7 +876,9 @@ export function freezeCommitted({ repo, id, range, files = null, include = DEFAU
   const rev = (r) => { const x = git(top, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { allowFail: true }); return (x.status ?? 1) === 0 ? String(x.stdout).trim() : null; };
   const raw = String(range ?? '').trim();
   if (!raw || /\.\.\./.test(raw)) fail('bad-range', `committed freeze ${id}: --range must be A..HEAD or A (got ${JSON.stringify(range)})`);
-  const [a, b] = raw.includes('..') ? raw.split('..') : [raw, 'HEAD'];
+  const parts = raw.includes('..') ? raw.split('..') : [raw, 'HEAD'];
+  if (parts.length !== 2 || !parts[0]) fail('bad-range', `committed freeze ${id}: --range must be A..HEAD or A (got ${JSON.stringify(range)})`);
+  const [a, b] = parts;
   const base = rev(a); const head = rev(b || 'HEAD');
   if (!base || !head) fail('bad-range', `committed freeze ${id}: ${raw} does not resolve to two commits`);
   if (head !== info.head) fail('head-moved', `committed freeze ${id}: the range ends at ${head.slice(0, 12)}, not HEAD ${info.head.slice(0, 12)} — a committed verdict binds to HEAD (what would be pushed)`);

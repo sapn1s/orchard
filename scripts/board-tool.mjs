@@ -911,7 +911,7 @@ async function verbVerified(root, flags) {
       const headNow = (() => { const r = spawnSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD^{commit}'], { encoding: 'utf8' }); return (r.status ?? 1) === 0 ? String(r.stdout).trim() : null; })();
       if (headNow !== candidateManifest.head) throw new Refusal('head-moved', `verified: HEAD is ${String(headNow).slice(0, 12)}, but committed candidate ${candidate.slice(0, 12)} was frozen (and verified) at ${String(candidateManifest.head).slice(0, 12)} — HEAD moved since the run, so record nothing; verify again at the current HEAD`);
       const VSm = await import('./lib/verification-source.mjs');
-      const bound = candidateManifest.files.map((f) => ({ path: f.path, blob: f.deleted ? null : f.blob })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      const bound = candidateManifest.files.map((f) => ({ path: f.path, blob: f.deleted ? null : f.blob, mode: f.deleted ? null : f.mode })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
       const drift = VSm.committedBindingDrift(root, bound);
       if (drift) throw new Refusal('head-moved', `verified: committed candidate ${candidate.slice(0, 12)}'s frozen files are not what HEAD holds (${drift}); nothing was written`);
       committedBinding = { bound_head: candidateManifest.head, bound_ticket: candidateManifest.ticket, bound_files: bound };

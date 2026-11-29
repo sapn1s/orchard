@@ -75,9 +75,24 @@ const codeOf = (r) => (r?.ok === false ? r.refusal?.code ?? 'refused' : r?.err ?
 try {
   /* ── setup: real board copy + scratch history with an upstream ── */
   const R = path.join(scratch, 'repo'); const UP = path.join(scratch, 'up.git');
+  // The real board when present; a verifier's clean room strips docs/bugs by design, so a SYNTHETIC
+  // busy board (110 record tickets, mixed verification history) is built through the real writer instead.
+  const REAL_BOARD = fs.existsSync(path.join(REPO, 'docs', 'bugs', 'INDEX.md'));
   fs.mkdirSync(path.join(R, 'docs', 'bugs'), { recursive: true });
-  fs.cpSync(path.join(REPO, 'docs', 'bugs'), path.join(R, 'docs', 'bugs'), { recursive: true });
   fs.writeFileSync(path.join(R, 'package.json'), `${JSON.stringify({ name: 'scratch', private: true, type: 'module' })}\n`);
+  if (REAL_BOARD) fs.cpSync(path.join(REPO, 'docs', 'bugs'), path.join(R, 'docs', 'bugs'), { recursive: true });
+  else {
+    console.log('NOTE  docs/bugs is absent (clean room): building a SYNTHETIC busy board through board-tool file/verified');
+    fs.writeFileSync(path.join(R, 'docs', 'bugs', 'INDEX.md'), '# Board\n\n## Open\n\n| ID | Title | Owner | Status | Sev |\n|----|-------|-------|--------|-----|\n\n## Done\n\n| ID | Title | Owner | Status | Sev |\n|----|-------|-------|--------|-----|\n\n## Shipped earlier (pre-tracker)\n\n');
+    for (let i = 0; i < 110; i += 1) {
+      const r = await boardTool(['file', `--json=${JSON.stringify({ type: ['bug', 'feature'][i % 2], title: `synthetic ticket ${i} about the export flow`, severity: ['low', 'medium', 'high'][i % 3], summary: `export case ${i} misbehaves`, impact_if_we_wait: 'users keep hitting it', current_need: 'fix and verify it', area: 'board', success_criteria: ['export downloads the file'], verification_class: 'fix' })}`], { root: R });
+      if (r.ok === false) throw new Error(`synthetic board: file refused: ${JSON.stringify(r.refusal).slice(0, 300)}`);
+      if (i % 5 === 1 || i % 5 === 2) {
+        const v = await boardTool(['verified', `--id=${r.id}`, '--provider=openai', `--run=01f215c0-0000-7000-8000-${String(i).padStart(12, '0')}`, `--verdict=${i % 5 === 1 ? 'HOLDS' : 'BROKEN'}`, '--author=synthetic history'], { root: R });
+        if (v.ok === false) throw new Error(`synthetic board: verified refused: ${JSON.stringify(v.refusal).slice(0, 300)}`);
+      }
+    }
+  }
   fs.mkdirSync(path.join(R, 'src'), { recursive: true });
   const git = (args, cwd = R) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
   git(['init', '-q', '--bare', UP], scratch);
@@ -92,7 +107,7 @@ try {
   const recOf = (id) => { const m = /^```orchard-ticket\n([\s\S]*?)\n```/.exec(readT(id)); return m ? JSON.parse(m[1]) : null; };
   const ids = fs.readdirSync(BD).map((f) => /^([A-Z]+-\d+)-.*\.md$/.exec(f)?.[1]).filter(Boolean);
   const pool = ids.filter((id) => { const r = recOf(id); return r && !fs.existsSync(CC.contractFile(BD, id)) && r.work_state === 'open' && !(r.verification ?? []).length && r.flow !== 'branch'; });
-  ok(`K0 real board copy: ${ids.length} tickets, ${pool.length} fresh record tickets`, ids.length > 100 && pool.length >= 5);
+  ok(`K0 ${REAL_BOARD ? 'real' : 'SYNTHETIC'} board copy: ${ids.length} tickets, ${pool.length} fresh record tickets`, ids.length > 100 && pool.length >= 5);
   const [T, U, W] = pool;
   const w = (rel, s) => fs.writeFileSync(path.join(R, rel), s);
   // c1: a drain commit interleaving T, U and W (one file shared, board edits too).
@@ -136,6 +151,8 @@ try {
   ok('K3 a base after merge-base(HEAD,@{upstream}) (hides the drain commit) is refused base-too-late', codeOf(late) === 'base-too-late', `${codeOf(late)} ${late.err?.message ?? (late.v ? `froze ${late.v.files.map((f) => f.path)}` : '')}`);
   const notHead = call(() => CS.freezeCommitted({ repo: R, id: T, range: `${BASE}..HEAD~1` }));
   ok('K3b a range not ending at HEAD is refused head-moved', codeOf(notHead) === 'head-moved', codeOf(notHead));
+  const junk = call(() => CS.freezeCommitted({ repo: R, id: T, range: `${BASE}..HEAD..junk` }));
+  ok('K3c a range with an extra segment (A..HEAD..junk) is refused bad-range, not silently truncated', codeOf(junk) === 'bad-range', codeOf(junk));
 
   /* ── K6: other tickets' files ── */
   console.log('── K6 a verdict over files that are not T\'s never counts for T');
@@ -146,7 +163,7 @@ try {
   if (fu.v) record({ run: ru, ticket: T, m: fu.v, verdict: 'HOLDS', lines: [] });
   const k6b = fu.v ? await safe(() => verified(T, ru, fu.v.hash, { cp: false })) : { ok: false, refusal: { code: 'no-freeze' } };
   ok('K6b a committed candidate frozen for U, recorded for T (plain HOLDS), is refused candidate-mismatch', codeOf(k6b) === 'candidate-mismatch', `${codeOf(k6b)} ${k6b?.refusal?.message ?? ''}`);
-  const forged = { provider: 'anthropic', model: 'claude-opus-5-5', run_id: runId(), verdict: 'holds', verdict_on: '2026-11-30', recorded_at: new Date().toISOString(), author: 'forged', recorded_by: 'board-tool', harness: 'scripts/independent-verify.mjs', candidate: 'f'.repeat(64), verify_mode: 'committed', bound_head: git(['rev-parse', 'HEAD']), bound_ticket: U, bound_files: [{ path: 'src/c.mjs', blob: git(['rev-parse', 'HEAD:src/c.mjs']) }], same_provider: true };
+  const forged = { provider: 'anthropic', model: 'claude-opus-5-5', run_id: runId(), verdict: 'holds', verdict_on: '2026-11-30', recorded_at: new Date().toISOString(), author: 'forged', recorded_by: 'board-tool', harness: 'scripts/independent-verify.mjs', candidate: 'f'.repeat(64), verify_mode: 'committed', bound_head: git(['rev-parse', 'HEAD']), bound_ticket: U, bound_files: [{ path: 'src/c.mjs', blob: git(['rev-parse', 'HEAD:src/c.mjs']), mode: '100644' }], same_provider: true };
   const cnt = VS.countableEntries([forged], { boardDir: BD, id: T });
   ok('K6c a committed HOLDS bound to U, forged onto T\'s record, does not count for T', !VS.isIndependentlyVerified([forged], { boardDir: BD, id: T }) && cnt[0]?.verdict === 'broken', JSON.stringify(cnt[0]?.verdict));
 
@@ -197,7 +214,7 @@ try {
   const r4b = runId(); if (f4b.v) record({ run: r4b, ticket: T2, m: f4b.v });
   const k4b = f4b.v ? await safe(() => verified(T2, r4b, f4b.v.hash)) : { ok: false, refusal: { code: 'no-freeze' } };
   const e4 = recOf(T2)?.verification?.at(-1);
-  ok('K4b at the run\'s own HEAD it records a contract pass bound to the frozen blobs (bound_head, bound_ticket, bound_files)', codeOf(k4b) === 'accepted' && e4?.verify_mode === 'committed' && e4.bound_head === f4b.v.head && e4.bound_ticket === T2 && JSON.stringify(e4.bound_files) === JSON.stringify([{ path: 'src/t2.mjs', blob: f4b.v.files[0].blob }]) && VS.entryProblems(e4).length === 0, `${codeOf(k4b)} ${k4b?.refusal?.message ?? ''} ${JSON.stringify(e4)?.slice(0, 300)}`);
+  ok('K4b at the run\'s own HEAD it records a contract pass bound to the frozen blobs (bound_head, bound_ticket, bound_files)', codeOf(k4b) === 'accepted' && e4?.verify_mode === 'committed' && e4.bound_head === f4b.v.head && e4.bound_ticket === T2 && JSON.stringify(e4.bound_files) === JSON.stringify([{ path: 'src/t2.mjs', blob: f4b.v.files[0].blob, mode: f4b.v.files[0].mode }]) && VS.entryProblems(e4).length === 0, `${codeOf(k4b)} ${k4b?.refusal?.message ?? ''} ${JSON.stringify(e4)?.slice(0, 300)}`);
   const v1 = VS.ticketVerifications(BD, { id: T2, markdown: readT(T2) });
   const TS = await imp('lib/ticket-schema.mjs');
   const sumOf = () => TS.parseTicket(readT(T2), { file: fileOf(T2), mode: 'auto', boardDir: BD })?.summary;
@@ -211,6 +228,20 @@ try {
   ok('K5c a later commit changing T\'s file: the range verdict stops counting (ticketVerifications not verified)', v2.verified === false && v2.counted.at(-1)?.verdict === 'broken', JSON.stringify({ v: v2.verified, c: v2.counted?.at(-1)?.verdict }));
   ok('K5d …and the summary chokepoint no longer reads it verified', sum?.work_state === 'in_verification', JSON.stringify({ ws: sum?.work_state }));
   ok('K5e no board dir → fail-safe: a committed HOLDS does not count', !VS.isIndependentlyVerified([e4], { boardDir: null, id: T2 }));
+  // r16 (clean-room finding): the binding is blob AND mode — a chmod or a file→symlink swap is a change.
+  const at = (rel) => { const [mode, , blob] = git(['ls-tree', 'HEAD', '--', rel]).split(/\s+/); return { path: rel, blob, mode }; };
+  const entryAt = (rel) => ({ ...e4, run_id: runId(), bound_head: git(['rev-parse', 'HEAD']), bound_files: [at(rel)] });
+  const e5 = entryAt('src/t2.mjs');
+  const counts = (e) => VS.isIndependentlyVerified([e], { boardDir: BD, id: T2 });
+  ok('K5f (control) an entry bound to HEAD\'s current blob+mode counts', counts(e5) && VS.entryProblems(e5).length === 0, JSON.stringify(e5.bound_files));
+  fs.chmodSync(path.join(R, 'src', 't2.mjs'), 0o755); git(['add', '-A']); git(['commit', '-q', '-m', `${T2}: chmod`]);
+  ok('K5g a later commit changing only a bound file\'s MODE (644→755) stops it counting', !counts(e5), JSON.stringify(at('src/t2.mjs')));
+  fs.writeFileSync(path.join(R, 'src', 'lnk.mjs'), 't2.mjs'); git(['add', '-A']); git(['commit', '-q', '-m', `${T2}: lnk`]);
+  const e6 = entryAt('src/lnk.mjs');
+  const c6 = counts(e6);
+  fs.rmSync(path.join(R, 'src', 'lnk.mjs')); fs.symlinkSync('t2.mjs', path.join(R, 'src', 'lnk.mjs')); git(['add', '-A']); git(['commit', '-q', '-m', `${T2}: lnk as symlink`]);
+  ok('K5h a regular file swapped for a symlink with the SAME blob bytes stops it counting', c6 && at('src/lnk.mjs').blob === e6.bound_files[0].blob && !counts(e6), JSON.stringify({ c6, now: at('src/lnk.mjs') }));
+  ok('K5i an entry whose bound_files omit mode is malformed (entryProblems) and does not count', VS.entryProblems({ ...e5, bound_files: [{ path: 'src/t2.mjs', blob: e5.bound_files[0].blob }] }).length > 0 && !counts({ ...e5, bound_files: [{ path: 'src/t2.mjs', blob: e5.bound_files[0].blob }] }));
 
   /* ── K7: the prompt ── */
   console.log('── K7 the prompt carries the contract and H1-H4');

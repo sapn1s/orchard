@@ -63,9 +63,9 @@ const RULE = await loadRule();
 // every derived reader of a ticket's state goes through). Re-exported here unchanged.
 import {
   CONTRACT_GATING, contractGatingOff, contractHash, contractSeal, currentContractHash, countableEntries,
-  effectiveRecordState,
+  effectiveRecordState, committedBindingDrift, committedEntryStands,
 } from './contract-gating.mjs';
-export { CONTRACT_GATING, contractGatingOff, contractHash, contractSeal, currentContractHash, countableEntries, effectiveRecordState };
+export { CONTRACT_GATING, contractGatingOff, contractHash, contractSeal, currentContractHash, countableEntries, effectiveRecordState, committedBindingDrift, committedEntryStands };
 export function isIndependentlyVerified(entries, ctx = {}) { return RULE.isIndependentlyVerified(countableEntries(entries, ctx)); }
 /**
  * FEAT-215 r13: the proof rule over the record AS WRITTEN (a contract pass is the HOLDS it was
@@ -325,9 +325,17 @@ export function entryProblems(e) {
     }
     if (e.cases !== undefined && (!Array.isArray(e.cases) || e.cases.some((c) => typeof c !== 'string' || /[\r\n\u2028\u2029]/.test(c)))) p.push('cases must be an array of single-line command strings');
     if (e.candidate !== undefined) p.push('a branch verdict must not also carry a candidate hash');
+  } else if (e.verify_mode === 'committed') {
+    // FEAT-215 r15: a verdict on COMMITTED code binds the ticket, HEAD and every frozen file's blob,
+    // so the read-time check can stop counting it once those files change at HEAD.
+    if (typeof e.candidate !== 'string' || !/^[0-9a-f]{64}$/.test(e.candidate)) p.push('a committed verdict is bound to a candidate hash');
+    if (typeof e.bound_head !== 'string' || !/^[0-9a-f]{40,64}$/.test(e.bound_head)) p.push('bound_head must be a git commit id for a committed verdict');
+    if (typeof e.bound_ticket !== 'string' || !TICKET_ID_RE.test(e.bound_ticket)) p.push('bound_ticket must be a ticket id for a committed verdict');
+    if (!Array.isArray(e.bound_files) || !e.bound_files.length || e.bound_files.some((b) => !b || typeof b.path !== 'string' || /[\r\n\u2028\u2029]/.test(b.path) || !(b.blob === null || (typeof b.blob === 'string' && /^[0-9a-f]{40,64}$/.test(b.blob))))) p.push('bound_files must be [{path, blob|null}] for a committed verdict');
   } else if (e.verify_mode !== undefined && e.verify_mode !== null && !['clean-candidate', 'mixed-state', 'branch'].includes(e.verify_mode)) {
-    p.push(`verify_mode ${JSON.stringify(e.verify_mode)} is not one of clean-candidate|mixed-state|branch`);
+    p.push(`verify_mode ${JSON.stringify(e.verify_mode)} is not one of clean-candidate|mixed-state|committed|branch`);
   }
+  if (e.verify_mode !== 'committed' && (e.bound_head !== undefined || e.bound_files !== undefined || e.bound_ticket !== undefined)) p.push('bound_head/bound_files/bound_ticket belong only to a committed verdict');
   return p;
 }
 

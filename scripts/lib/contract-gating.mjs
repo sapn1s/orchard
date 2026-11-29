@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 
 async function loadRule() {
   let lastErr = null;
@@ -90,14 +91,64 @@ export function currentContractHash(boardDir, id) {
  */
 export function countableEntries(entries, { boardDir = null, id = null, env = process.env } = {}) {
   if (!Array.isArray(entries)) return entries;
-  if (!entries.some((e) => e && e.closure === 'contract')) return entries;
+  const anyContract = entries.some((e) => e && e.closure === 'contract');
+  const anyCommitted = entries.some(isCommitted);
+  if (!anyContract && !anyCommitted) return entries;
   const off = contractGatingOff(env);
-  if (!off && (!boardDir || !id)) return entries;
-  const cur = off ? null : currentContractHash(boardDir, id);
-  return entries.map((e) => (e && e.closure === 'contract' && (off || e.contract_hash !== cur)
-    ? { ...e, verdict: 'broken', suspended: true }
-    : e));
+  const gateContracts = anyContract && (off || (boardDir && id));
+  const cur = gateContracts && !off ? currentContractHash(boardDir, id) : null;
+  // r15: a committed-mode HOLDS (plain or contract) whose bound files changed at HEAD — or that is
+  // bound to another ticket, or cannot be checked — counts as BROKEN (like a withdrawn contract pass:
+  // dropping it would let an older HOLDS for superseded code stand).
+  return entries.map((e) => {
+    if (!e) return e;
+    if (gateContracts && e.closure === 'contract' && (off || e.contract_hash !== cur)) return { ...e, verdict: 'broken', suspended: true };
+    if (isCommitted(e) && e.verdict === 'holds' && !committedEntryStands(e, { boardDir, id })) return { ...e, verdict: 'broken', suspended: true, stale: 'committed' };
+    return e;
+  });
 }
+
+/* ── FEAT-215 r15: READ-TIME currency of a COMMITTED verdict ─────────────────────────────────
+ * A verdict recorded on a committed candidate (verify_mode "committed") binds ticket bound_ticket's
+ * code as committed at bound_head: bound_files is [{path, blob|null}] at that HEAD. It counts only
+ * while the board repo's CURRENT HEAD still holds exactly those blobs — so a range verdict stops
+ * counting the moment a later commit changes one of T's files — and only for bound_ticket. When the
+ * board dir is unknown, git cannot answer, or the binding is malformed, it does NOT count
+ * (fail-safe). One ls-tree per (repo, HEAD, path set); cached per process. */
+const lsCache = new Map();
+function gitIn(dir, args) {
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return (r.status ?? 1) === 0 ? String(r.stdout) : null;
+}
+/** null when HEAD (in `dir`'s repo) holds exactly `bound`; else a short reason. */
+export function committedBindingDrift(dir, bound) {
+  if (!dir) return 'no board repo to check against';
+  if (!Array.isArray(bound) || !bound.length || bound.some((b) => !b || typeof b.path !== 'string' || !(b.blob === null || (typeof b.blob === 'string' && /^[0-9a-f]{40,64}$/.test(b.blob))))) return 'malformed binding';
+  const head = gitIn(dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  if (!head) return 'git cannot read HEAD';
+  const key = JSON.stringify([path.resolve(dir), head.trim(), bound.map((b) => b.path)]);
+  let at = lsCache.get(key);
+  if (!at) {
+    const out = gitIn(dir, ['ls-tree', '-z', '--full-tree', head.trim(), '--', ...bound.map((b) => `:(literal)${b.path}`)]);
+    if (out === null) return 'git cannot list HEAD';
+    at = new Map();
+    for (const line of out.split('\0').filter(Boolean)) {
+      const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(line);
+      if (m && m[2] === 'blob') at.set(m[4], m[3]);
+    }
+    if (lsCache.size > 512) lsCache.clear();
+    lsCache.set(key, at);
+  }
+  const changed = bound.filter((b) => (at.get(b.path) ?? null) !== b.blob).map((b) => b.path);
+  return changed.length ? `changed at HEAD since the verdict: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` (+${changed.length - 5})` : ''}` : null;
+}
+/** Does a committed-mode entry still stand for ticket `id` now? (Non-committed entries: always.) */
+export function committedEntryStands(e, { boardDir = null, id = null } = {}) {
+  if (!e || e.verify_mode !== 'committed') return true;
+  if (!id || e.bound_ticket !== id) return false;
+  return committedBindingDrift(boardDir, e.bound_files) === null;
+}
+const isCommitted = (e) => e && e.verify_mode === 'committed';
 
 const READS_CLOSED = new Set(['verified', 'done']);
 
@@ -115,8 +166,8 @@ const READS_CLOSED = new Set(['verified', 'done']);
 export function effectiveRecordState(record, { boardDir = null, id = null, env = process.env } = {}) {
   const stored = record && typeof record.work_state === 'string' ? record.work_state : null;
   const entries = record && Array.isArray(record.verification) ? record.verification : [];
-  // Cheap path: no contract pass recorded → nothing to gate (the list scans every ticket).
-  if (!entries.some((e) => e && e.closure === 'contract')) {
+  // Cheap path: no contract pass and no committed-mode verdict recorded → nothing to gate (the list scans every ticket).
+  if (!entries.some((e) => e && (e.closure === 'contract' || isCommitted(e)))) {
     return { work_state: stored, stored_work_state: stored, withdrawn: false, counted: entries, suspended: 0 };
   }
   const tid = id ?? (record && typeof record.id === 'string' ? record.id : null);

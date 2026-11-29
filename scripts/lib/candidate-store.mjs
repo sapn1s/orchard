@@ -197,6 +197,19 @@ function identityOf(m) {
   // MIXED-STATE (see freezeMixed): a different identity version, so no clean (v2)
   // candidate's hash changes. It pins the whole verified room tree and exactly what
   // was disclosed to the verifier, besides the ticket's own frozen files.
+  // COMMITTED (see freezeCommitted): v4 pins HEAD, the commits that carry the ticket's code
+  // and every frozen file's git blob, besides what a mixed identity pins.
+  if (m.mode === 'committed') {
+    return {
+      v: 4, mode: 'committed', ticket: m.ticket, base: m.base, head: m.head, roomTree: m.roomTree,
+      commits: [...(m.commits || [])],
+      files: [...m.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((f) => ({
+        path: f.path, owner: f.owner, deleted: !!f.deleted, mode: f.deleted ? null : f.mode,
+        sha256: f.deleted ? null : f.sha256, blob: f.deleted ? null : f.blob, baseBlob: f.baseBlob, baseMode: f.baseMode,
+      })),
+      disclosure: m.disclosure ?? null,
+    };
+  }
   if (m.mode === 'mixed') {
     return {
       v: 3, mode: 'mixed', ticket: m.ticket, base: m.base, roomTree: m.roomTree,
@@ -569,7 +582,7 @@ export function markCandidatesCommitted(repo, hashes, commit, event = 'release')
 export function materializeCandidate(repo, ref) {
   const info = repoInfo(repo);
   const m = loadCandidate(info.store, resolveRefIn(info, ref));
-  if (m.mode === 'mixed') return materializeMixed(info, m);
+  if (bindsOnly(m)) return materializeMixed(info, m);
   let tree;
   try { tree = buildTree(info.top, info.store, m, m.base); }
   catch (e) { fail('base-missing', `candidate ${m.hash.slice(0, 12)}'s base ${m.base.slice(0, 12)} cannot be read (${e.message}) — history was rewritten or pruned; re-freeze`); }
@@ -808,6 +821,130 @@ function materializeMixed(info, m) {
   return { manifest: m, base: m.base, tree: m.roomTree, info };
 }
 
+/* ─────────────────────────────────────────── COMMITTED freeze (FEAT-215 r15) */
+
+/*
+ * WHY. Drained work is already COMMITTED (one commit can carry many tickets' hunks), so
+ * neither a clean candidate (the files equal HEAD) nor a mixed freeze (`no-change`) can
+ * bind a verdict to it, and a plain `--range` run has no candidate, so no contract pass.
+ * A COMMITTED candidate binds a verdict to T's code as it sits at HEAD:
+ *   - base..HEAD is the range; HEAD is the room (HEAD^{tree} — no working tree is read);
+ *     the base must reach back to the upstream (merge-base(HEAD, @{upstream}) or earlier),
+ *     so no unpushed commit of T's can sit before the base, hidden (critique #3);
+ *   - the frozen set is the WHOLE of every commit in the range whose message names T:
+ *     every path it changed (minus the board/prose surface the verifier never sees), plus
+ *     any file T has claimed. `--files` cannot subset it: a list that omits one of them is
+ *     refused `omits-ticket-file`, one naming a file no T commit touched `not-ticket-file`
+ *     (critique #2) — so the frozen set, the identity and the verdict are the same for
+ *     every run on the same code;
+ *   - every frozen file must be clean (live == HEAD), or the run would judge code that is
+ *     not what is committed (`dirty` — use the mixed path for uncommitted work);
+ *   - other tickets' work in those files is disclosed BY COMMIT (each commit in the range
+ *     touching a frozen file, with the tickets its message names): drained code has no
+ *     candidates to attribute hunks against;
+ *   - the identity pins head, base, the room tree, the commits and every file's blob, so a
+ *     later commit to any frozen file is a NEW candidate; board-tool refuses to record when
+ *     HEAD moved since the freeze and binds the entry to the frozen blobs, and the read-time
+ *     check (contract-gating.mjs) stops counting the verdict once those blobs change at HEAD.
+ * It is a verification binding, not a commit unit (readiness refuses it, like mixed).
+ */
+
+/** Does a commit message name ticket `id` (word-bounded: FEAT-12 never matches FEAT-126)? */
+export function messageNames(msg, id) {
+  return new RegExp(`(^|[^A-Za-z0-9_-])${id.replace(/-/g, '\\-')}(?![0-9A-Za-z_])`).test(String(msg));
+}
+/** The ticket ids a commit message names. */
+export function ticketsNamed(msg) {
+  return [...new Set((String(msg).match(/(?<![A-Za-z0-9_-])(?:BUG|FEAT|ARCH|DEPLOY)-\d{1,5}(?![0-9A-Za-z_])/g) || []))].sort();
+}
+/** A candidate that binds a verdict but is not a commit unit (mixed / committed). */
+export const bindsOnly = (m) => m?.mode === 'mixed' || m?.mode === 'committed';
+const DEFAULT_COMMITTED_INCLUDE = (p) => !(p === 'docs/bugs' || p.startsWith('docs/bugs/'));
+
+/**
+ * Freeze a COMMITTED candidate for ticket `id` over `range` ("A..B" with B = HEAD, or "A").
+ * `include(path)` says which changed paths the verifier may see (IV passes its declared-surface
+ * predicate); `files`, when given, must equal the required set (it cannot subset it).
+ * Refusals: bad-range, head-moved (B is not HEAD), not-ancestor, no-upstream, base-too-late,
+ * no-ticket-commit, omits-ticket-file, not-ticket-file, dirty, no-change.
+ */
+export function freezeCommitted({ repo, id, range, files = null, include = DEFAULT_COMMITTED_INCLUDE, why = null }) {
+  if (!TICKET_RE.test(id)) fail('bad-id', `${id} is not a ticket id`);
+  const info = repoInfo(repo);
+  refuseIfBranchFlow(info.top, id, 'committed freeze');
+  const top = info.top;
+  const rev = (r) => { const x = git(top, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { allowFail: true }); return (x.status ?? 1) === 0 ? String(x.stdout).trim() : null; };
+  const raw = String(range ?? '').trim();
+  if (!raw || /\.\.\./.test(raw)) fail('bad-range', `committed freeze ${id}: --range must be A..HEAD or A (got ${JSON.stringify(range)})`);
+  const [a, b] = raw.includes('..') ? raw.split('..') : [raw, 'HEAD'];
+  const base = rev(a); const head = rev(b || 'HEAD');
+  if (!base || !head) fail('bad-range', `committed freeze ${id}: ${raw} does not resolve to two commits`);
+  if (head !== info.head) fail('head-moved', `committed freeze ${id}: the range ends at ${head.slice(0, 12)}, not HEAD ${info.head.slice(0, 12)} — a committed verdict binds to HEAD (what would be pushed)`);
+  if (base === head || (git(top, ['merge-base', '--is-ancestor', base, head], { allowFail: true }).status ?? 1) !== 0) fail('not-ancestor', `committed freeze ${id}: ${base.slice(0, 12)} is not a strict ancestor of HEAD`);
+  // Critique #3: the range must cover everything unpushed, or T's earlier commits hide before the base.
+  const up = git(top, ['rev-parse', '--verify', '--quiet', '@{upstream}'], { allowFail: true });
+  if ((up.status ?? 1) !== 0) fail('no-upstream', `committed freeze ${id}: the branch has no upstream, so whether the range covers every unpushed commit cannot be checked — set one (git branch --set-upstream-to)`);
+  const mb = gitOut(top, ['merge-base', 'HEAD', String(up.stdout).trim()]);
+  if ((git(top, ['merge-base', '--is-ancestor', base, mb], { allowFail: true }).status ?? 1) !== 0) fail('base-too-late', `committed freeze ${id}: base ${base.slice(0, 12)} is after the upstream merge-base ${mb.slice(0, 12)} — unpushed commits before it would be hidden from the verifier; use --range ${mb.slice(0, 12)}..HEAD (or earlier)`);
+  // Every commit in the range, with its message and the paths it changed.
+  const commits = [];
+  for (const sha of gitOut(top, ['rev-list', '--reverse', `${base}..${head}`]).split('\n').filter(Boolean)) {
+    const msg = String(git(top, ['show', '-s', '--format=%B', sha]).stdout);
+    // First-parent diff (a merge contributes what it brought in); byte-exact -z names.
+    const paths = String(git(top, ['diff-tree', '-r', '--no-renames', '--no-commit-id', '--name-only', '-z', '-m', '--first-parent', '--root', sha]).stdout).split('\0').filter(Boolean);
+    commits.push({ sha, msg, tickets: ticketsNamed(msg), names: messageNames(msg, id), paths: [...new Set(paths)] });
+  }
+  const mine = commits.filter((c) => c.names);
+  if (!mine.length) fail('no-ticket-commit', `committed freeze ${id}: no commit in ${base.slice(0, 12)}..${head.slice(0, 12)} names ${id} in its message — nothing of ${id}'s is committed in this range`);
+  const touchedByMine = new Set(mine.flatMap((c) => c.paths));
+  const claimed = ticketFilesOf(repo, id).filter((p) => touchedByMine.has(p));
+  const required = [...new Set([...touchedByMine].filter((p) => include(p)).concat(claimed))].sort();
+  if (files?.length) {
+    const given = [...new Set(files.map((f) => repoRel(top, f)))];
+    const stray = given.filter((p) => !touchedByMine.has(p));
+    if (stray.length) fail('not-ticket-file', `committed freeze ${id}: ${stray.join(', ')} ${stray.length > 1 ? 'are' : 'is'} not changed by any commit naming ${id} in the range — a verdict over another ticket's files never counts for ${id}`);
+    const omitted = required.filter((p) => !given.includes(p));
+    if (omitted.length) fail('omits-ticket-file', `committed freeze ${id}: --files leaves out ${omitted.length} file(s) a commit naming ${id} changed (${omitted.slice(0, 8).join(', ')}${omitted.length > 8 ? ', …' : ''}) — committed coverage is the whole of every commit carrying ${id}'s code; drop --files`);
+  }
+  if (!required.length) fail('no-change', `committed freeze ${id}: the commits naming ${id} change only the board/prose surface — there is no code to verify`);
+  const roomTree = gitOut(top, ['rev-parse', `${head}^{tree}`]);
+  const entries = [];
+  for (const p of required) {
+    const h = blobAt(top, head, p);
+    const bb = blobAt(top, base, p);
+    const live = readLive(top, p);
+    const bytes = h ? catBlob(top, h.blob) : null;
+    if (!!h !== live.exists || (h && (Buffer.compare(bytes, live.bytes) !== 0 || h.mode !== live.mode))) {
+      fail('dirty', `committed freeze ${id}: ${p} has uncommitted changes — a committed verdict judges HEAD, so the live edit would be invisible; commit it, or verify it with --mixed`);
+    }
+    entries.push({ path: p, owner: id, deleted: !h, mode: h ? h.mode : null, bytes, blob: h ? h.blob : null, baseBlob: bb ? bb.blob : null, baseMode: bb ? bb.mode : null });
+  }
+  const changed = entries.filter((e) => e.blob !== e.baseBlob || (!e.deleted && e.mode !== e.baseMode));
+  if (!changed.length) fail('no-change', `committed freeze ${id}: none of ${id}'s files differs between ${base.slice(0, 12)} and HEAD — there is nothing to verify`);
+  ensureStore(info.store);
+  const frozenSet = new Set(required);
+  const byCommit = commits.filter((c) => c.paths.some((p) => frozenSet.has(p))).map((c) => ({
+    commit: c.sha, names_ticket: c.names, tickets: c.tickets, files: c.paths.filter((p) => frozenSet.has(p)).sort(),
+  }));
+  const others = [...new Set(byCommit.flatMap((c) => c.tickets))].filter((t) => t !== id).sort();
+  const disclosure = { files: [], hunks: [], byCommit, otherTickets: others };
+  const manifest = {
+    ticket: id, mode: 'committed', base, head, roomTree, tree: roomTree, deps: [], checks: [],
+    commits: mine.map((c) => c.sha),
+    files: entries.map(({ bytes, ...e }) => ({ ...e, sha256: e.deleted ? null : putObject(info.store, bytes) })),
+    disclosure,
+  };
+  manifest.hash = candidateHash(manifest);
+  manifest.meta = {
+    frozenAt: new Date().toISOString(),
+    why: why ? [].concat(why) : [],
+    ownership: 'none: a committed freeze takes no claim and writes no ticket state',
+    unchangedFiles: entries.filter((e) => !changed.includes(e)).map((e) => e.path),
+  };
+  publishOnce(path.join(info.store, 'cand', `${manifest.hash}.json`), JSON.stringify(manifest, null, 2));
+  return manifest;
+}
+
 /* ─────────────────────────────────────────── later changes: byte equality */
 
 /** `git diff --no-index -U0` hunks between two buffers (used by the foreign-line metric). */
@@ -849,7 +986,9 @@ export function candidateStatus(repo, ref) {
     const frozen = f.deleted ? null : getObject(info.store, f.sha256);
     const headBase = f.baseBlob ? catBlob(info.top, f.baseBlob) : null;
     const headNow = blobAt(info.top, info.head, f.path);
-    const staleBase = info.head !== m.base && ((headNow?.blob ?? null) !== f.baseBlob || (headNow?.mode ?? null) !== f.baseMode);
+    // A committed candidate's files are frozen AT m.head: compare against that, not its base.
+    const staleBase = m.mode === 'committed' ? info.head !== m.head && ((headNow?.blob ?? null) !== (f.deleted ? null : f.blob) || (headNow?.mode ?? null) !== (f.deleted ? null : f.mode))
+      : info.head !== m.base && ((headNow?.blob ?? null) !== f.baseBlob || (headNow?.mode ?? null) !== f.baseMode);
     const recover = frozen ? `; frozen bytes: ${path.join(info.store, 'objects', f.sha256)}` : '';
     let state; let detail = '';
     if (f.deleted) {
@@ -991,11 +1130,11 @@ export async function readiness(repo, ref) {
   const st = candidateStatus(repo, ref);
   const C = st.manifest;
   const blocking = []; const notes = [];
-  if (C.mode === 'mixed') {
-    // A mixed-state candidate binds a verdict to the ticket's files as they sit in the
+  if (bindsOnly(C)) {
+    // A mixed-state (or committed) candidate binds a verdict to the ticket's files as they sit in the
     // shared tree, other tickets' hunks included. Its verified room was the whole
     // working tree, so no `candidate commit` of it would publish what was verified.
-    return { hash: C.hash, ticket: C.ticket, members: membersOf(C), ready: false, blocking: [`${C.hash.slice(0, 12)} is a MIXED-STATE candidate (verified in the shared tree with other tickets' uncommitted hunks): it binds a verdict, it is not a commit unit — its files are committed together with their co-owners; \`candidate status --candidate ${C.hash.slice(0, 12)}\` shows whether the verdict still covers them`], notes, files: st.files, verdicts: {}, base: C.base, head: info.head, mode: 'mixed' };
+    return { hash: C.hash, ticket: C.ticket, members: membersOf(C), ready: false, blocking: [C.mode === 'committed' ? `${C.hash.slice(0, 12)} is a COMMITTED candidate (a verdict binding over code already committed at ${String(C.head).slice(0, 12)}): it is not a commit unit` : `${C.hash.slice(0, 12)} is a MIXED-STATE candidate (verified in the shared tree with other tickets' uncommitted hunks): it binds a verdict, it is not a commit unit — its files are committed together with their co-owners; \`candidate status --candidate ${C.hash.slice(0, 12)}\` shows whether the verdict still covers them`], notes, files: st.files, verdicts: {}, base: C.base, head: info.head, mode: C.mode };
   }
   const done = committedAs(info.top, C.hash);
   if (done) return { hash: C.hash, ticket: C.ticket, members: membersOf(C), ready: false, committed: done, blocking: [`already committed as ${done.slice(0, 12)}`], notes, files: st.files, verdicts: {}, base: C.base, head: info.head };
@@ -1277,7 +1416,7 @@ export async function foreignReport({ repo, days = 30, now = Date.now() }) {
   const since = new Date(now - days * 86_400_000).toISOString();
   // A mixed-state candidate's frozen bytes hold OTHER tickets' lines by design, so it is
   // never a source of line ownership (it would attribute B's lines to the verifier's ticket).
-  const cands = allCandidates(info.store).filter((m) => m.mode !== 'mixed');
+  const cands = allCandidates(info.store).filter((m) => !bindsOnly(m));
   const found = readForeignFound(info.store);
 
   // ── informational: what --accept-foreign took in (latest freeze per ticket in the window)

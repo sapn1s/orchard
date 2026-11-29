@@ -154,6 +154,9 @@ export function reachRecordProblems(r) {
       if (typeof f.draft !== 'boolean') p.push('closure_facts.draft must be a boolean');
       if (!Number.isInteger(f.draft_later_runs) || f.draft_later_runs < 0) p.push('closure_facts.draft_later_runs must be a non-negative integer');
       for (const k of ['git_common_dir', 'candidate_ticket']) if (f[k] !== null && !ONE_LINE(f[k])) p.push(`closure_facts.${k} must be a single line or null`);
+      // FEAT-215 r15 (critique #1): the run's frozen (path, sha256|null) rows, so "same code" can be
+      // judged as a byte-identical SUBSET in either direction, not only an equal whole-set key.
+      if (f.content_files !== undefined && f.content_files !== null && !(Array.isArray(f.content_files) && f.content_files.every((r) => Array.isArray(r) && r.length === 2 && typeof r[0] === 'string' && ONE_LINE(r[0]) && (r[1] === null || (typeof r[1] === 'string' && /^[0-9a-f]{64}$/.test(r[1])))))) p.push('closure_facts.content_files must be [path, sha256|null] rows');
       if (f.content_key !== undefined && f.content_key !== null && !(typeof f.content_key === 'string' && /^[0-9a-f]{64}$/.test(f.content_key))) p.push('closure_facts.content_key must be a sha256 hex or null');
     }
   }
@@ -201,6 +204,7 @@ export function buildReachRecord({ runId, ticket = null, repo = null, provider =
       git_common_dir: typeof closureFacts.gitCommonDir === 'string' && closureFacts.gitCommonDir ? closureFacts.gitCommonDir : null,
       candidate_ticket: typeof closureFacts.candidateTicket === 'string' && closureFacts.candidateTicket ? closureFacts.candidateTicket : null,
       content_key: typeof closureFacts.contentKey === 'string' && /^[0-9a-f]{64}$/.test(closureFacts.contentKey) ? closureFacts.contentKey : null,
+      ...(Array.isArray(closureFacts.contentFiles) ? { content_files: closureFacts.contentFiles } : {}),
     },
   } : {};
   return {

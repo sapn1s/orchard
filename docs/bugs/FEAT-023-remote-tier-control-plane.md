@@ -39,6 +39,37 @@
     "recommendation": "A",
     "recommendation_reason": "Its size and blocking security gates make committing now expensive, and nothing is broken while it waits; viewing Orchard remotely already works via Tailscale.",
     "prerequisite": null,
+    "answers": [
+      {
+        "answer_id": "d38f2369-859a-4480-924b-d61bd06cc337",
+        "kind": "decision",
+        "followup": false,
+        "chose": {
+          "key": "A",
+          "label": "Keep it parked"
+        },
+        "note": "023 park , tailscale works",
+        "question": "Should we build remote agent compute — running sessions on a different computer, controlled from this Orchard — now, or leave it parked?",
+        "by": "user",
+        "via": "chat",
+        "on": "2026-11-29",
+        "recorded_at": "2026-11-29T11:44:53.795Z",
+        "recorded_by": "server",
+        "decision_key": "rec:20da8b66fd25fc9c5b1cce54f1028bfbe0409df01596494947a40f1c4ac7edbe",
+        "log_k": 6,
+        "heading_sha": "969d864a9de2826976af93c91f66f3d32f00f3d076f47dda0f00cdfc0d83c738",
+        "chat_ref": {
+          "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+          "uuid": "9eb8a69a-6937-4b5a-a69a-90143e42e6af",
+          "span": "023 park , tailscale works",
+          "clause": "023 park , tailscale works",
+          "graded": "FEAT-023 A",
+          "line": 215,
+          "ledger_via": "seed",
+          "ledger_at": "2026-11-29T05:26:19.842Z"
+        }
+      }
+    ],
     "stop": "direction",
     "stop_consequence": "building remote agent compute is a large security-gated effort, or cross-machine agents stay unavailable if left parked"
   },
@@ -170,3 +201,9 @@ Done carelessly, this exposes sessions or credentials over a network. The shared
 
 ### 2026-10-29 — worker (FEAT-023 fixing r1)
 - **Card reframed:** Fixed the confusing card (user request). Rewrote title/summary/impact/current_need to state the real gap plainly: FEAT-023 is running agent sessions on a DIFFERENT computer, controlled from this Orchard — not driving a container session locally (already works: FEAT-020/021 + container-manager landed) and not viewing this Orchard remotely (already works via Tailscale device pairing, device-pairing.ts / FEAT-196). Removed the stale 'waits on earlier container work' sequencing: that foundation has landed, so parking is now a standing choice, not waiting. Re-declared the Decide card with board-tool decide (corrected question + two options, recommend A=keep parked); the legacy 2026-08-20 'answer' (a confused question, chose:null) was moved to decision_history by decide as history — no user answer was written or altered. It stays the user's card: whether to build remote compute at all is a direction call (decider=direction), not an engineering or sequencing one. No code changed.
+
+### 2026-11-29 — you (answer · via chat · decision 2a9080f1-0549-402f-adad-24d7c5b1cb2d)
+- **Question:** Should we build remote agent compute — running sessions on a different computer, controlled from this Orchard — now, or leave it parked?
+- **Chose:** A — Keep it parked
+- **Note:** 023 park , tailscale works
+- **State:** answered — awaiting agent action (not dispatched)

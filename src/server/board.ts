@@ -1478,7 +1478,7 @@ export interface TypedAnswer {
    * the quoted span and the user's clause around it, the transcript line for the deep link) and the chat
    * ledger entry that vouches the user submitted it. Sealed with the rest of the answer (typedAnswerDigest).
    */
-  chat_ref?: { session: string; uuid: string; span: string; clause: string; line: number; encoded_dir: string; ledger_via: string; ledger_at: string };
+  chat_ref?: { session: string; uuid: string; span: string; clause: string; graded?: string; line: number; ledger_via: string; ledger_at: string };
   on: string;
   recorded_at: string;
   recorded_by: 'server';
@@ -1774,6 +1774,20 @@ export interface RecordAnswerInput extends Omit<AnswerEntryInput, 'decisionId'> 
 }
 
 /**
+ * FEAT-218 r2 — the ONLY fields of a chat reference that may reach a ticket file. An allowlist,
+ * not a strip-list: the ticket is committed to a public repo, so anything locating the
+ * transcript on disk (its encoded project dir embeds the home path and username) or any other
+ * field a caller adds is dropped here. The UI resolves the session from its id at render time.
+ */
+function chatRefToPersist(r: NonNullable<TypedAnswer['chat_ref']>): NonNullable<TypedAnswer['chat_ref']> {
+  return {
+    session: r.session, uuid: r.uuid, span: r.span, clause: r.clause,
+    ...(typeof r.graded === 'string' ? { graded: r.graded } : {}),
+    line: r.line, ledger_via: r.ledger_via, ledger_at: r.ledger_at,
+  };
+}
+
+/**
  * THE ONE WRITER of a user answer (FEAT-166 r3). Typed entry first, display heading
  * appended in the SAME write (record tickets) or right after the ledger write.
  */
@@ -1806,7 +1820,7 @@ function recordAnswerLocked(file: string, input: RecordAnswerInput): { entry: st
     decision_key: key,
     log_k: -1,
     heading_sha: sha256(heading.trim()),
-    ...(input.chatRef ? { chat_ref: input.chatRef } : {}),
+    ...(input.chatRef ? { chat_ref: chatRefToPersist(input.chatRef) } : {}),
   };
   const rd = recordDecision(text);
   if (rd) {

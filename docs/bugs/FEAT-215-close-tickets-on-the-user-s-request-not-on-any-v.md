@@ -13,7 +13,7 @@
   "owner": "you",
   "work_state": "blocked",
   "human_action": "decide",
-  "updated": "2026-11-28",
+  "updated": "2026-11-29",
   "decision": {
     "id": "d5661e78-31e2-47f5-a39c-cc3e5778eba4",
     "mode": "single",
@@ -39,6 +39,37 @@
     "recommendation": "A",
     "recommendation_reason": "C2 calibration: 93% of known-good changes BROKEN; 44% [33–56] of loop BROKENs unreachable or out of scope; kill if the symptom reopens >1/30 or >10% of deferred findings become real reports. Evidence: research/why-orchard-slow/.",
     "prerequisite": null,
+    "answers": [
+      {
+        "answer_id": "884caa76-9d1a-46d1-aa51-f6b8a9db67b3",
+        "kind": "decision",
+        "followup": false,
+        "chose": {
+          "key": "A",
+          "label": "Yes, contract pass counts"
+        },
+        "note": "215 yes",
+        "question": "Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing?",
+        "by": "user",
+        "via": "chat",
+        "on": "2026-11-29",
+        "recorded_at": "2026-11-29T11:44:52.182Z",
+        "recorded_by": "server",
+        "decision_key": "rec:dcf76f565f789b5b06b1fd33c8b53fc9ad6dea42be94c4cf671b3a6b7d755de3",
+        "log_k": 9,
+        "heading_sha": "a7d098f30c46219fd3182499a3cc3c727abec9bffda837776052120b13152b86",
+        "chat_ref": {
+          "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+          "uuid": "9e5fc8a6-19fd-4ae5-8a33-47f5ce8a2688",
+          "span": "215 yes",
+          "clause": "215 yes",
+          "graded": "FEAT-215 A",
+          "line": 175,
+          "ledger_via": "seed",
+          "ledger_at": "2026-11-29T05:24:45.874Z"
+        }
+      }
+    ],
     "stop": "direction",
     "stop_consequence": "changes your standing rule 'push only when the latest independent verification HOLDS'"
   },
@@ -667,3 +698,9 @@ Live gates before go-live (LLM-in-the-loop, about $5–15 per run; method as in 
 
 ### 2026-11-29 — worker (drain lane)
 - **parked: awaiting user decision:** Drain (2026-11-29), PARKED, no fix round. The latest BROKEN (74b7090e) is the third break of the user-words property (r3 stop), and the ticket waits on a user decision declared 2026-11-28 (contract pass counts for closing and pushing: A or B), plus FEAT-191 (now at two-break design review) landing first. A worker fix round would pre-empt that decision.
+
+### 2026-11-29 — you (answer · via chat · decision d5661e78-31e2-47f5-a39c-cc3e5778eba4)
+- **Question:** Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing?
+- **Chose:** A — Yes, contract pass counts
+- **Note:** 215 yes
+- **State:** answered — awaiting agent action (not dispatched)

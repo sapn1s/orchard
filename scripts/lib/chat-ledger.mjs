@@ -164,7 +164,10 @@ export function strictAnswer(text, ticketId, decision) {
 
 /**
  * Check a chat reference. `{ ok:true, chose:{key,label}, rule, bare, ref:{session, uuid, span,
- * clause, line, encoded_dir, ledger_via, ledger_at} }` or `{ ok:false, code, message }`.
+ * clause, graded, line, ledger_via, ledger_at} }` or `{ ok:false, code, message }`. The ref never
+ * carries a path or the transcript store's encoded dir (FEAT-218 r2: it embeds the home path and
+ * username, and the ref is persisted into a ticket in a public repo) — the UI finds the session
+ * by its id at render time.
  * `decidedAt` (ms): when the current decision (options AND recommendation) was in place; a
  * message typed before it answered another question → stale. `projectPath`: the project the
  * ticket belongs to; the session's recorded cwd must be it (or inside it).
@@ -216,6 +219,6 @@ export function checkChatRef({ ticketId, decision, session, uuid, span, decidedA
     chose: { key: a.key, label: a.label },
     rule: a.rule,
     bare: a.bare,
-    ref: { session: sid, uuid: mid, span: q, clause: norm(led.map((e) => e.text).join('\n')), graded: norm(said), line: msg.line, encoded_dir: path.basename(path.dirname(files[0])), ledger_via: hit.via, ledger_at: hit.at },
+    ref: { session: sid, uuid: mid, span: q, clause: norm(led.map((e) => e.text).join('\n')), graded: norm(said), line: msg.line, ledger_via: hit.via, ledger_at: hit.at },
   };
 }

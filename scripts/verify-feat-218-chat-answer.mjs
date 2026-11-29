@@ -73,6 +73,23 @@ if (!realBoard) { console.log('SKIP-FAIL: no board to copy (worktree, $ORCHARD_H
 console.log(`info  board copied from ${realBoard.replace(os.homedir(), '~')}`);
 fs.cpSync(realBoard, path.join(host, 'docs/bugs'), { recursive: true });
 const pick = (prefix) => fs.readdirSync(realBoard).find((n) => n.startsWith(`${prefix}-`) && n.endsWith('.md'));
+// The live board has since RECORDED these two chat answers (2026-11-29). The suite replays them
+// from an unanswered state, so the scratch copy drops the chat answers (typed entry + its
+// "via chat" Activity-log entry). The decision itself — and so its decisionKey — is untouched.
+const schema = await import(path.join(REPO, 'scripts/lib/ticket-schema.mjs'));
+const lt0 = await import(path.join(REPO, 'scripts/lib/leak-tokens.mjs'));
+const resetToUnanswered = (id) => {
+  const f = path.join(host, 'docs/bugs', pick(id));
+  const md = fs.readFileSync(f, 'utf8');
+  const p = schema.parseTicket(md, { mode: 'auto' });
+  const ans = p.record?.decision?.answers;
+  if (!Array.isArray(ans) || !ans.some((a) => a.chat_ref)) return;
+  const record = { ...p.record, decision: { ...p.record.decision, answers: ans.filter((a) => !a.chat_ref) } };
+  const body = schema.extractTicketBlock(md).body.replace(/\n### [^\n]*you \(answer · via chat[^\n]*\n[\s\S]*?(?=\n### |$)/g, '');
+  fs.writeFileSync(f, schema.formatTicket(record, body));
+  console.log(`info  ${id}: scratch copy reset to unanswered (the live board already holds its chat answer)`);
+};
+for (const id of ['FEAT-215', 'FEAT-023']) resetToUnanswered(id);
 for (const id of ['FEAT-215', 'FEAT-023']) {
   const n = pick(id);
   const t = tickets.decisionEstablishedAt(path.join(realBoard, n), (await import(path.join(REPO, 'src/server/board.ts'))).decisionKey(fs.readFileSync(path.join(realBoard, n), 'utf8'))) / 1000;
@@ -353,6 +370,18 @@ const r23 = ans('FEAT-023', U023, '023 park , tailscale works');
 check('real: FEAT-023 ← "023 park , tailscale works" → A', r23.ok && r23.answer?.chose?.key === 'A', code(r23));
 const f215 = fs.readFileSync(path.join(host, 'docs/bugs', pick('FEAT-215')), 'utf8');
 check('written: heading says "via chat", chat_ref sealed in the answer', /via chat/.test(f215) && /chat_ref/.test(f215));
+// FEAT-218 r2 — the ticket is committed to a PUBLIC repo: a chat answer must persist no path and
+// no transcript-store encoded dir (it embeds the home path + username). Scan what was WRITTEN.
+{
+  const lt = await import(path.join(REPO, 'scripts/lib/leak-tokens.mjs'));
+  const f023 = fs.readFileSync(path.join(host, 'docs/bugs', pick('FEAT-023')), 'utf8');
+  for (const [id, md] of [['FEAT-215', f215], ['FEAT-023', f023]]) {
+    const hits = lt.findLeaks(md);
+    check(`must-FAIL r2: ${id} written by chat-answer is leak-clean (leak-tokens findLeaks)`, hits.length === 0, hits.map((h) => `L${h.lineNo}:${h.token}`).join(', '));
+    check(`must-FAIL r2: ${id} chat_ref persists no encoded_dir / absolute path`, !/"encoded_dir"/.test(md) && !md.includes(path.basename(path.dirname(realFile))) && !md.includes(os.homedir()));
+  }
+  check('r2: the returned ref carries no encoded_dir (the UI resolves the session by id)', r.ok && !('encoded_dir' in (r.chat?.ref ?? {})), Object.keys(r.chat?.ref ?? {}).join(','));
+}
 const board = await import(path.join(REPO, 'src/server/board.ts'));
 const st = board.ticketAnswerState(f215, pick('FEAT-215'));
 check('read back: ticketAnswerState is the user\'s (not an adoption), kind decision, chose A, carries chat_ref', st?.by !== 'agent-under-delegation' && st?.kind === 'decision' && st?.chose?.key === 'A' && st?.chat_ref?.session === SID, JSON.stringify(st ? { by: st.by, kind: st.kind, chose: st.chose?.key, ref: !!st.chat_ref } : st));
@@ -466,9 +495,24 @@ check('must-FAIL (route) r9: "023 a" then a later "0023 b" (zero-padded) → sup
 say('77777777-0000-4000-8000-000000000006', '215 a');
 say('77777777-0000-4000-8000-000000000007', 'thanks, restarting now; see #2150');
 fs.copyFileSync(path.join(realBoard, pick('FEAT-215')), path.join(host, 'docs/bugs', pick('FEAT-215')));
+resetToUnanswered('FEAT-215');
 { const n = pick('FEAT-215'); const t = tickets.decisionEstablishedAt(path.join(realBoard, n), board.decisionKey(fs.readFileSync(path.join(realBoard, n), 'utf8'))) / 1000; fs.utimesSync(path.join(host, 'docs/bugs', n), t, t); }
 r = ans('FEAT-215', '77777777-0000-4000-8000-000000000006', '215 a', SID, RO);
 check('r7/r9 control: a next message without 215 as a number ("… #2150 …" is 215 followed by a digit) does not block the answer', r.ok && r.answer?.chose?.key === 'A', code(r));
+
+// FEAT-218 r2 — the ONE writer allowlists chat_ref: a caller that hands recordAnswer an
+// encoded dir (or any other locating field) still persists none of it.
+{
+  const n = pick('FEAT-023');
+  fs.copyFileSync(path.join(realBoard, n), path.join(host, 'docs/bugs', n)); resetToUnanswered('FEAT-023');
+  const f = path.join(host, 'docs/bugs', n);
+  const enc = path.basename(path.dirname(realFile));
+  board.recordAnswer(f, { kind: 'decision', chose: { key: 'A', label: 'A' }, note: 'x', via: 'chat',
+    chatRef: { session: SID, uuid: U023, span: 'x', clause: 'x', graded: 'x', line: 1, ledger_via: 'seed', ledger_at: new Date().toISOString(), encoded_dir: enc, file: realFile } });
+  const md = fs.readFileSync(f, 'utf8');
+  const ref = board.ticketAnswerState(md, f)?.chat_ref;
+  check('must-FAIL r2: recordAnswer drops a caller-supplied encoded_dir / file path from chat_ref', !!ref && ref.session === SID && !/"encoded_dir"|"file"/.test(md) && !md.includes(enc) && lt0.findLeaks(md).length === 0, JSON.stringify(ref ? Object.keys(ref) : ref));
+}
 
 console.log(`\n${pass} passed, ${fail} failed  (scratch: ${SCRATCH})`);
 process.exit(fail ? 1 : 0);

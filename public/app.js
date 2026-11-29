@@ -6996,15 +6996,20 @@ function markSpanIn(th, i, span) {
 /** FEAT-218 — open the message a chat answer cites: session → scroll → the span marked. */
 async function openChatRef(ref) {
   const p = state.projects.find((x) => x.id === tv.projectId);
-  if (!p || !ref?.session || !ref?.encoded_dir) return say('this chat answer has no openable message reference', true);
+  if (!p || !ref?.session) return say('this chat answer has no openable message reference', true);
   say('opening the message you answered in…');
+  // FEAT-218 r2 — the ref carries no on-disk location (it is persisted in a public ticket):
+  // find the session by its id in the project's list (the full list if page 1 misses it).
+  let s = await loadSessions(p.id);
+  let row = s.list?.find((x) => x.sessionId === ref.session);
+  if (!row && s.serverHasMore) { s = await loadSessions(p.id, { full: true }); row = s.list?.find((x) => x.sessionId === ref.session); }
+  const dir = row?.encodedDir ?? ref.encoded_dir ?? s.encodedDir ?? null; // ref.encoded_dir: pre-r2 records only
+  if (!dir) return say('could not find the session this chat answer was given in', true);
   let at = null;
-  try { at = (await api.searchLocate(ref.encoded_dir, ref.session, ref.line)).index; }
+  try { at = (await api.searchLocate(dir, ref.session, ref.line)).index; }
   catch (err) { return say(`could not locate the message: ${err.message}`, true); }
   closeTvSheet();
-  const s = await loadSessions(p.id);
-  const sess = s.list?.find((x) => x.sessionId === ref.session && x.encodedDir === ref.encoded_dir)
-    ?? { sessionId: ref.session, encodedDir: ref.encoded_dir, displayTitle: ref.session.slice(0, 8) };
+  const sess = row ?? { sessionId: ref.session, encodedDir: dir, displayTitle: ref.session.slice(0, 8) };
   hideTickets(); // the board overlays the session pane: leave it, or the landing happens behind it
   await openSession(p, sess, { at, highlightAt: at, markSpan: ref.span });
 }

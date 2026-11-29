@@ -269,6 +269,19 @@ function acceptPairedCaller(req: IncomingMessage): string | null {
 }
 
 /**
+ * BUG-313 r11 — the same verdict as `requireUserCaller`, as a boolean and WITHOUT a refusal
+ * log: for a path that does not refuse an agent but must not let it write a user-owned fact
+ * (a WS start may launch; only the user's start seals the session-birth settings record).
+ * Fails closed: an unidentifiable caller is not the user.
+ */
+export function isUserCaller(req: IncomingMessage, opts?: { allowPaired?: boolean }): boolean {
+  let v: CallerVerdict;
+  try { v = classifyCaller(req); } catch { return false; }
+  if (v.kind === 'user') return true;
+  return !!(opts?.allowPaired && acceptPairedCaller(req));
+}
+
+/**
  * THE gate. Returns null when the caller is the user; otherwise a 403 body the route sends
  * unchanged (nothing written). `what` names the action for the refusal and the log.
  */

@@ -23,6 +23,8 @@
  *   ME    model+effort are REFUSED at this surface (400, → BUG-314); the record never gains
  *         them — the single-owner (ARCH-010) guard against a second live writer.
  *   LIVE  /api/sessions/live carries the live session's permissionMode (bridge row).
+ *   SEC3  (r11) a REAL agent's own WS start with permissionMode=bypassPermissions launches but
+ *         seals NO birth record; USER0 the user's identical start still seals it.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import * as os from 'node:os';
@@ -75,6 +77,18 @@ async function step(s) {
   }
   if (s.kind === 'cgroup') { try { return { cgroup: fs.readFileSync('/proc/self/cgroup', 'utf8').trim() }; } catch (e) { return { error: String(e && e.message) }; } }
   if (s.kind === 'writeFile') { try { fs.writeFileSync(s.file, s.data); return { ok: true }; } catch (e) { return { error: String(e && e.message) }; } }
+  if (s.kind === 'wsStart') {
+    // BUG-313 r11: the AGENT opens its own socket and launches a session (kept open so it lives).
+    return await new Promise((res) => {
+      const ws = new WebSocket(s.url); globalThis.__keep = (globalThis.__keep || []).concat(ws);
+      const t = setTimeout(() => res({ error: 'no start ack' }), 20000);
+      ws.onmessage = (ev) => { let e; try { e = JSON.parse(String(ev.data)); } catch { return; }
+        if (e.t === 'ack' && e.of === 'start') { clearTimeout(t); res({ ack: e }); }
+        else if (e.t === 'error' && e.fatal) { clearTimeout(t); res({ err: e }); } };
+      ws.onopen = () => ws.send(JSON.stringify(s.frame));
+      ws.onerror = () => { clearTimeout(t); res({ error: 'ws error' }); };
+    });
+  }
   return { error: 'unknown step' };
 }
 rl.on('line', (l) => {
@@ -249,6 +263,51 @@ try {
     sec2w.ok && afterSec2.status === 200 && (afterSec2.d?.record == null || afterSec2.d?.record?.permissionMode !== 'bypassPermissions'), { wrote: sec2w, read: afterSec2.d });
   // clean the forged file so the user write starts from a real (absent) store
   try { fs.rmSync(SETTINGS_STORE, { force: true }); } catch { /* ignore */ }
+
+  /*
+   * SEC3 (BUG-313 r11; IV mx1fjj3f, run fae87712, REACHABLE) — a REAL agent opens its OWN
+   * WS and starts a session with overrides.permissionMode=bypassPermissions. The launch is
+   * allowed (agents may start sessions), but the session-birth record must NOT be sealed:
+   * pre-fix every device then read a sealed bypass record the user never chose.
+   * USER0 — the same start made by the USER still seals it (arm-before-start stays durable).
+   */
+  const sdkIds = async () => {
+    const b = (await j('GET', '/api/sessions')).d;
+    return new Set((Array.isArray(b) ? b : b?.sessions ?? []).map((x) => x.sdkSessionId).filter(Boolean));
+  };
+  const newSdkId = async (before) => {
+    for (let i = 0; i < 100; i++) { const now = await sdkIds(); const n = [...now].find((x) => !before.has(x)); if (n) return n; await sleep(150); }
+    return null;
+  };
+  const bypassFrame = { type: 'start', projectId: A, overrides: { model: 'haiku', permissionMode: 'bypassPermissions' }, prompt: 'birth probe' };
+  {
+    const before = await sdkIds();
+    const [st] = await agent.run([{ kind: 'wsStart', url: `ws://127.0.0.1:${PORT}/ws`, frame: bypassFrame }]);
+    const sid3 = await newSdkId(before);
+    await sleep(800); // past system:init, where the birth record is committed
+    const g3 = sid3 ? await getSettings(sid3) : null;
+    check('SEC3a the agent\'s own WS start launched a session (agents may launch)', !!st?.ack && !!sid3, { st, sid3 });
+    check('SEC3 an AGENT\'s WS start with permissionMode=bypassPermissions seals NO bypass birth record',
+      !!sid3 && g3?.status === 200 && g3.d?.record?.permissionMode !== 'bypassPermissions', { sid3, read: g3?.d });
+  }
+  {
+    const before = await sdkIds();
+    const u0 = asUser(`
+const ws = new WebSocket(${JSON.stringify(`ws://127.0.0.1:${PORT}/ws`)});
+const out = await new Promise((res) => {
+  const t = setTimeout(() => res({ error: 'no start ack' }), 20000);
+  ws.onmessage = (ev) => { let e; try { e = JSON.parse(String(ev.data)); } catch { return; }
+    if (e.t === 'ack' && e.of === 'start') { clearTimeout(t); setTimeout(() => res({ ack: e }), 3000); }
+    else if (e.t === 'error' && e.fatal) { clearTimeout(t); res({ err: e }); } };
+  ws.onopen = () => ws.send(${JSON.stringify(JSON.stringify(bypassFrame))});
+});
+console.log(JSON.stringify(out)); process.exit(0);`);
+    const sid0 = await newSdkId(before);
+    let g0 = null;
+    for (let i = 0; i < 40 && sid0; i++) { g0 = await getSettings(sid0); if (g0.d?.record) break; await sleep(150); }
+    check('USER0 the USER\'s WS start with permissionMode=bypassPermissions seals the birth record (no regression)',
+      !!sid0 && g0?.d?.record?.permissionMode === 'bypassPermissions' && g0.d.record.updatedVia === 'session-birth', { u0, sid0, read: g0?.d });
+  }
 
   /* USER1 — the localhost user sets the mode for the LIVE session: applied + persisted */
   const user1 = userHttp('POST', setPath(liveSid), { permissionMode: 'bypassPermissions' });

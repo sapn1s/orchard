@@ -246,6 +246,14 @@ export interface StartOptions {
    */
   firstFrom?: SenderTag;
   /**
+   * BUG-313 r11 (IV mx1fjj3f, run fae87712) — the launch was made by the USER (caller
+   * provenance, FEAT-164/196), so its explicit permissionMode may be sealed into the
+   * server-owned per-session record at birth. Default false (fail closed): an agent's WS
+   * start carrying overrides.permissionMode=bypassPermissions still launches as before, but
+   * never writes a sealed bypass record every device then reads as the user's choice.
+   */
+  birthRecordAllowed?: boolean;
+  /**
    * ARCH-022 — internal: the container exec tag `startSession` allocated BEFORE admission, so the
    * lifecycle authority's lease for it exists before the exec does. Callers never set it.
    */
@@ -1722,7 +1730,7 @@ export class AgentSession {
      * detaches without ever touching the live toggle.
      */
     this.#launchedAsAdopt = !!opts.adopt;
-    if (!opts.resumeSessionId && !opts.adopt) {
+    if (!opts.resumeSessionId && !opts.adopt && opts.birthRecordAllowed === true) {
       const ov = opts.overrides as Record<string, unknown> | undefined;
       // BUG-313 as shipped commits ONLY permissionMode to the record (model/effort are out of
       // scope — see BUG-314), so an arm-before-start skip posture is durable across devices.

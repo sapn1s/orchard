@@ -11,7 +11,7 @@
   "reported": "2026-11-25",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "in_verification",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -167,6 +167,21 @@
       "same_provider": true,
       "fallback_reason": "openai-quota-window",
       "note": "IV mx1fjj3f on committed bytes (BUG-314 scoped out). REACHABLE: an agent's WS start with overrides.permissionMode=bypassPermissions gets a SEALED bypass record (session-birth); WS start has no requireUserCaller. Replay after restart: unreachable. Cross-provider owed."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "e93ff7a1-67fa-4398-8915-1e9e68900698",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:14:22.210Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "9958ed6195aca89f11196fbce1954eb2a147675b597f32d1f0e7c755af2bd110",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
     }
   ],
   "verification_class": "plan+review",
@@ -417,3 +432,25 @@ Scope stays NARROWED to permissionMode. Security invariant unchanged: the push c
 
 ### 2026-11-29 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic run fae87712-67d6-4acb-bbdb-0c272e960a3e — VERDICT: BROKEN — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — IV mx1fjj3f on committed bytes (BUG-314 scoped out). REACHABLE: an agent's WS start with overrides.permissionMode=bypassPermissions gets a SEALED bypass record (session-birth); WS start has no requireUserCaller. Replay after restart: unreachable. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run e93ff7a1-67fa-4398-8915-1e9e68900698 — VERDICT: HOLDS — mixed-state candidate 9958ed6195ac — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain finish-10, r11)
+- **Fix (r11):** closes IV mx1fjj3f / run fae87712 (REACHABLE): an agent's own WS start with `overrides.permissionMode=bypassPermissions` sealed a session-birth record.
+  - The birth record is now written only for a USER caller (`caller-provenance.ts isUserCaller`, paired devices allowed). It fails closed via `StartOptions.birthRecordAllowed` (agent-bridge.ts).
+  - The outbox start row carries `userCaller` (outbox.ts), so a pumped or deferred start keeps the caller's provenance (index.ts).
+  - Agents can still launch sessions; only the durable record is gated.
+- **Test:** `scripts/verify-bug-313-settings-sync.mjs` gained two legs. SEC3: a real agent WS start launches but seals no bypass record. USER0: the user's identical start still seals it. **30/30** on the fixed tree.
+- **Must-FAIL:** on a HEAD export the suite gives **29/30**. SEC3 fails: record `{updatedVia:'session-birth', permissionMode:'bypassPermissions'}`.
+- **Anti-regressions:**
+  - Passing: verify-bug-302-double-delivery 0, verify-bug-149-live-elsewhere 0, verify-bug-284-outbox-incarnation 0.
+  - verify-feat-197-multi-client and verify-bug-313-browser-sync were still running at this entry; their outcome is in the commit note and finish-10.
+- **IV:** mx29wfdr-0b586cc6, run e93ff7a1, **HOLDS** (same-provider). The IV did not test:
+  - the paired-phone (uid 0 proxy) start;
+  - pumped Send-again across a restart;
+  - a forged on-disk start-row journal.
+- **Risk bucket:** SECURITY. A cross-provider verify is owed.
+- **Anti-regressions (completed):**
+  - verify-bug-313-browser-sync: exit 0.
+  - verify-feat-197-multi-client `--only=fixed`: PASS, the same as on a HEAD export. In the full run with mutants, `[fixed] P14` saw `{"card":false}` once and the run hit its 300 s timeout (exit 124). P14 passed on the `--only=fixed` rerun, so this is load timing, not the change.

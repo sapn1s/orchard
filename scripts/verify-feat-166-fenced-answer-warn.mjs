@@ -71,6 +71,7 @@ function preChangeCopy() {
   fs.writeFileSync(p, stripped);
   // answer-source imports siblings; copy the whole lib/ so relative imports resolve
   for (const f of fs.readdirSync(path.join(HERE, 'lib'))) {
+    if (fs.statSync(path.join(HERE, 'lib', f)).isDirectory()) continue; // e.g. lib/seccomp (a data dir, not a module)
     if (f !== 'answer-source.mjs') fs.copyFileSync(path.join(HERE, 'lib', f), path.join(dir, f));
   }
   return p;

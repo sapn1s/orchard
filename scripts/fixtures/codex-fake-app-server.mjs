@@ -113,7 +113,14 @@ let srvId = 0;                   // ids for server→client requests
 const pendingApprovals = new Map(); // srv id → { method, resolve }
 
 function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
-function notify(frame) { send({ jsonrpc: '2.0', ...frame }); }
+function notify(frame) {
+  // BUG-301 — under CODEX_FAKE_UNIQUE_THREADS the canned frames still name the
+  // fixture's main thread; re-address them to the thread this process minted.
+  if (process.env.CODEX_FAKE_UNIQUE_THREADS === '1' && threadId && frame?.params?.threadId === FIX.thread.startResult.thread.id) {
+    frame = { ...frame, params: { ...frame.params, threadId } };
+  }
+  send({ jsonrpc: '2.0', ...frame });
+}
 function respond(id, result) { send({ jsonrpc: '2.0', id, result }); }
 function violation(msg) {
   process.stderr.write(`VIOLATION: ${msg}\n`);
@@ -460,6 +467,16 @@ function handleFrame(frame) {
       if (!initializedNotified) violation('thread/start before initialized notification');
       if (typeof params?.cwd !== 'string' || !params.cwd) violation('thread/start missing cwd');
       validateThreadParams('thread/start', params);
+      // BUG-301 — CODEX_FAKE_UNIQUE_THREADS=1 mints a distinct thread id per
+      // thread/start, so ONE scratch server can hold two different sessions
+      // (the fixture's single canned id would make them the same session).
+      // Additive: unset, the canned id and notification are used unchanged.
+      if (process.env.CODEX_FAKE_UNIQUE_THREADS === '1') {
+        threadId = `thr_u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        respond(id, { ...FIX.thread.startResult, thread: { ...FIX.thread.startResult.thread, id: threadId } });
+        notify({ method: 'thread/started', params: { thread: { id: threadId } } });
+        return;
+      }
       threadId = FIX.thread.startResult.thread.id;
       respond(id, FIX.thread.startResult);
       notify(FIX.thread.startedNotification);
@@ -471,7 +488,7 @@ function handleFrame(frame) {
       // first session minted) — resuming anything else is a violation, so a
       // bridge that "resumes" into a fresh thread fails the suite loudly.
       const expectResume = process.env.CODEX_FAKE_EXPECT_RESUME || FIX.thread.resumeThreadId;
-      if (params?.threadId !== expectResume) violation(`thread/resume threadId ${params?.threadId}, want ${expectResume}`);
+      if (process.env.CODEX_FAKE_UNIQUE_THREADS !== '1' && params?.threadId !== expectResume) violation(`thread/resume threadId ${params?.threadId}, want ${expectResume}`);
       validateThreadParams('thread/resume', params);
       threadId = params.threadId;
       respond(id, { ...FIX.thread.startResult, thread: { id: threadId } });

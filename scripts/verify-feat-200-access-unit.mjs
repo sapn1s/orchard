@@ -198,8 +198,8 @@ const change = (o = {}) => ({ kind: 'env', key: 'MONGODB_URI', value: 'mongodb:/
 console.log('\n--- C: the inbox reader on hostile files');
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'feat200-inbox-'));
-  const secretFile = path.join(dir, 'secret.txt');
-  fs.writeFileSync(secretFile, '{"reason":"SECRET-CONTENT","env":{"A":"b"}}');
+  const secret = path.join(dir, 'secret.txt');
+  fs.writeFileSync(secret, '{"reason":"SECRET-CONTENT","env":{"A":"b"}}');
   const sid = '0f0e0d0c-1111-2222-3333-444455556666';
   const raised = [];
   const deps = {
@@ -213,7 +213,7 @@ console.log('\n--- C: the inbox reader on hostile files');
   };
   const name = (n) => path.join(dir, `.orchard-access.${sid}.${n}.json`);
   const reply = (n) => { try { return JSON.parse(fs.readFileSync(path.join(dir, `.orchard-access.${sid}.${n}.reply`), 'utf8')); } catch { return null; } };
-  fs.symlinkSync(secretFile, name('sym'));
+  fs.symlinkSync(secret, name('sym'));
   fs.writeFileSync(name('big'), JSON.stringify({ reason: 'x'.repeat(70_000) }));
   spawnSync('mkfifo', [name('fifo')]);
   fs.writeFileSync(name('torn'), '{"reason":"half wri');
@@ -230,7 +230,7 @@ console.log('\n--- C: the inbox reader on hostile files');
   check('C1 the poll returns promptly with a FIFO present (O_NONBLOCK: never hangs the server)', took < 3000, `${took} ms`);
   check('C2 the valid request was raised exactly once', raised.filter((r) => r.reason === 'need the db').length === 1, raised.map((r) => r.reason));
   check('C3 a symlink request is refused and its target content is never raised or echoed', !raised.some((r) => /SECRET/.test(r.reason)) && reply('sym')?.ok === false && !/SECRET/.test(JSON.stringify(reply('sym'))), reply('sym'));
-  check('C4 the symlink TARGET is untouched', fs.readFileSync(secretFile, 'utf8').includes('SECRET-CONTENT'), 'intact');
+  check('C4 the symlink TARGET is untouched', fs.readFileSync(secret, 'utf8').includes('SECRET-CONTENT'), 'intact');
   check('C5 an oversize request is refused', reply('big')?.ok === false && /larger than/.test(reply('big')?.error), reply('big'));
   check('C6 a FIFO request is refused as not a regular file', reply('fifo')?.ok === false, reply('fifo'));
   check('C7 a young truncated file is LEFT for the next poll (no reply yet, file still there)', reply('torn') === null && fs.existsSync(name('torn')), { reply: reply('torn'), exists: fs.existsSync(name('torn')) });

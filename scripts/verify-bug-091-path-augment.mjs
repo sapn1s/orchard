@@ -128,7 +128,7 @@ const main = async () => {
   const hostSrc = fs.readFileSync(path.join(ROOT, 'src', 'server', 'session-host.mjs'), 'utf8');
   const spawnLine = hostSrc.split('\n').find((l) => l.includes('spawn(command, args'));
   check('the engine spawn passes env through augmentedPathEnv (NOT bare process.env)',
-    !!spawnLine && /env:\s*augmentedPathEnv\(process\.env\)/.test(spawnLine), spawnLine);
+    !!spawnLine && /env:\s*(\{\s*\.\.\.)?augmentedPathEnv\(process\.env\)/.test(spawnLine), spawnLine); // BUG-159 r10: a spread of it (plus the turn owner's CLI_TURN_ENV) still passes through it
   check('session-host.mjs imports the central helper',
     /import\s*\{\s*augmentedPathEnv\s*\}\s*from\s*'\.\/path-env\.mjs'/.test(hostSrc), true);
 

@@ -250,9 +250,10 @@ function buildBrokenTree() {
   // id the guard replaced is NOT reported back (the r14 IV#2 finding).
   const index = path.join(dst, 'src', 'server', 'index.ts');
   let isrc = fs.readFileSync(index, 'utf8');
-  const IDX_ANCHOR = '                reattach(running, startUuid && sent.uuid !== startUuid ? { uuid: sent.uuid } : {});';
+  // (BUG-302 added `promptDelivered: true` to this ack; the witness keeps it and drops only the echo.)
+  const IDX_ANCHOR = '                reattach(running, { promptDelivered: true, ...(startUuid && sent.uuid !== startUuid ? { uuid: sent.uuid } : {}) });';
   if (!isrc.includes(IDX_ANCHOR)) throw new Error(`broken-mode anchor missing (index.ts reattach echo) — update this harness:\n  ${IDX_ANCHOR}`);
-  fs.writeFileSync(index, isrc.replace(IDX_ANCHOR, '                reattach(running); /* r14 reattach echo removed for the must-FAIL witness */'));
+  fs.writeFileSync(index, isrc.replace(IDX_ANCHOR, '                reattach(running, { promptDelivered: true }); /* r14 reattach echo removed for the must-FAIL witness */'));
   return { entry: path.join(dst, 'src', 'server', 'index.ts'), cwd: dst };
 }
 

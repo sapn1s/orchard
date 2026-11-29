@@ -95,6 +95,10 @@ const iv = setInterval(() => {
     midFired = true;
     // The hazard sequence: a turn goes in flight, THEN the background level
     // empties — pre-fix the broker's recheck EOFs mid-turn right here.
+    // A turn opens the way the real CLI opens every turn (BUG-159 r8, measured on
+    // 2.1.281): its init first, then activity. A lone activity frame after a
+    // closed turn no longer re-opens it (a trailing frame must not pin the turn).
+    say({ type: 'system', subtype: 'init', session_id: process.env.FAKE_SDK_ID || ('fake-sdk-' + process.pid) });
     say({ type: 'assistant', message: { content: [{ type: 'text', text: 'injected turn in flight' }] } });
     say({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
     midTurnOpen = true;

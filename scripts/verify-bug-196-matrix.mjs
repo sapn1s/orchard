@@ -514,9 +514,10 @@ async function main() {
     const openCell = async (c, id, key, entry) => {
       for (let attempt = 1; ; attempt++) {
         await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
-        await page.evaluate(([k, v]) => {
-          const all = {}; if (v) all[k] = v;
-          localStorage.setItem('cs-overrides', JSON.stringify(all));
+        await page.evaluate(([k, v]) => { // BUG-198 round 4 — per-field keys: the store holds exactly this one entry
+          for (const x of Object.keys(localStorage)) if (x.startsWith('cs-ovr:')) localStorage.removeItem(x);
+          if (localStorage.getItem('cs-overrides-migrated') == null) localStorage.setItem('cs-overrides-migrated', '{"sessions":0}');
+          if (v) for (const [f, val] of Object.entries(v)) localStorage.setItem(`cs-ovr:${k}:${f}`, JSON.stringify(val));
         }, [key, Object.keys(entry).length ? entry : null]);
         await boot();
         tx = []; tx0.t = Date.now();
@@ -596,10 +597,8 @@ async function main() {
       });
       // put storage back to what the app itself left after restore (the drawer clicks persisted)
       await page.evaluate(([k, m]) => {
-        const all = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}');
-        if (m == null) { if (all[k]) { delete all[k].model; if (!Object.keys(all[k]).length) delete all[k]; } }
-        else all[k] = { ...(all[k] ?? {}), model: m };
-        localStorage.setItem('cs-overrides', JSON.stringify(all));
+        if (m == null) localStorage.removeItem(`cs-ovr:${k}:model`); // BUG-198 round 4 — per-field keys
+        else localStorage.setItem(`cs-ovr:${k}:model`, JSON.stringify(m));
       }, [key, surf.armedModel]);
       await page.keyboard.press('Escape').catch(() => {});
       await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
@@ -624,7 +623,7 @@ async function main() {
       const gsv = gradeServer(got, exp, pick);
       why.push(...gsv.why.map((w) => `server: ${w}`));
       const after = await page.evaluate((k) => {
-        let saved = null; try { saved = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[k] ?? null; } catch { saved = 'UNPARSEABLE'; }
+        let saved = null; try { saved = (() => { const pre = `cs-ovr:${k}:`; const o = {}; for (const x of Object.keys(localStorage)) if (x.startsWith(pre)) o[x.slice(pre.length)] = JSON.parse(localStorage.getItem(x)); return Object.keys(o).length ? o : null; })(); /* BUG-198 round 4 — per-field keys */ } catch { saved = 'UNPARSEABLE'; }
         return { mem: window.__station.state.overrides.model ?? null, saved };
       }, key);
       if (after.saved && typeof after.saved === 'object' && 'provider' in after.saved) why.push('a provider is still persisted after the send');
@@ -709,7 +708,11 @@ async function main() {
         if (pick != null) entry.model = pick;
         if (cp !== 'absent') entry.provider = cprovValue(E, cp);
         await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
-        await page.evaluate(([k, v]) => { const all = {}; if (v) all[k] = v; localStorage.setItem('cs-overrides', JSON.stringify(all)); }, [key, Object.keys(entry).length ? entry : null]);
+        await page.evaluate(([k, v]) => { // BUG-198 round 4 — per-field keys: the store holds exactly this one entry
+          for (const x of Object.keys(localStorage)) if (x.startsWith('cs-ovr:')) localStorage.removeItem(x);
+          if (localStorage.getItem('cs-overrides-migrated') == null) localStorage.setItem('cs-overrides-migrated', '{"sessions":0}');
+          if (v) for (const [f, val] of Object.entries(v)) localStorage.setItem(`cs-ovr:${k}:${f}`, JSON.stringify(val));
+        }, [key, Object.keys(entry).length ? entry : null]);
         await boot();
         tx = []; tx0.t = Date.now();
         const isRead = (u) => u.pathname.startsWith('/api/transcript/') && u.pathname.includes(id);

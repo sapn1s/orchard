@@ -192,11 +192,16 @@ async function main() {
   // added `about:` to the orchard-ask line (+~83, observed 6277; the core was at
   // 6194/6200 before it): an ask about the agent's own round idled one session ~420 min
   // (20ed61fc), and the subject codes must reach the session that writes the ask.
-  // Raised to 6300, still under the 6400 cap. Growing past this is a
+  // Raised to 6300, still under the 6400 cap. FEAT-126 (the Questions half) added two
+  // sentences teaching `kind:"question"` + the `req=/summary=` answer binding (~160
+  // bytes, observed ~6437): a user-requested capability agents will not emit unless it
+  // is defaulted into the injected core (the parent's adoption risk), so paying ~160
+  // bytes here is the trade the ticket decided. Raised to 6500, and the maxChars cap to
+  // 6600 (templates.ts) so the core is still delivered whole. Growing past this is a
   // decision, not an accident.
   check('responseFormatSection() (default path) reads it, stays condensed (marked core only)',
-    typeof realSec === 'string' && realSec.length > 300 && realSec.length <= 6300
-      && realSec.length < 6400
+    typeof realSec === 'string' && realSec.length > 300 && realSec.length <= 6500
+      && realSec.length < 6600
       && realSec.includes('orchard-digest') && !realSec.includes('How it degrades (the UI contract)'),
     `len=${realSec?.length}`);
   const wiredReal = composeInstructions(refs, { routing: true, responseFormat: true });

@@ -1,0 +1,52 @@
+BUG-313 — the per-session permission-skip toggle must converge on a second device
+(a phone) that MISSED a server push, with NO reload, after the push channel had a gap.
+
+Files under review: public/app.js, src/server/index.ts, plus the BUG-313 verify
+scripts (scripts/verify-bug-313-two-device-live.mjs, -one-writer.mjs, -settings-sync.mjs,
+-browser-sync.mjs).
+
+BACKGROUND / HISTORY: the server-owned per-session permission record + user-gated
+POST writer + CAS + one-writer client chokepoint (ingestPermRecord) are DELIVERED and
+verified across rounds 1-7. Round 7's IV (anthropic fe23a992) returned BROKEN on ONE
+new reachable property: a device whose watch WebSocket was DOWN when a `session-perm`
+push fired never converges for an idle session — on reconnect the watch open handler
+re-read the account fact but NOT the permission record, and an idle session has no live
+row for the poll to heal. This is the user's reported phone-asleep/backgrounded/offline
+symptom. ROUND 8 adds reconnect/visibility resync to close exactly that gap.
+
+CONTRACT the change must satisfy (round 8 — the convergence-after-a-gap property):
+1. Whenever the push channel may have had a GAP, the client re-reads the server's sealed
+   permission record for the on-screen session and feeds it through the SINGLE client
+   chokepoint (ingestPermRecord), never bypassing it. The gap paths covered:
+   a. the watch WebSocket (re)connecting (its 'open' handler) — a socket that actually
+      dropped (phone's tab socket died while asleep);
+   b. the tab becoming visible again (visibilitychange -> not hidden);
+   c. a bfcache restore (pageshow);
+   d. the network coming back (online).
+2. A device that MISSED a `session-perm` push while its watch socket was down, for an
+   idle session beyond the live window (no live row), CONVERGES to the committed record
+   on reconnect AND on becoming visible, with NO reload. (This is the exact fe23a992 break.)
+3. The resync NEVER rolls the displayed mode BACKWARD: it goes only through the monotonic
+   rev-gated chokepoint, so a stale or echoed re-read is a no-op. A later re-read with an
+   older rev can never override a newer pushed/committed record.
+4. An attached (live-driving) tab is left alone by the resync — it owns the truer live
+   effective-config and its live row carries settingsRev so the poll heals it; the resync
+   only acts when the tab is not the live driver.
+5. ALL prior BUG-313 properties still hold: the record is written only by the user-gated
+   POST route (an agent caller is 403); the one-writer chokepoint is the ONLY writer of
+   state.followPerm; no delayed/out-of-order POST response or late live poll rolls a device
+   back (monotonic rev).
+
+ATTACKS the change must withstand:
+- A device that missed the push must NOT stay stale after reconnect or after becoming
+  visible (the reported bug).
+- A resync landing AFTER the user navigated to another session must not paint the old
+  session's mode (the chokepoint's on-screen-session guard).
+- A resync carrying an OLDER rev than a push already applied must not roll the device back.
+- An agent-origin caller must never arm bypassPermissions via any path (the user-gated POST).
+
+PROOF the verifier should seek: reproduce the watch-socket-down-then-reconnect miss and the
+visibility-miss, and confirm convergence with no reload; confirm a stale re-read is rejected
+by rev; confirm the attached tab is untouched. The supplied suite
+scripts/verify-bug-313-two-device-live.mjs P7a/P7b drives the REAL browser path (two brave
+contexts over systemd-run user scopes) for the reconnect and visibility legs.

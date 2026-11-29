@@ -537,6 +537,9 @@ async function runMustFailDemo() {
   // BUG-187: the broker imports its shared request floor too (absent on older trees).
   const floorSrc = path.join(ROOT, 'src', 'server', 'request-floor.mjs');
   if (fs.existsSync(floorSrc)) fs.copyFileSync(floorSrc, path.join(dir, 'request-floor.mjs'));
+  // BUG-159 r8: the broker imports its turn owner too (absent on older trees).
+  const turnSrc = path.join(ROOT, 'src', 'server', 'turn-state.mjs');
+  if (fs.existsSync(turnSrc)) fs.copyFileSync(turnSrc, path.join(dir, 'turn-state.mjs'));
   fs.writeFileSync(patchedHost, patched);
   const fakeCli = makeFakeCli(dir);
   const env = { ...graceEnv({ abandonMs: 1200, graceMs: 2000 }), CLAUDE_STATION_HOST_DRAIN_RECHECK_MS: '700' };

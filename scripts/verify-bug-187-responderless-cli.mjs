@@ -1634,6 +1634,8 @@ function pinnedFloorHost(w, pinnedFloor, name) {
   const hostDir = path.join(w.base, name);
   fs.mkdirSync(hostDir, { recursive: true });
   for (const f of ['session-host.mjs', 'path-env.mjs']) fs.copyFileSync(path.join(TREE, 'src', 'server', f), path.join(hostDir, f));
+  // BUG-159 r8: the broker imports its turn owner too (absent on older trees).
+  if (fs.existsSync(path.join(TREE, 'src', 'server', 'turn-state.mjs'))) fs.copyFileSync(path.join(TREE, 'src', 'server', 'turn-state.mjs'), path.join(hostDir, 'turn-state.mjs'));
   fs.copyFileSync(pinnedFloor, path.join(hostDir, 'request-floor.pinned.mjs'));
   fs.writeFileSync(path.join(hostDir, 'request-floor.mjs'), [
     "export * from './request-floor.pinned.mjs';",
@@ -1886,6 +1888,8 @@ async function armA20() {
   const preDir = path.join(wp.base, 'pre-round6-host');
   fs.mkdirSync(preDir, { recursive: true });
   for (const f of ['path-env.mjs', 'request-floor.mjs']) fs.copyFileSync(path.join(TREE, 'src', 'server', f), path.join(preDir, f));
+  // BUG-159 r8: the broker imports its turn owner too (absent on older trees).
+  if (fs.existsSync(path.join(TREE, 'src', 'server', 'turn-state.mjs'))) fs.copyFileSync(path.join(TREE, 'src', 'server', 'turn-state.mjs'), path.join(preDir, 'turn-state.mjs'));
   const hostSrc = fs.readFileSync(THIS_HOST(), 'utf8');
   const broken = hostSrc.replace('  if (floor.hasOwned()) {', '  if (false) {');
   if (broken === hostSrc) { k.check('A20.9 (broker) must-FAIL anchor: the owned-card hold must exist in session-host.mjs to construct the variant', false, 'the hold was not found — this tree has no owned-card hold'); return k.results; }

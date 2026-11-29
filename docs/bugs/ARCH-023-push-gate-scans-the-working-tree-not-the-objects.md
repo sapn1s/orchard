@@ -5,7 +5,7 @@
   "title": "Push gate scans the working tree, not the objects git transmits",
   "summary": "The agent push gate scans the working tree and the staged index and treats that as what the push publishes. But git transmits commit objects and blobs addressed by content, including path names. Three secrets slip past: one living only in a file name, one inside a .png blob bytes, and one committed then deleted but still in history.",
   "impact_if_we_wait": "A granted agent can publish a secret to a remote while the push gate returns a clean PASS, so the gate core promise is unmet. Allowlist curation unblocks benign old hits but closes none of the three holes.",
-  "current_need": "Orchestrator call: authorise one IV re-run of r10 with the confined --run (no code change); blocks push of 433c323",
+  "current_need": "r12 (option A) built; one clean-room IV running; blocks push of 433c323",
   "severity": "high",
   "area": "leak-gate / git-grant / push",
   "reported": "2026-10-07",
@@ -760,3 +760,49 @@ worth its risk.
   433c323 stays unpushable until ARCH-023 HOLDS or C is chosen.
 
   IV output: drain-2026-11-29/r5/a023-iv.out.
+
+### 2026-11-29 — orchestrator
+- **Orchestrator decision (r12, option A; fallback C pre-decided):** ORCHESTRATOR DECISION (relayed by the drain r6 lane, 2026-11-29; reopenable from this ticket): this is the WA §N two-break — the property 'the preflight agrees with what a real push does' broke through different inputs in r10 (IV mx1ofyqg F2) and r11 (IV mx1phrez G1/G2/G4). Structural fix, option A: the preflight stops modelling git's push config and asks git itself what a plain push sends (a dry run), parsing the ref updates and the destination, then runs the hook's own scan over exactly those ranges. Delete the hand-modelled remote/push.default logic. The FETCH FIRST hint counts only branches a fetch would actually bring, from the configured fetch refspecs. Must-FAIL tests: the four r11 findings (-u <url> remote, push.default=matching, --single-branch clone, current/simple naming) plus the two r10 findings. PRE-DECIDED FALLBACK: if the clean room breaks 'the preflight agrees with the real push' again, do NOT patch; rescope (option C): the preflight is advisory, says so in its output, and the pre-push hook is the only gate; re-run the verify with the property 'no object reaches a destination unscanned' (the hook) plus H1-H4, and accept HOLDS on that.
+
+### 2026-11-29 — drain-r6-lane
+- **r12 build (option A): preflight asks git; refspec-aware hint:** r12 build, orchestrator option A (WA §N two-break: IV mx1ofyqg F2 + IV mx1phrez G1-G4).
+
+  PREFLIGHT (src/server/runtime/claude-runtime.ts runPushLeakCheckForRepoAsync): the hand-modelled destination logic is DELETED (upstream/@{upstream} parse, branch.<b>.pushRemote / remote.pushDefault / branch.<b>.remote precedence, the "no upstream + N remotes" rule, the per-remote get-url loop). Git itself is asked: a bare dry-run push with --porcelain, run with core.hooksPath pointed at a throwaway CAPTURE pre-push hook. Measured (confined, git 2.56): git runs pre-push in a dry run, once per push location, with the same $1/$2/stdin the installed hook gets. The capture hook records them and exits 1, so nothing could be transmitted even if the dry run were ignored. Each captured location's stdin goes to the hook's own command line (leak-gate.mjs --summary --push-range --push-url=$2), with the REAL remote shas (r10/r11 sent all-zero). If git refuses the bare push itself (simple name mismatch, detached HEAD), the result is verdict error quoting git, never PASS. With no destination, or nothing to update, the result is nothing-to-push. The doc comment now says the preflight is ADVISORY and the hook is the gate.
+  Lane deviation from the charter's literal form, disclosed: --no-verify is replaced by the capture hook. The porcelain "To <url>" line is ANONYMISED (a credential stripped), so ls-remote would hit a different auth, and porcelain gives only abbreviated old shas. The capture hook gives exactly what the real hook sees. Same principle (ask git, don't model), stricter agreement.
+
+  GATE (scripts/leak-gate.mjs, G3): the FETCH FIRST count includes only absent refs/heads/* tips that a configured fetch refspec (+, globs, ^negative) of a remote whose url/pushurl is this --push-url would bring. The hint names the remote ("run `git fetch origin`"). Subtraction is unchanged; the count still never subtracts.
+
+  SUITE scripts/verify-arch-023-r12.mjs (real git, run confined): 19/0.
+  Must-FAIL:
+  - export of HEAD 5441639: 9 passed, 10 failed. G1, G2, G2b, G3, G3b, G4, G4b fail (all four r11 findings). G3c and F1 fail on wording only (the r11 hint did not name the remote). S2 fails (up to date was reported PASS, now nothing-to-push).
+  - export of 46b7985 (pre-r11): 10 passed, 9 failed. This includes F2, the r10 pushRemote finding.
+  Controls:
+  - G1b: the URL is never echoed.
+  - G3d, F1b: after a fetch, 1 commit is judged and the push passes.
+  - S1: the preflight transmits nothing.
+  - S3: an ordinary push judges 1 commit.
+  - S4: 2 push locations are labelled by index, never by URL.
+  - S5: no remote gives nothing-to-push.
+  - S6: a detached HEAD gives an error.
+
+  Anti-regressions (all confined):
+  - r11 17/0. B7 was updated: it asserted the r11 MODEL (PASS against origin/main for a differently named branch under push.default=simple). Real git refuses that bare push, so B7 now asserts preflight error plus a real-push refusal. This is the G4 class.
+  - r10 19/0
+  - push-range 77/0
+  - r9 15/0
+  - bug-272-r7 49/0
+  - bug-272-r8 39/0
+  - bug-272 47/0
+  - bug-272-r3 27/27
+  - bug-268-leak-check 19/0
+  - bug-268-leak-check-client 43/0
+  - tsc clean
+  - npm run gate PASS
+
+  REAL ARTIFACT: the new preflight on this repo (origin = the real hosted remote, network) gave PASS in 17.5 s. It judged 1 ref update and 37 commits, the remote sha a666fd8 matched origin/main, and 1 advertised tip was subtracted.
+
+  Fixtures are SYNTHETIC scratch repos mirroring real use: a fork via URL, matching branches, a --no-local single-branch clone, a teammate advancing main, and a mirror pushurl.
+  Cost: one extra remote round-trip per preflight (the dry run), in addition to the gate's ls-remote.
+  regressed-from: ARCH-023 r11 (G1/G2/G4: hand-modelled destination; G3: hint counted unfetchable branches).
+  Bucket: SECURITY, so ONE clean-room IV follows.
+  Evidence: drain-2026-11-29/r6/.

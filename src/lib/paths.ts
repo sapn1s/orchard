@@ -382,6 +382,15 @@ export function sessionAccountsFile(): string {
   return path.join(dataDir(), 'session-accounts.json');
 }
 
+/**
+ * BUG-313 — the server-owned per-session runtime-settings record (permissionMode,
+ * model, effort). ONE owner read by every device even when the session is idle or
+ * detached; see `src/server/session-settings.ts`.
+ */
+export function sessionSettingsFile(): string {
+  return path.join(dataDir(), 'session-settings.json');
+}
+
 export function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
 }

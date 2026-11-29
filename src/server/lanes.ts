@@ -166,6 +166,13 @@ export interface LaneRecord {
   phase: string | null;
   round: string | null;
   laneClass: string | null;
+  /**
+   * FEAT-191 — the per-ticket git flow this lane runs under (`branch` | `legacy`), decided at the
+   * ticket's first lane. Null when branch mode is off or the lane declares no single ticket. The
+   * openai/codex dispatch-broker path is always `legacy`; a direct claude branch lane records it on
+   * the ticket itself, not here (direct lanes have no lane-ledger row today).
+   */
+  flow: 'branch' | 'legacy' | null;
   dispatchedAt: number;
   state: LaneState;
   settledAt: number | null;
@@ -1204,6 +1211,8 @@ export interface DispatchInput {
   phase?: string | null;
   round?: string | null;
   laneClass?: string | null;
+  /** FEAT-191 — per-ticket git flow (`branch` | `legacy`); defaults to null (undecided / branch mode off). */
+  flow?: 'branch' | 'legacy' | null;
   at?: number;
 }
 
@@ -1330,6 +1339,7 @@ function recordDispatchRow(input: DispatchInput, id: string = newLaneId()): Lane
     phase: input.phase ?? null,
     round: input.round ?? null,
     laneClass: input.laneClass ?? null,
+    flow: input.flow ?? null,
     dispatchedAt: at,
     state: input.state ?? 'running',
     settledAt: null,

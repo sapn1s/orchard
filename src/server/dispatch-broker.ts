@@ -9,6 +9,10 @@ import { dataDir, ensureDir, projectRoot } from '../lib/paths.ts';
 import * as lanes from './lanes.ts';
 import { laneDockerEnv, sandboxAnswersSync, SANDBOX_DOWN_MESSAGE } from '../../scripts/lib/lane-docker.mjs';
 import { getProject, type Project } from './registry.ts';
+// FEAT-217 — cap a broker-dispatched lane in agents.slice. The lane (node
+// dispatch.mjs, and the claude it spawns) would otherwise be a plain child of
+// the Orchard server, OUTSIDE the slice.
+import { agentSpawnArgs, stopScopeUnit } from './agent-slice.ts';
 
 export const CONTAINER_DISPATCH_DIR = '/opt/orchard-dispatch';
 export const CONTAINER_DISPATCH_CLIENT = `${CONTAINER_DISPATCH_DIR}/dispatch-client.mjs`;
@@ -511,6 +515,9 @@ function runDispatch(started: Project, socket: net.Socket, r: Record<string, unk
       transport: 'blocking-dispatch',
       ticket: r.ticket == null ? null : String(r.ticket), phase: r.phase == null ? null : String(r.phase),
       round: r.round == null ? null : String(r.round), laneClass: r.class == null ? null : String(r.class),
+      // FEAT-191 — the broker path is openai/codex, which always runs the LEGACY flow (no ticket
+      // worktree); a branch-flow lane is a direct claude lane dispatched through agent-bridge.
+      flow: 'legacy',
     }, laneId);
     ledgerId = laneId;
   } catch (e) {
@@ -570,14 +577,45 @@ function runDispatch(started: Project, socket: net.Socket, r: Record<string, unk
     );
   };
   const timeoutGraceMs = Number(process.env.ORCHARD_DISPATCH_TIMEOUT_GRACE_MS ?? 10_000);
-  const killTimer = setTimeout(() => { child?.kill('SIGTERM'); finish(1, 'broker-timeout', `dispatch timed out after ${timeoutMin} minute(s)`); }, timeoutMin * 60_000 + timeoutGraceMs);
+  // FEAT-217 r4 — when the lane runs in its own named scope, a timeout must tear
+  // down the WHOLE scope, not one pid. A single SIGTERM to child.pid left a
+  // backgrounded grandchild (`sh -c 'sleep 600 & exec sleep 600'`) alive holding
+  // the stdio pipes, so `close` NEVER fired and the scope stayed active forever.
+  // Stopping the unit kills the whole control group (SIGTERM, then SIGKILL after
+  // a grace) — the orphan dies, the pipes close, `close` fires, the unit is gone.
+  // The plain-spawn (unwrapped) case keeps the pid SIGTERM→SIGKILL fallback.
+  let scopeUnit: string | null = null;
+  const scopeKillGraceMs = Number(process.env.ORCHARD_DISPATCH_SCOPE_KILL_GRACE_MS ?? 5_000);
+  const hardStopLane = () => {
+    if (scopeUnit) {
+      // r5: async, non-blocking SIGTERM→SIGKILL→stop via the shared helper — the
+      // old spawnSync stop stalled the event loop and hung ~90s on a TERM-ignorer.
+      stopScopeUnit(scopeUnit, scopeKillGraceMs);
+    } else {
+      child?.kill('SIGTERM');
+      const esc = setTimeout(() => { try { if (child?.pid) process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } }, scopeKillGraceMs);
+      esc.unref?.();
+    }
+  };
+  const killTimer = setTimeout(() => { hardStopLane(); finish(1, 'broker-timeout', `dispatch timed out after ${timeoutMin} minute(s)`); }, timeoutMin * 60_000 + timeoutGraceMs);
   try {
     // BUG-223: a broker-launched lane gets the daemon its project DECLARES (settings.laneDocker),
     // read from the row re-read by id above, never by a path lookup; the broker's own env is untouched.
     const laneDocker = laneDockerEnv({ projectPath: project.hostPath, project });
     // ARCH-022 (b-i): the server never starts the sandbox; a lane on a sandbox-declared project with it down fails loudly.
     if (laneDocker.decision === 'sandbox' && !sandboxAnswersSync()) { clearTimeout(killTimer); return finish(1, 'sandbox-down', `dispatch refused: ${SANDBOX_DOWN_MESSAGE}`); }
-    child = spawn(process.env.ORCHARD_DISPATCH_NODE || process.execPath, args, { cwd: project.hostPath, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...laneDocker.env } });
+    // FEAT-217 — route through the agents.slice chokepoint. `systemd-run --user
+    // --scope` execs node IN PLACE, so child.pid stays the real dispatch process:
+    // attachProcess's ground truth (ARCH-017) and the killTimer SIGTERM below both
+    // still target it, and the whole lane subtree (node + the claude it spawns +
+    // their children) shares the scope cgroup and so the memory cap. When the
+    // slice is disabled or systemd-run is unavailable this is the plain spawn.
+    const laneCmd = process.env.ORCHARD_DISPATCH_NODE || process.execPath;
+    const laneUnitName = ledgerId ? `orchard-lane-${ledgerId.replace(/[^a-zA-Z0-9:_.-]/g, '-')}` : undefined;
+    const plan = agentSpawnArgs(laneCmd, args, { collect: true, unitName: laneUnitName });
+    // Only a real scope with a known unit name can be unit-stopped on timeout.
+    scopeUnit = plan.scoped && laneUnitName ? `${laneUnitName}.scope` : null;
+    child = spawn(plan.command, plan.args, { cwd: project.hostPath, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...laneDocker.env } });
   } catch (e) { return finish(1, 'spawn-failed', `could not spawn dispatch: ${(e as Error).message}`); }
   // ARCH-017 rule 3 — the ground truth a later boot re-checks this claim against.
   if (ledgerId) {

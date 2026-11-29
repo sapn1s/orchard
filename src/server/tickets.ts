@@ -53,6 +53,7 @@ import {
 // without assuming the layout.
 import { resolveBoardDir } from '../../scripts/lib/board-path.mjs';
 import { delegationsForTicket } from './delegations.ts'; // FEAT-184
+import { readTicketFlow } from '../../scripts/lib/ticket-flow.mjs'; // FEAT-191 — THE flow reader (ARCH-010)
 
 export type { ReplyKind } from './board.ts';
 
@@ -169,6 +170,13 @@ export interface TicketDetail extends TicketSummary {
   answer: TicketAnswerState | null;
   /** FEAT-184 — delegations the user recorded that cover this ticket (display only). */
   delegations?: { damaged: string | null; delegations: unknown[] };
+  /**
+   * FEAT-191 §4 — the per-ticket git flow ("branch" | "legacy"), or null when
+   * undecided. Owned by the ticket record and read through the single reader
+   * (scripts/lib/ticket-flow.mjs); surfaced here so the ticket view renders the
+   * flow pill WITHOUT the client (which has no fs) re-parsing the record block.
+   */
+  flow?: 'branch' | 'legacy' | null;
 }
 
 /* ────────────────────────────────────────────────────────────────── reading */
@@ -311,6 +319,8 @@ export function readTicket(hostPath: string, id: string): TicketDetail {
     // FEAT-184 — the user's delegations that cover this ticket (the Decide card shows
     // them and offers to record one). Never authority by itself: adopt re-checks.
     delegations: delegationsForTicket(hostPath, id),
+    // FEAT-191 §4 — the per-ticket git flow, read through its single owner.
+    flow: readTicketFlow(dir, id),
   };
 }
 

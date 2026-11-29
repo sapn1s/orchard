@@ -180,6 +180,15 @@ export interface BoardItem {
    * only through POST /api/projects/:id/container/grant-rebuild.
    */
   grantRebuild?: { projectId: string; actions: Array<{ id: 'retry' | 'force'; label: string }> } | null;
+  /**
+   * FEAT-191 (C3/§4) — present iff this card is a ref-ledger ALARM: the branch-mode
+   * detection backstop (ref-ledger.detectUnjournalledChange) found a ref change with
+   * no journaled transaction, which BLOCKS land. DERIVED on every board read (never
+   * stored); the user-only card clears it via POST /api/ticket-branch/clear-alarm,
+   * which re-baselines the journal. `grantKey` is the project id that route expects;
+   * `summary` is the one-line diff shown on the card.
+   */
+  ledgerAlarm?: { grantKey: string; summary: string } | null;
   baseUpdate?: (import('./base-releases.ts').BaseNotice & {
     entries: { version: number; date: string; class: string; summary: string; adjust: string }[];
   }) | null;

@@ -54,3 +54,15 @@ export function foldsFromDefaultList(opts: {
   firstUserMessage?: string | null;
   record?: ProvenanceRecord | null;
 }): boolean;
+
+export const INTERACTIVE_CODEX_ORIGINATOR: string;
+
+export function isAgentCodexOriginator(originator: unknown): boolean;
+
+export function looksAgentBriefing(firstUserMessage: unknown): boolean;
+
+export function laneSessionForAuthorFilter(opts: {
+  sessionId?: string | null;
+  firstUserMessage?: string | null;
+  record?: ProvenanceRecord | null;
+}): boolean;

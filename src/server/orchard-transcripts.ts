@@ -37,6 +37,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 
 import * as hist from '../lib/session-history.ts';
 import { dataDir } from '../lib/paths.ts';
@@ -468,6 +469,162 @@ export function readUniformSession(
   }
 
   return { found: true, file, provider, bytes, entries: ring, elided, truncatedTail };
+}
+
+/** FEAT-126 r23 — one candidate typed-user message for the "not sorted" net. */
+export interface NetUserMessage { uuid: string; text: string; }
+
+/**
+ * FEAT-126 r23 — the candidate typed user messages for the "not sorted yet" net
+ * (spec §4), read from the SESSION RECORDS (the transcript owns the uuids) rather
+ * than the windowed DOM. Before r23 the net read `.you` bubbles out of the
+ * rendered transcript, which only ever holds the ~40-message tail window, so a
+ * typed message older than the window was invisible and the net rendered empty on
+ * exactly the long orchestrator sessions it exists to serve (the live symptom:
+ * the one typed message sat at transcript entry 59 of 286, far outside the tail).
+ *
+ * This returns every non-sidechain, non-meta, non-tool_result `type:"user"` entry
+ * that carries text, with its uuid, RAW — the injected-vs-typed PEELING (harness
+ * briefings, task-notifications, board snapshots, queued/command captions) stays
+ * CLIENT-SIDE, where `public/app.js` already owns those render peel functions, so
+ * the net mirrors what the transcript renders as the user's own bubbles without a
+ * second owner of that classification (ARCH-010). Capped to the most-recent
+ * `limit` to bound the payload; bounded further by readUniformSession's entry
+ * ring, so a typed message older than that ring is not reported (a far wider
+ * window than the DOM's 40, and an honest gap, not a guess).
+ */
+export function netUserMessages(
+  encodedDir: string,
+  sessionId: string,
+  opts: { limit?: number } = {},
+): NetUserMessage[] {
+  const limit = opts.limit ?? 300;
+  const read = readUniformSession(encodedDir, sessionId);
+  if (!read.found) return [];
+  const out: NetUserMessage[] = [];
+  for (const e of read.entries) {
+    if (e.type !== 'user') continue;
+    const uuid = typeof (e as Record<string, unknown>).uuid === 'string' ? (e as Record<string, unknown>).uuid as string : '';
+    if (!uuid) continue;
+    const c = e.message?.content;
+    let text = '';
+    let isToolResult = false;
+    if (typeof c === 'string') {
+      text = c;
+    } else if (Array.isArray(c)) {
+      for (const b of c) {
+        if (b && typeof b === 'object') {
+          const bt = (b as Record<string, unknown>).type;
+          if (bt === 'tool_result') isToolResult = true;
+          else if (bt === 'text' && typeof (b as Record<string, unknown>).text === 'string') text += (b as Record<string, unknown>).text as string;
+        }
+      }
+    }
+    if (isToolResult) continue;
+    if (!text.trim()) continue;
+    out.push({ uuid, text: text.length > 20_000 ? text.slice(0, 20_000) : text });
+  }
+  return out.length > limit ? out.slice(out.length - limit) : out;
+}
+
+/** FEAT-126 r24 — one streamed typed-user candidate: uuid + text + the transcript
+ *  entry's own timestamp (so the send-store can order a backfilled send against a
+ *  live one). */
+export interface StreamNetMessage { uuid: string; text: string; timestamp: string | null }
+
+/** FEAT-126 r24 — a cheap stat of a session's transcript file, resolving the file
+ *  the same dual-store way `readUniformSession` does. The backfill cache keys on
+ *  this `{size, mtimeMs}` so an unchanged session is not re-scanned. Null when the
+ *  session has no transcript file (nothing to back-fill). */
+export function sessionFileSig(
+  encodedDir: string,
+  sessionId: string,
+): { file: string; size: number; mtimeMs: number } | null {
+  const claude = hist.resolveSessionFile(encodedDir, sessionId);
+  const file = claude ?? resolveOrchardSessionFile(encodedDir, sessionId)?.filePath ?? null;
+  if (!file) return null;
+  try {
+    const st = fs.statSync(file);
+    return { file, size: st.size, mtimeMs: st.mtimeMs };
+  } catch { return null; }
+}
+
+function pushStreamLine(line: string, out: StreamNetMessage[]): void {
+  const s = line.trim();
+  if (!s) return;
+  let o: Record<string, unknown>;
+  try { o = JSON.parse(s) as Record<string, unknown>; } catch { return; } // half-written / unparseable → skip
+  if (o.type !== 'user' || o.isSidechain === true || o.isMeta === true) return;
+  const uuid = typeof o.uuid === 'string' ? o.uuid : '';
+  if (!uuid) return;
+  const msg = o.message as Record<string, unknown> | undefined;
+  const c = msg?.content;
+  let text = '';
+  let isToolResult = false;
+  if (typeof c === 'string') {
+    text = c;
+  } else if (Array.isArray(c)) {
+    for (const b of c) {
+      if (b && typeof b === 'object') {
+        const bt = (b as Record<string, unknown>).type;
+        if (bt === 'tool_result') isToolResult = true;
+        else if (bt === 'text' && typeof (b as Record<string, unknown>).text === 'string') text += (b as Record<string, unknown>).text as string;
+      }
+    }
+  }
+  if (isToolResult) return;
+  if (!text.trim()) return;
+  const timestamp = typeof o.timestamp === 'string' ? o.timestamp : null;
+  out.push({ uuid, text, timestamp });
+}
+
+/**
+ * FEAT-126 r24 — EVERY typed-ish user-role message in a session's transcript, read
+ * by STREAMING the whole file line-by-line with NO 1,200-entry / 8 MB horizon (the
+ * bound `readUniformSession` imposes, and the exact long-session regression r23's
+ * cross-provider verify found on a real 56 MB session). Same extraction as
+ * `netUserMessages` — non-sidechain, non-meta, non-tool_result `type:"user"` entries
+ * that carry text — but over the FULL file. Feeds the one-time typed-send-store
+ * backfill (`requests.applySendBackfill`); the hot path keeps the store current after.
+ *
+ * Memory-bounded: a 1 MiB read window and a StringDecoder (so a multibyte char split
+ * across a chunk is never corrupted); only the small extracted records are retained.
+ * A half-written trailing line (a concurrent writer) is tolerated and never yielded —
+ * `pushStreamLine`'s JSON.parse simply drops it (truncation safety, the WA rule).
+ */
+export function streamNetUserMessages(encodedDir: string, sessionId: string): StreamNetMessage[] {
+  const sig = sessionFileSig(encodedDir, sessionId);
+  if (!sig) return [];
+  const out: StreamNetMessage[] = [];
+  let fd: number;
+  try { fd = fs.openSync(sig.file, 'r'); } catch { return []; }
+  try {
+    const CHUNK = 1 << 20; // 1 MiB
+    const buf = Buffer.alloc(CHUNK);
+    const decoder = new StringDecoder('utf8');
+    let carry = '';
+    let pos = 0;
+    // Bound the read to the size we stat'd, so a file being appended to while we
+    // read it does not turn into an unbounded loop.
+    while (pos < sig.size) {
+      let read = 0;
+      try { read = fs.readSync(fd, buf, 0, Math.min(CHUNK, sig.size - pos), pos); } catch { break; }
+      if (read <= 0) break;
+      pos += read;
+      carry += decoder.write(buf.subarray(0, read));
+      let nl = carry.indexOf('\n');
+      while (nl >= 0) {
+        pushStreamLine(carry.slice(0, nl), out);
+        carry = carry.slice(nl + 1);
+        nl = carry.indexOf('\n');
+      }
+    }
+    carry += decoder.end();
+    if (carry.trim()) pushStreamLine(carry, out); // a complete final line with no trailing \n
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+  return out;
 }
 
 /**

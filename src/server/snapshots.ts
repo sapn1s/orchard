@@ -100,6 +100,15 @@ export interface SnapshotMeta {
   exclusions: string[];
   /** Relative paths of directories actually skipped because of `exclusions`. */
   excludedFound: string[];
+  /**
+   * Relative paths of entries that could NOT be captured because the process
+   * cannot read them — a root-owned file written by a container, a mode-000
+   * file, or a directory with no read permission. They are RECORDED here and
+   * skipped so one unreadable entry does not fail the whole snapshot; a restore
+   * of this snapshot therefore does not contain them. Empty on older snapshots
+   * taken before this field existed.
+   */
+  unreadableSkipped: string[];
   /** Content fingerprint (relpath+size+mtime) used to skip identical re-snapshots. */
   fingerprint: string;
   /** The project path as it was when captured. */
@@ -123,6 +132,7 @@ export interface SnapshotSummary {
   durationMs: number;
   exclusions: string[];
   excludedFound: string[];
+  unreadableSkipped: string[];
 }
 
 export function toSummary(m: SnapshotMeta): SnapshotSummary {
@@ -138,6 +148,8 @@ export function toSummary(m: SnapshotMeta): SnapshotSummary {
     durationMs: m.durationMs,
     exclusions: m.exclusions,
     excludedFound: m.excludedFound,
+    // Older metas lack the field; normalise to [] so every reader sees an array.
+    unreadableSkipped: m.unreadableSkipped ?? [],
   };
 }
 
@@ -305,6 +317,8 @@ interface Plan {
   dirCount: number;
   sizeBytes: number;
   excludedFound: string[];
+  /** Relative paths of entries skipped because they cannot be read (see SnapshotMeta). */
+  unreadableSkipped: string[];
   /**
    * Relative dirs that must be created by hand during the copy because they
    * contain (transitively) an excluded directory. Everything else is bulk-copied
@@ -328,6 +342,7 @@ function planCopy(src: string, exclude: Set<string>): Plan {
     dirCount: 0,
     sizeBytes: 0,
     excludedFound: [],
+    unreadableSkipped: [],
     prefixDirs: new Set<string>(),
     fingerprint: '',
   };
@@ -351,9 +366,24 @@ function planCopy(src: string, exclude: Set<string>): Plan {
     try {
       entries = fs.readdirSync(abs, { withFileTypes: true });
     } catch (err) {
-      // A directory that vanished or is unreadable mid-walk is reported, not
-      // silently skipped: a snapshot missing a subtree without saying so is the
-      // exact "quietly incomplete backup" failure this module exists to avoid.
+      // A directory we cannot read (permission) or that vanished mid-walk (a
+      // race) is RECORDED and skipped, not silently dropped and not treated as
+      // fatal. Skipping-without-saying-so is the "quietly incomplete backup"
+      // failure this module exists to avoid; failing the whole snapshot over one
+      // root-owned or mode-000 subdirectory is the equally-wrong opposite — it
+      // leaves the session with NO restore point at all (observed when a
+      // container left a root:root tree in a user's project). The project ROOT
+      // being unreadable is still fatal: there is nothing to snapshot.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (rel !== '' && (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT')) {
+        plan.unreadableSkipped.push(rel);
+        hash.update(`U\0${rel}\0${code}\n`);
+        // Force runCopy to hand-walk this dir's ANCESTORS (not the dir itself)
+        // so the bulk `cp -a` of a parent subtree never recurses into it. Same
+        // mechanism exclusions use.
+        markPrefix(rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
+        continue;
+      }
       throw new SnapshotError('copy-failed', `cannot read ${abs}: ${(err as Error).message}`);
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -372,6 +402,40 @@ function planCopy(src: string, exclude: Set<string>): Plan {
         hash.update(`d\0${childRel}\n`);
         stack.push(childRel);
         continue;
+      }
+      // A regular file `cp` cannot OPEN FOR READING (root-owned, mode 000) would
+      // make `cp --reflink=always` exit non-zero and, before this check, fail the
+      // whole snapshot. Detect it here and record+skip it instead. Only REAL
+      // files are read-checked: `cp -a` reproduces symlinks, fifos and sockets
+      // without ever opening them, so their readability is irrelevant.
+      if (e.isFile()) {
+        let readable = true;
+        try {
+          fs.accessSync(path.join(abs, e.name), fs.constants.R_OK);
+        } catch {
+          readable = false;
+        }
+        if (!readable) {
+          plan.unreadableSkipped.push(childRel);
+          // Make the containing directory (and its ancestors) hand-walked by
+          // runCopy, so the bulk `cp -a` of a parent subtree never sees this
+          // file. Without this, a nested unreadable file is still handed to cp.
+          markPrefix(rel);
+          // lstat needs only search permission on the parent, so size/mtime are
+          // still available for the fingerprint even though the content is not —
+          // this makes the file appearing/vanishing change the fingerprint.
+          let sz = 0;
+          let mt = 0;
+          try {
+            const u = fs.lstatSync(path.join(abs, e.name));
+            sz = u.size;
+            mt = u.mtimeMs;
+          } catch {
+            /* unknowable; the marker below still differs from a captured file */
+          }
+          hash.update(`u\0${childRel}\0${sz}\0${mt}\n`);
+          continue;
+        }
       }
       plan.fileCount++;
       let st: fs.Stats;
@@ -444,6 +508,10 @@ function mirrorDir(srcDir: string, destDir: string): void {
  */
 function runCopy(src: string, dest: string, plan: Plan, exclude: Set<string>): number {
   let invocations = 0;
+  // Entries planCopy found to be unreadable. Handing any of them to `cp` is what
+  // used to fail the whole snapshot (`cp: cannot open … for reading`); they are
+  // skipped here so the copy succeeds without them.
+  const unreadable = new Set(plan.unreadableSkipped);
   const walk = (rel: string): void => {
     const absSrc = rel === '' ? src : path.join(src, rel);
     const absDest = rel === '' ? dest : path.join(dest, rel);
@@ -452,6 +520,7 @@ function runCopy(src: string, dest: string, plan: Plan, exclude: Set<string>): n
     const batch: string[] = [];
     for (const e of entries) {
       const childRel = rel === '' ? e.name : `${rel}/${e.name}`;
+      if (unreadable.has(childRel)) continue;
       if (e.isDirectory() && exclude.has(e.name)) continue;
       if (e.isDirectory() && plan.prefixDirs.has(childRel)) {
         walk(childRel);
@@ -567,6 +636,7 @@ export function create(project: Project, opts: CreateOptions): CreateResult {
       durationMs: Date.now() - t0,
       exclusions,
       excludedFound: plan.excludedFound,
+      unreadableSkipped: plan.unreadableSkipped,
       fingerprint: plan.fingerprint,
       hostPath,
       cpInvocations: invocations,
@@ -937,12 +1007,23 @@ export function snapshotOnSessionStart(
   }
   try {
     const r = create(project, { reason: 'session-start', sessionId, dedupe: true });
+    const unreadable = r.meta.unreadableSkipped ?? [];
     hooks.onStatus?.(
       r.deduped
         ? `snapshot: project unchanged since ${r.meta.id} — reusing it instead of taking a duplicate`
         : `snapshot ${r.meta.id} taken (${r.meta.fileCount} files, ${(r.meta.sizeBytes / 1e6).toFixed(1)} MB apparent, ` +
           `${r.meta.durationMs}ms${r.meta.excludedFound.length ? `, skipped ${r.meta.excludedFound.length} excluded dir(s)` : ''})`,
     );
+    // A partial snapshot is NOT a failure, but the user must be told it is
+    // partial: a restore of it will not contain these unreadable entries.
+    if (!r.deduped && unreadable.length) {
+      hooks.onError?.(
+        `snapshot ${r.meta.id} could not read ${unreadable.length} entr${unreadable.length === 1 ? 'y' : 'ies'} ` +
+          `and captured the project WITHOUT ${unreadable.length === 1 ? 'it' : 'them'} — a restore of this snapshot will not ` +
+          `bring ${unreadable.length === 1 ? 'it' : 'them'} back. Typically a root-owned or unreadable file (e.g. a container ` +
+          `artifact): ${unreadable.slice(0, 10).join(', ')}${unreadable.length > 10 ? `, +${unreadable.length - 10} more` : ''}`,
+      );
+    }
     return { status: r.deduped ? 'deduped' : 'taken', meta: r.meta, reason: null, code: null };
   } catch (err) {
     const e = err as Error;

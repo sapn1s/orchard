@@ -62,8 +62,12 @@ import { LABEL_OWNER, ownerKey, ownerLabelArgs, ownershipOf, mayActOn, type Owne
 import { available as browserAvailable, browserBinds, containerEnv as browserContainerEnv, socketPath as browserSocketPath, stateHome as browserStateHome, CONTAINER_MCP_DIR } from './browser.ts';
 import { dispatchBinds, dispatchSocketPath, dispatchStateHome, CONTAINER_DISPATCH_DIR, CONTAINER_DISPATCH_SOCKET_DIR } from './dispatch-broker.ts';
 import { normalizeGitWrite } from '../../scripts/lib/agent-git-policy.mjs';
-import { bindingHolds, grantCoversTarget, repoIdentityOf } from '../../scripts/lib/repo-identity.mjs';
+// BUG-297 round 6 (T4) — container-manager imports ONLY the FILESYSTEM identity (`fsRepoIdentityOf`, no git
+// spawn, no cache) and the pure comparators. It must NOT import anything that spawns git on the event loop
+// (`repoIdentityOf`, `bindingHolds`, string-target `grantCoversTarget`). verify-bug-297-structural enforces this.
+import { fsRepoIdentityOf, grantCoversTarget, sameRepoIdentity } from '../../scripts/lib/repo-identity.mjs';
 import { timedGrantView as storeTimedGrantView } from '../../scripts/lib/git-grant-store.mjs';
+import { CLI_TURN_ENV } from './turn-state.mjs'; // BUG-159 r10 — the env the turn owner needs every Claude CLI to run with
 
 /* --------------------------------------------------------------- constants */
 
@@ -1244,32 +1248,41 @@ function reportGitMode(projectId: string, createdName: string): void {
   createdGitMode.delete(createdName);
   if (m && gitModeHook) { try { gitModeHook(projectId, m); } catch { /* the reconciler re-reads */ } }
 }
-/** The desired .git mode of a project's container now (throws if the project's settings cannot be read). */
-export function desiredGitMode(project: Pick<Project, 'settings'> & { id?: string }): GitMode {
+/** The desired .git mode of a project's container now (BUG-297 round 6: synchronous, no git spawn, no pending). */
+export function desiredGitMode(project: Pick<Project, 'settings'> & { id?: string; hostPath?: string }): GitMode {
   return gitGuardOn(project) ? 'ro' : 'rw';
 }
 
-/** BUG-244 — is the read-only .git guard on for this project? Off under the permanent grant, or (FEAT-175)
- * a live timed/once grant when the server registered the timed source. */
-export function gitGuardOn(project: Pick<Project, 'settings'> & { id?: string }): boolean {
+/** BUG-244 — is the read-only .git guard on for this project? Off under a live grant (standing scoped grant
+ * whose binding still holds, or a live timed grant). BUG-297 round 6: the standing-grant identity is a pure
+ * FILESYSTEM read (no git spawn, no cache, no PENDING), so this never flaps on ordinary git ops. */
+export function gitGuardOn(project: Pick<Project, 'settings'> & { id?: string; hostPath?: string }): boolean {
   if (standingGitWriteOpen(project)) return false;
   return !timedGrantLive(project.id);
 }
 
 /**
- * FEAT-164 (applied by FEAT-175 at FEAT-164's request, verify adb2b039 P4) — the STANDING grant opens a
- * container's real .git only in mode `scoped` (commit granted with a user scope note; a migrated legacy grant
- * reads through the same normaliser). Release mode — including the legacy `{permanent:true}` — keeps it
- * read-only, because releases are cut on the host. The ONE rule: `normalizeGitWrite(...).mode === 'scoped'`.
- * grant-rebuild's fingerprint calls this same function, so a rebuild fires exactly when this answer flips.
+ * FEAT-164 — the STANDING grant opens a container's real .git only in mode `scoped` (commit + a scope note; a
+ * migrated legacy grant reads through the same normaliser). The ONE rule: `normalizeGitWrite(...).mode ===
+ * 'scoped'`, AND the project's path still resolves to the sealed repo identity. BUG-297 round 6: that identity
+ * is `fsRepoIdentityOf` — filesystem-only, fresh per read, never cached — so the binding holds across every
+ * ordinary git op (commit / config / branch -u / remote add) and voids only on a real identity change (a
+ * replaced/moved `.git`, or a `core.worktree` edit). grant-rebuild's fingerprint calls this same function.
  */
 export function standingGitWriteOpen(project: Pick<Project, 'settings'> & { hostPath?: string }): boolean {
   const gw = (project.settings as { gitWrite?: { repo?: unknown } | null } | undefined)?.gitWrite ?? null;
   if (normalizeGitWrite(gw).mode !== 'scoped') return false;
-  // FEAT-164 grant binding: a grant sealed by the writer carries `repo` (every stored one
-  // does); it opens the .git only while the project's path still resolves to that repo.
-  if (gw && gw.repo !== undefined && !bindingHolds(gw.repo, project.hostPath)) return false;
+  if (gw && gw.repo !== undefined && !sameRepoIdentity(gw.repo, fsRepoIdentityOf(project.hostPath ?? ''))) return false;
   return true;
+}
+
+/**
+ * BUG-297 round 6 — a no-op kept so existing callers (tests / doEnsure, and any clean-room harness that warms
+ * identities) stay valid. There is no identity resolver any more: `fsRepoIdentityOf` is synchronous and
+ * cache-free, so the grant plan is correct on the very first read with nothing to settle.
+ */
+export async function settleProjectIdentities(_projects: Project[], _opts: { timeoutMs?: number } = {}): Promise<void> {
+  /* nothing to settle — fs identity is fresh per read */
 }
 
 function parseGitGuardLabel(v: unknown): string[] {
@@ -1452,6 +1465,54 @@ function discoverReposUnder(hostRoot: string): Discovery {
   discoveryCache.set(ck, { at: Date.now(), d: out });
   return out;
 }
+
+/*
+ * BUG-244 IV r5 — a guarded git dir's top-level entries may be SYMLINKS to directories elsewhere
+ * (`objects -> ../.store/objects`), and a write through one lands in the target. Every such directory target
+ * outside the git dir is guarded too (overlaid wherever a rw bind reaches it). A symlinked FILE entry
+ * (packed-refs, config) is a recorded residual: a file bind is inode-checked (`staleFileBinds`), so host-side
+ * git rewriting that file would read as drift. Mutates `set` in place from a snapshot of its current members.
+ */
+function addSymlinkTargets(set: Set<string>): void {
+  for (const gd of [...set]) {
+    let names: string[] = [];
+    try { names = fs.readdirSync(gd); } catch { continue; }
+    for (const n of names) {
+      const e = path.join(gd, n);
+      try {
+        if (!fs.lstatSync(e).isSymbolicLink()) continue;
+        const t = fs.realpathSync(e);
+        if (fs.statSync(t).isDirectory() && t !== gd && !isInsideDir(gd, t)) set.add(t);
+      } catch { /* dangling: nothing to protect */ }
+    }
+  }
+}
+
+/*
+ * BUG-297 — when the guard is ON, the guarded git dirs under a rw root are EVERY repo's real git dirs, every
+ * bare repo, and their symlink targets (repoWriteGranted guards all of them, so nothing per-repo is decided).
+ * This is the dominant per-call cost on a large mount, but it is NOT memoised past `gitDirsOf`: a stale overlay
+ * plan is a SAFETY bug — an overlay for a `.git` that was deleted on the host makes Docker recreate it
+ * root-owned (BUG-136 class, caught by verify:bug-244 P3.stopped-missing-source). The walk (`discoverReposUnder`)
+ * is 30s-cached and the 20k-dir cap bounds the repo count regardless of mount size, so resolving git dirs fresh
+ * here is bounded; it also keeps deletion freshness byte-identical to the pre-BUG-297 code.
+ */
+function allGuardedGitDirsUnder(hostRoot: string): string[] {
+  const d = discoverReposUnder(hostRoot);
+  const set = new Set<string>();
+  for (const repo of d.repos) for (const gd of gitDirsOf(repo)) set.add(gd);
+  for (const bare of d.bares) set.add(bare);
+  addSymlinkTargets(set);
+  return [...set];
+}
+
+/*
+ * BUG-297 round 6 (design review) — the GRANTED (guard-off) branch decides each repo by its FILESYSTEM identity
+ * (`fsRepoIdentityOf`): synchronous, no git spawn, no cache, no PENDING. The C3 prefilter below means the
+ * identity is consulted ONLY for a repo whose git dirs include the grant's bound commonDir, so the cost scales
+ * with GRANTS, not mount size. Because the identity is fresh per read, it never flaps on ordinary git ops.
+ */
+
 /** The plan's account of the guard's discovery for a project (FEAT-164): did it reach every nested repo? */
 export interface GitGuardDiscovery { maxDepth: number; maxDirs: number; truncated: string[]; grantApplied: boolean }
 const discoveryReport = new Map<string, GitGuardDiscovery>();
@@ -1495,13 +1556,15 @@ function ownerRootOf(gitDir: string, referencedFrom: string): string {
  * enclosing monorepo, linked-worktree commondir, submodule gitdir, bare repo). P's grant is never Q's
  * grant. An unreadable registry reads as "not granted" (fail closed to read-only).
  */
-function repoWriteGranted(project: Project, gitDir: string, owners: string[], usedBy: () => UsedBy, target: unknown, discoveryComplete: boolean): boolean {
-  if (gitGuardOn(project)) return false;
+function repoWriteGranted(bound: unknown, gitDir: string, owners: string[], usedBy: () => UsedBy, target: unknown, discoveryComplete: boolean): boolean {
+  // Called only from the guard-OFF branch (gitGuardOn already false, hoisted once per pass).
   // FEAT-164 (verify 1659cb7f): fail closed when discovery could not reach everything under the binds.
   if (!discoveryComplete) return false;
   // THE single authority: the grant covers only the repository it was given for. An unregistered repo nested
   // anywhere under a granted bind root (a submodule, a vendored checkout) is another repository → read-only.
-  if (!grantCoversTarget(containerGrantBinding(project), target as never)) return false;
+  // BUG-297: `target` may be PENDING or null (identity not resolved / not a grant candidate) — grantCoversTarget
+  // is false for both, so the repo is guarded (fail safe / arm).
+  if (!grantCoversTarget(bound, target as never)) return false;
   let u: UsedBy;
   try { u = usedBy(); } catch { return false; }
   // DIRECT users (the repo's own work tree, a subfolder of it, a linked worktree of it) decide first: any
@@ -1583,41 +1646,45 @@ function gitGuardBinds(project: Project, binds: BindSpec[]): BindSpec[] {
   const found = rw.map((r) => ({ r, d: discoverReposUnder(r.host) }));
   const truncated = found.map((f) => f.d.truncated).filter((x): x is string => !!x);
   const complete = truncated.length === 0;
-  discoveryReport.set(project.id, { maxDepth: discoveryLimits.maxDepth, maxDirs: discoveryLimits.maxDirs, truncated, grantApplied: !gitGuardOn(project) && complete });
-  for (const { d } of found) {
-    for (const repo of d.repos) {
-      let repoReal = repo;
-      try { repoReal = fs.realpathSync(repo); } catch { /* keep as found */ }
-      const target = repoIdentityOf(repoReal);
-      for (const gd of gitDirsOf(repo)) {
-        if (!repoWriteGranted(project, gd, [ownerRootOf(gd, repoReal), repoReal], usedBy, target, complete)) guarded.add(gd);
+  // BUG-297 C2 — gitGuardOn and the grant binding are read ONCE per pass (hoisted out of the per-git-dir loop),
+  // and go through the non-spawning oracle. A pending identity makes gitGuardOn true (ARM), so guardAll is set.
+  const guardAll = gitGuardOn(project);
+  discoveryReport.set(project.id, { maxDepth: discoveryLimits.maxDepth, maxDirs: discoveryLimits.maxDirs, truncated, grantApplied: !guardAll && complete });
+  if (guardAll) {
+    // Guard the whole, grant-independent list (git dirs + symlink targets) per root. No identity/usedBy at all.
+    for (const { r } of found) for (const gd of allGuardedGitDirsUnder(r.host)) guarded.add(gd);
+  } else {
+    // BUG-297 C3 — the fs-only necessary-condition PREFILTER (kept from r4). The grant's filesystem identity is
+    // consulted ONLY for a repo whose git dirs include the grant's bound commonDir (bare: `bare ===
+    // bound.commonDir`). A bound with a null commonDir covers no repo, so nothing matches and everything is
+    // guarded. The grant decision is `prefilter ∧ identity-match`; a conjunct can only ARM, so P2 cannot be
+    // weakened by C3. The identity read (`fsRepoIdentityOf`) is pure filesystem — no git spawn, no cache.
+    const bound = containerGrantBinding(project);
+    const boundCommon = (bound && typeof bound === 'object' && typeof (bound as { commonDir?: unknown }).commonDir === 'string')
+      ? (bound as { commonDir: string }).commonDir : null;
+    for (const { d } of found) {
+      for (const repo of d.repos) {
+        let repoReal = repo;
+        try { repoReal = fs.realpathSync(repo); } catch { /* keep as found */ }
+        const gds = gitDirsOf(repo);
+        const target = (boundCommon !== null && gds.includes(boundCommon)) ? fsRepoIdentityOf(repoReal) : null;
+        for (const gd of gds) {
+          if (!repoWriteGranted(bound, gd, [ownerRootOf(gd, repoReal), repoReal], usedBy, target, complete)) guarded.add(gd);
+        }
+      }
+      for (const bare of d.bares) {
+        const target = (boundCommon !== null && bare === boundCommon) ? fsRepoIdentityOf(bare) : null;
+        if (!repoWriteGranted(bound, bare, [bare], usedBy, target, complete)) guarded.add(bare);
       }
     }
-    for (const bare of d.bares) {
-      if (!repoWriteGranted(project, bare, [bare], usedBy, repoIdentityOf(bare), complete)) guarded.add(bare);
-    }
-  }
-  /*
-   * BUG-244 IV r5: a guarded git dir's top-level entries may be SYMLINKS to directories elsewhere
-   * (`objects -> ../.store/objects`), and a write through one lands in the target. Every such directory
-   * target outside the git dir is guarded too (overlaid wherever a rw bind reaches it). A symlinked FILE
-   * entry (packed-refs, config) is a recorded residual: a file bind is inode-checked (`staleFileBinds`),
-   * so host-side git rewriting that file would read as drift.
-   */
-  for (const gd of [...guarded]) {
-    let names: string[] = [];
-    try { names = fs.readdirSync(gd); } catch { continue; }
-    for (const n of names) {
-      const e = path.join(gd, n);
-      try {
-        if (!fs.lstatSync(e).isSymbolicLink()) continue;
-        const t = fs.realpathSync(e);
-        if (fs.statSync(t).isDirectory() && t !== gd && !isInsideDir(gd, t)) guarded.add(t);
-      } catch { /* dangling: nothing to protect */ }
-    }
+    // The granted path overlays only SOME git dirs, so its symlink targets are expanded here (the guard-on
+    // list above already includes them). See addSymlinkTargets / BUG-244 IV r5.
+    addSymlinkTargets(guarded);
   }
   const dirs = [...guarded].sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
   const out: BindSpec[] = [];
+  // BUG-297 — container paths already emitted, so the "skip a duplicate destination" check is O(1), not O(out).
+  const usedCp = new Set<string>();
   for (const r of rw) {
     /*
      * BUG-244 IV r4: the bind ROOT is itself an unauthorized git dir (a bare `origin.git` mounted rw, or a
@@ -1628,10 +1695,21 @@ function gitGuardBinds(project: Project, binds: BindSpec[]): BindSpec[] {
       if (!/[:,]/.test(r.host) && !/[:,]/.test(r.containerPath)) out.push({ hostPath: r.host, containerPath: r.containerPath, readOnly: true, why: GIT_GUARD_WHY });
       continue;
     }
-    const chosen: string[] = [];
+    // BUG-297 — `chosen` as a Set + an ANCESTOR WALK makes "is gd inside an overlay already chosen under this
+    // root" O(depth) instead of O(chosen): `dirs` is sorted shortest-first, so every ancestor of gd that could
+    // be chosen has been processed already, and any chosen ancestor sits on gd's parent chain up to r.host.
+    // The chosen ancestor must satisfy `isInsideDir(p, gd)` — the SAME predicate the pre-BUG-297 code used
+    // (`chosen.some(c => isInsideDir(c, gd))`), so the result is byte-identical even for a child whose name
+    // starts with `..` (e.g. `a/..b`): `isInsideDir(a, a/..b)` is false because `path.relative` yields `..b`,
+    // so that overlay is KEPT exactly as before, not dropped as structurally nested (BUG-297 round 2).
+    const chosen = new Set<string>();
     for (const gd of dirs) {
       if (!isInsideDir(r.host, gd)) continue;
-      if (chosen.some((c) => c === gd || isInsideDir(c, gd))) continue;
+      let nestedInChosen = false;
+      for (let p = path.dirname(gd); isInsideDir(r.host, p); p = path.dirname(p)) {
+        if (chosen.has(p) && isInsideDir(p, gd)) { nestedInChosen = true; break; }
+      }
+      if (nestedInChosen) continue;
       const containerPath = normCp(path.posix.join(r.containerPath, path.relative(r.host, gd).split(path.sep).join('/')));
       // BUG-244 IV r3: a ':' or ',' in either path cannot be written as a `-v` spec ("too many colons"), and
       // emitting it would make `docker create` fail for the whole project. Skip it (recorded residual).
@@ -1644,8 +1722,9 @@ function gitGuardBinds(project: Project, binds: BindSpec[]): BindSpec[] {
       // and an overlay would be mounted INSIDE that other bind, making Docker create a root-owned `.git` in it.
       const rcp = normCp(r.containerPath);
       if (binds.some((o) => ocp(o).length > rcp.length && ocp(o).startsWith(rcp + '/') && containerPath.startsWith(ocp(o) + '/'))) continue;
-      if (out.some((o) => o.containerPath === containerPath)) continue;
-      chosen.push(gd);
+      if (usedCp.has(containerPath)) continue;
+      chosen.add(gd);
+      usedCp.add(containerPath);
       out.push({ hostPath: gd, containerPath, readOnly: true, why: GIT_GUARD_WHY });
     }
   }
@@ -1684,7 +1763,7 @@ export function accessInboxPaths(project: Project): { host: string; container: s
   return { host: b.hostPath, container: b.containerPath };
 }
 
-export function desiredBinds(project: Project): BindSpec[] {
+function desiredBindsBase(project: Project): BindSpec[] {
   const cs = containerSettingsOf(project);
   const workdir = containerWorkdir(project);
   const binds: BindSpec[] = [
@@ -1802,23 +1881,31 @@ export function desiredBinds(project: Project): BindSpec[] {
       why: 'project mount',
     });
   }
-  // BUG-244 — after every rw directory bind is known (project dir + user mounts).
-  {
-    const guards = gitGuardBinds(project, binds);
-    // A guard at a rw bind's OWN container path replaces that bind (IV r4: a bind root that is a bare repo).
-    const replaced = new Set(guards.map((g) => g.containerPath));
-    for (let i = binds.length - 1; i >= 0; i--) {
-      const b = binds[i]!;
-      if (!b.readOnly && (b.why === 'project directory' || b.why === 'project mount') && replaced.has(b.containerPath)) binds.splice(i, 1);
-    }
-    binds.push(...guards);
-  }
   if (cs.dockerSocket) {
     // Opt-in only. On a ROOTFUL daemon this is equivalent to giving the
     // container root on the host (it can `docker run -v /:/host`). Every other
     // hardening flag here becomes decorative once this is on.
     binds.push({ hostPath: '/var/run/docker.sock', containerPath: '/var/run/docker.sock', readOnly: false, why: 'docker socket (opted in)' });
   }
+  return binds;
+}
+
+/**
+ * The full, ordered bind list for a project: the base binds plus the BUG-244 read-only `.git` overlays. This is
+ * the drift oracle (`driftReasons` compares it against the live container). The guard pass runs a per-repo
+ * identity consult for a granted project, so callers that only need the base/file binds use `desiredBindsBase`.
+ */
+export function desiredBinds(project: Project): BindSpec[] {
+  const binds = desiredBindsBase(project);
+  // BUG-244 — after every rw directory bind is known (project dir + user mounts).
+  const guards = gitGuardBinds(project, binds);
+  // A guard at a rw bind's OWN container path replaces that bind (IV r4: a bind root that is a bare repo).
+  const replaced = new Set(guards.map((g) => g.containerPath));
+  for (let i = binds.length - 1; i >= 0; i--) {
+    const b = binds[i]!;
+    if (!b.readOnly && (b.why === 'project directory' || b.why === 'project mount') && replaced.has(b.containerPath)) binds.splice(i, 1);
+  }
+  binds.push(...guards);
   return binds;
 }
 
@@ -2313,9 +2400,14 @@ function driftReasons(project: Project, live: Inspected, useImage?: string): str
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const wantGuard = desired.filter((b) => b.why === GIT_GUARD_WHY && !rootPaths.has(b.containerPath)).map(bindString).sort();
   const wantRest = desired.filter((b) => b.why !== GIT_GUARD_WHY && !rootPaths.has(b.containerPath)).map(bindString);
+  // BUG-297 — Sets, not Array.includes, so the comparisons below stay O(n) with the guard-overlay count (a
+  // large writable mount can produce thousands of overlays; the old `.includes` scans made every reader O(n^2)).
+  const wantGuardSet = new Set(wantGuard);
+  const wantRestSet = new Set(wantRest);
+  const liveGuardCpSet = new Set(live.gitGuard);
   // Provenance, not destination: a live bind is a guard bind if this container's own create-time
   // label says so, or it is byte-identical to a guard bind wanted now; never if it is a wanted non-guard bind.
-  const isLiveGuard = (s: string) => (live.gitGuard.includes(bindContainerPath(s)) || wantGuard.includes(s)) && !wantRest.includes(s);
+  const isLiveGuard = (s: string) => (liveGuardCpSet.has(bindContainerPath(s)) || wantGuardSet.has(s)) && !wantRestSet.has(s);
   const liveNonRoot = live.binds.filter((s) => !atRoot(s));
   const want = wantRest.slice().sort();
   const got = liveNonRoot.filter((s) => !isLiveGuard(s)).sort();
@@ -2346,8 +2438,9 @@ function driftReasons(project: Project, live: Inspected, useImage?: string): str
   if (extraRest.length) out.push(`unexpected bind(s): ${extraRest.join(', ')}`);
   {
     const gotGuard = liveNonRoot.filter(isLiveGuard).sort();
-    const missing = [...wantGuard.filter((b) => !gotGuard.includes(b)), ...guardMissing];
-    const extra = [...gotGuard.filter((b) => !wantGuard.includes(b)), ...guardExtra];
+    const gotGuardSet = new Set(gotGuard);
+    const missing = [...wantGuard.filter((b) => !gotGuardSet.has(b)), ...guardMissing];
+    const extra = [...gotGuard.filter((b) => !wantGuardSet.has(b)), ...guardExtra];
     if (missing.length) out.push(`gitguard: the real repo .git is writable in this container (no permanent git-write grant); read-only overlay missing: ${missing.join(', ')}`);
     if (extra.length) out.push(`${GUARD_UNWANTED_PREFIX} (git-write grant, or the repo moved): ${extra.join(', ')}`);
     /*
@@ -2500,7 +2593,9 @@ interface FileBindProbe {
 function probeFileBinds(project: Project, live: Inspected): FileBindProbe {
   if (!live.running) return { stale: [], unknown: [] };
   const files: { hostPath: string; containerPath: string; why: string; ino: string }[] = [];
-  for (const b of desiredBinds(project)) {
+  // BUG-297 S4 — the guard-FREE base binds: every `.git` overlay is a DIRECTORY (skipped below), so the file
+  // binds are identical, and this avoids a full per-tick guard pass (identity consult) for its FILE binds only.
+  for (const b of desiredBindsBase(project)) {
     let st: fs.Stats;
     try {
       st = fs.statSync(b.hostPath);
@@ -4598,6 +4693,13 @@ export function createArgs(project: Project, name: string, image: string, opts: 
     '--init',
     '--security-opt', 'no-new-privileges:true',
     '--memory', `${cs.memoryMb}m`,
+    // Pin total memory+swap to the memory limit so a container cannot reach for
+    // EXTRA swap on top of its RAM cap and drag the host into swap-death. Applied
+    // ONLY at create (new containers): `driftReasons` compares `--memory` but not
+    // swap, so adding this flag raises NO new drift reason and never recreates an
+    // existing container out from under a live session. Existing containers keep
+    // their old (unbounded-swap) config until they are recreated for another reason.
+    '--memory-swap', `${cs.memoryMb}m`,
     '--pids-limit', String(cs.pidsLimit),
     '--workdir', containerWorkdir(project),
     '--label', 'claude-station=1',
@@ -4628,7 +4730,8 @@ export function createArgs(project: Project, name: string, image: string, opts: 
   const binds = desiredBinds(project);
   // BUG-244: which binds are the read-only .git overlays, so drift can tell them apart later.
   args.push('--label', `${GIT_GUARD_LABEL}=${JSON.stringify(binds.filter((b) => b.why === GIT_GUARD_WHY).map((b) => b.containerPath))}`);
-  // FEAT-175 r2: the declared .git mode of this container (see GIT_MODE_LABEL).
+  // FEAT-175 r2: the declared .git mode of this container (see GIT_MODE_LABEL). BUG-297 round 6: desiredGitMode
+  // is synchronous and never throws (fs identity, no pending), so no fail-safe is needed.
   {
     const gm = desiredGitMode(project);
     createdGitMode.set(name, gm);
@@ -5193,6 +5296,17 @@ export function execArgv(project: Project, spec: ExecSpec): string[] {
   }
   argv.push('--env', `HOME=${CONTAINER_HOME}`);
   argv.push('--env', `${EXEC_TAG_VAR}=${spec.execId}`);
+  /*
+   * BUG-159 r10 — the turn owner (turn-state.mjs, hosted by the bridge for a
+   * container session) needs the CLI to declare `session_state_changed: idle`.
+   * That is a protocol requirement of Orchard's, not a value inherited from the
+   * spawn env, so it is SET here like HOME and the exec tag — never forwarded by
+   * ENV_PASSTHROUGH (which only copies what the spawn env happens to hold, and
+   * dropped this one). Its `CLAUDE_CODE_` prefix stays reserved for a project's
+   * container.env (RESERVED_ENV_RULES: "Orchard sets these per session"), and an
+   * exec-level --env overrides any image or container-level value.
+   */
+  for (const [k, v] of Object.entries(CLI_TURN_ENV)) argv.push('--env', `${k}=${v}`);
   // FEAT-200 — where the access-request inbox is inside this container (exec env: not create-time config, no drift).
   argv.push('--env', `${ACCESS_DIR_ENV}=${accessInboxPaths(project).container}`);
   /*

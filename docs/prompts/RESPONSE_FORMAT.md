@@ -96,6 +96,8 @@ message with one fenced block, info-string `orchard-digest`, holding JSON:
 
 **Opening a request.** When the user asks for something NEW, lead with an
 `orchard-request` fence — `{ "id":"REQ-N", "title":"…", "source":"<short quote>", "tickets":["FEAT-1"] }` — for the "Your requests" rail. Latest-wins per id.
+A QUESTION is that fence with `"kind":"question"` (default `"task"`); answer it by
+putting a JSON header on the `orchard-answer` fence line: `orchard-answer { "req":"REQ-N", "summary":"one line" }`.
 
 **Layer 2 — every part of the reply carries a category.** Each is a fenced
 block; **open with 4 backticks** so ordinary ```code``` fences inside survive:

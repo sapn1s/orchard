@@ -13,7 +13,7 @@
  */
 import { guardConfigFromEnv, subagentStopVerdict, type LaneGuardState, type StopVerdictDeps } from '../park-guard.ts';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { execFileSync, execFile } from 'node:child_process';
+import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,7 +35,8 @@ import { getShimSecret, getShimBootId } from '../../../scripts/lib/git-shim-secr
 // mandatory leak gate. evaluateGitWrite folds all three onto the round-1
 // classifier; the leak-gate runner is injected from here (a real subprocess).
 import { evaluateGitWriteAsync, beginGitWriteToolCall, endGitWriteToolCall, endGitWriteToolCalls, endGitWriteAgent, denyGitWriteToolCall } from '../../../scripts/lib/git-grant.mjs';
-import { hostLeakGatePath, ownProjectArgs, ownProjectArgsAsync, passReport, hostGateBanner, capGateOutput, repoContentFingerprintAsync } from '../leak-gate-host.ts';
+import { hostLeakGatePath, ownProjectArgs, ownProjectArgsAsync, passReport, hostGateBanner, capGateOutput, commitScopePasses, repoContentFingerprintAsync } from '../leak-gate-host.ts';
+import { checkPrePushHook } from '../../../scripts/lib/pre-push-hook.mjs';
 // FEAT-124 — an UNJUSTIFIED Fable (`model: fable`) dispatch is rerouted UP to
 // Opus on this same PreToolUse callback. A different axis again: model-keyed, not
 // tool-name-keyed, and it REWRITES (updatedInput) rather than denies, so the lane
@@ -62,6 +63,14 @@ import { resolveStopHookFile } from '../../../scripts/lib/board-path.mjs';
 // production; fires only for a verification harness that isolated its data dir
 // but forgot to isolate the CLI's transcript store (CLAUDE_CONFIG_DIR).
 import { assertSessionStoreIsolated, dataDir } from '../../lib/paths.ts';
+import { getBranchBinding, applyBranchBindingEnv } from '../branch-binding-store.ts';
+import { branchTurnEndRehash } from '../../../scripts/lib/branch-turn-end.mjs';
+import { branchModeHooksPathRefusal } from '../../../scripts/lib/hooks-path-guard.mjs';
+import { accountingDirBashWriteRefusal } from '../../../scripts/lib/ref-accounting.mjs';
+// FEAT-191 Phase 5 — pilot metric events (best-effort; emission never changes a tool decision).
+import { eventsPath, recordRefusal } from '../../../scripts/lib/ticket-branch-metrics.mjs';
+import { decideTicketWrite } from '../../../scripts/lib/agent-git-policy.mjs';
+import { CLI_TURN_ENV } from '../turn-state.mjs'; // BUG-159 r10 — what the turn owner needs the CLI to emit
 import type {
   AgentRuntime,
   ProviderError,
@@ -338,6 +347,23 @@ function announceFableTier(
   }
 }
 
+// leak-gate maxBuffer — the gate's --summary stdout can exceed Node's 1 MB
+// default child_process maxBuffer on a large project repo. An overflow throws
+// ERR_CHILD_PROCESS_STDIO_MAXBUFFER, which the fail-closed catch blocks below
+// treat as a gate failure even though the gate itself passes with 0 hits,
+// blocking a clean commit/push. Give both runners a generous 64 MB ceiling so
+// the gate's real exit status (not a truncation error) decides the outcome.
+const LEAK_GATE_MAX_BUFFER = 64 * 1024 * 1024;
+
+/** true when a child_process error is a maxBuffer overflow, so we can
+ *  report it as a buffer problem rather than mislabel it a gate failure. */
+function isMaxBufferError(e: { code?: string; message?: string }): boolean {
+  // execFile (async) reports a maxBuffer overflow as ERR_CHILD_PROCESS_STDIO_MAXBUFFER;
+  // execFileSync/spawnSync report the same overflow as ENOBUFS. Match both, plus any
+  // future variant whose message names maxBuffer.
+  return e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || e.code === 'ENOBUFS' || /maxBuffer/i.test(e.message ?? '');
+}
+
 /**
  * FEAT-108 round 2 — the mandatory leak gate for a GRANTED commit/push. Runs
  * this repo's scripts/leak-gate.mjs (the SAME gate `npm run gate` uses) as a
@@ -349,9 +375,16 @@ function announceFableTier(
  */
 export function runLeakGateForRepo(
   repoPath: string | undefined | null,
-  scope: { narrow?: boolean } = {},
+  scope: { narrow?: boolean; push?: boolean } = {},
 ): { ok: boolean; detail: string } {
   if (!repoPath) return { ok: false, detail: 'no repo path known for this session — cannot verify the leak gate; failing closed' };
+  // ARCH-023 — a push is scanned by the repo's pre-push hook over exactly the pushed range (the
+  // working-tree passes below cannot see history). Without that hook the push would publish
+  // unscanned commits, so it is refused here, before the grant is spent.
+  if (scope.push) {
+    const hook = checkPrePushHook(repoPath);
+    if (!hook.ok) return { ok: false, detail: `${hostGateBanner()}\npush refused — ${hook.reason} (ARCH-023)` };
+  }
   const gate = hostLeakGatePath();
   // FEAT-156 — the repo's registered project (registry, never re-derived here)
   // may waive ITS OWN project-name token; every other token still fails.
@@ -370,10 +403,13 @@ export function runLeakGateForRepo(
   // needs the union.)
   const run = (args: string[]): { ok: boolean; detail: string } => {
     try {
-      const stdout = execFileSync(process.execPath, [gate, ...args, ...own], { cwd: repoPath, stdio: 'pipe', timeout: 30_000 });
+      const stdout = execFileSync(process.execPath, [gate, ...args, ...own], { cwd: repoPath, stdio: 'pipe', timeout: 30_000, maxBuffer: LEAK_GATE_MAX_BUFFER });
       return { ok: true, detail: passReport(stdout.toString()) };
     } catch (err) {
-      const e = err as { stdout?: Buffer; stderr?: Buffer; message?: string };
+      const e = err as { stdout?: Buffer; stderr?: Buffer; message?: string; code?: string };
+      if (isMaxBufferError(e)) {
+        return { ok: false, detail: `${hostGateBanner()}\nleak gate output exceeded the ${LEAK_GATE_MAX_BUFFER} byte buffer — the scan could not be read in full; failing closed (leak-gate buffer overflow)` };
+      }
       const out = `${e.stdout?.toString() ?? ''}${e.stderr?.toString() ?? ''}`.trim() || e.message || 'leak gate failed';
       return { ok: false, detail: `${hostGateBanner()}\n${capGateOutput(out)}` };
     }
@@ -391,10 +427,10 @@ export function runLeakGateForRepo(
   // false-empty range — see FEAT-169). False positives in either scope are waived
   // per-repo via .leakgate-allow. The --staged index pass runs in BOTH scopes: it
   // catches the stage-then-clean-worktree bypass regardless.
-  const worktreePass = scope.narrow ? ['--summary', '--changed'] : ['--summary'];
+  const [worktreePass, stagedPass] = commitScopePasses('--summary', !!scope.narrow);
   const tree = run(worktreePass);
   if (!tree.ok) return tree;
-  const staged = run(['--summary', '--staged']);
+  const staged = run(stagedPass);
   // FEAT-156 — a PASS with waivers is logged, never silent.
   if (staged.ok && /\bwaived\b/.test(`${tree.detail}\n${staged.detail}`)) {
     console.warn(`[orchard] agent git-write leak gate PASSED with waivers (${repoPath}):\n${tree.detail}\n${staged.detail}`);
@@ -416,19 +452,29 @@ const execFileAsync = promisify(execFile);
  */
 export async function runLeakGateForRepoAsync(
   repoPath: string | undefined | null,
-  scope: { narrow?: boolean } = {},
+  scope: { narrow?: boolean; push?: boolean } = {},
 ): Promise<{ ok: boolean; detail: string }> {
   if (!repoPath) return { ok: false, detail: 'no repo path known for this session — cannot verify the leak gate; failing closed' };
+  // ARCH-023 — a push is scanned by the repo's pre-push hook over exactly the pushed range (the
+  // working-tree passes below cannot see history). Without that hook the push would publish
+  // unscanned commits, so it is refused here, before the grant is spent.
+  if (scope.push) {
+    const hook = checkPrePushHook(repoPath);
+    if (!hook.ok) return { ok: false, detail: `${hostGateBanner()}\npush refused — ${hook.reason} (ARCH-023)` };
+  }
   const gate = hostLeakGatePath();
   // BUG-249 r2 — resolve own-project OFF the loop too (the sync `ownProjectArgs` spawns
   // `git rev-parse` synchronously). O(1), but it belongs off the hot path like the scan.
   const own = await ownProjectArgsAsync(repoPath);
   const run = async (args: string[]): Promise<{ ok: boolean; detail: string }> => {
     try {
-      const { stdout } = await execFileAsync(process.execPath, [gate, ...args, ...own], { cwd: repoPath, timeout: 30_000 });
+      const { stdout } = await execFileAsync(process.execPath, [gate, ...args, ...own], { cwd: repoPath, timeout: 30_000, maxBuffer: LEAK_GATE_MAX_BUFFER });
       return { ok: true, detail: passReport(String(stdout)) };
     } catch (err) {
-      const e = err as { stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+      const e = err as { stdout?: string | Buffer; stderr?: string | Buffer; message?: string; code?: string };
+      if (isMaxBufferError(e)) {
+        return { ok: false, detail: `${hostGateBanner()}\nleak gate output exceeded the ${LEAK_GATE_MAX_BUFFER} byte buffer — the scan could not be read in full; failing closed (leak-gate buffer overflow)` };
+      }
       const out = `${e.stdout ? String(e.stdout) : ''}${e.stderr ? String(e.stderr) : ''}`.trim() || e.message || 'leak gate failed';
       return { ok: false, detail: `${hostGateBanner()}\n${capGateOutput(out)}` };
     }
@@ -436,14 +482,240 @@ export async function runLeakGateForRepoAsync(
   // Same two-pass union + SCOPE rule as runLeakGateForRepo (see its comment): working-tree
   // scan (narrowed to the outgoing delta only for a pure commit), then the --staged index
   // scan in both scopes. Sequential awaits: a non-ok working-tree pass short-circuits.
-  const worktreePass = scope.narrow ? ['--summary', '--changed'] : ['--summary'];
+  const [worktreePass, stagedPass] = commitScopePasses('--summary', !!scope.narrow);
   const tree = await run(worktreePass);
   if (!tree.ok) return tree;
-  const staged = await run(['--summary', '--staged']);
+  const staged = await run(stagedPass);
   if (staged.ok && /\bwaived\b/.test(`${tree.detail}\n${staged.detail}`)) {
     console.warn(`[orchard] agent git-write leak gate PASSED with waivers (${repoPath}):\n${tree.detail}\n${staged.detail}`);
   }
   return staged;
+}
+
+/** BUG-268 — one hit as the leak-check returns it: file:line + label + kind, and
+ *  NEVER the matched value / any excerpt. Mirrors leak-gate.mjs --json. A credential
+ *  hit also carries `waivable` (fp computable host-side) and `source` — which commit
+ *  pass found it ('staged' = the index blob, 'worktree' = the working tree) so the
+ *  CLIENT can read the exact bytes it must hash.
+ *  BUG-268 r3 (option b): the host NO LONGER returns the line:sha256 fingerprint /
+ *  `waiverDraft`. Returning it from this read-only, no-grant endpoint was a
+ *  cross-project guess-verification oracle (a caller holding the shared shim secret
+ *  could name another project's grantKey). The paste-ready DRAFT line is rebuilt by
+ *  `orchard-leak-check` from the caller's OWN repo bytes, which only its owner holds. */
+export interface LeakCheckHit { at: string; token: string; kind: string | null; path?: string; line?: number; waivable?: boolean; source?: 'staged' | 'worktree' }
+export interface LeakCheckResult {
+  ok: boolean;
+  verdict: 'pass' | 'fail' | 'error';
+  reason?: string;
+  mode?: string;
+  hits: LeakCheckHit[];
+  waivers?: { ownProject: number; allowlist: number; sanctioned: number };
+  counts?: { hits: number; files: number; scanned: number };
+}
+
+/**
+ * BUG-268 — the READ-ONLY, on-demand authoritative leak scan behind
+ * /api/git-shim/leak-check. It runs the SAME commit-scope passes the commit gate
+ * runs (commitScopePasses('--json', narrow:true) — worktree outgoing delta UNION
+ * staged index, with the repo's own-project exemption), so its verdict EQUALS the
+ * verdict a commit would get. It never writes, never spends a grant, and returns
+ * a structured, LABELS-ONLY listing (no secret bytes ever leave the host). Any
+ * scan that cannot be RUN (abort/exit 2/timeout/unparseable) is reported as
+ * `verdict:'error'`, ok:false — fail-closed, never a false clean.
+ */
+export async function runLeakCheckForRepoAsync(repoPath: string | undefined | null): Promise<LeakCheckResult> {
+  if (!repoPath) return { ok: false, verdict: 'error', reason: 'no repo path resolved for this project — cannot leak-check', hits: [] };
+  const gate = hostLeakGatePath();
+  const own = await ownProjectArgsAsync(repoPath);
+  const passes = commitScopePasses('--json', true);
+  // `fp` is the host-internal dedup discriminator leak-gate.mjs --json emits; it is
+  // used by the merge below and NEVER copied into a response LeakCheckHit.
+  const parsed: Array<{ verdict: string; mode: string; hits: Array<LeakCheckHit & { fp?: string; path?: string; line?: number }>; waivers: { ownProject: number; allowlist: number; sanctioned: number }; counts: { hits: number; files: number; scanned: number } }> = [];
+  for (const p of passes) {
+    let text: string | null = null;
+    try {
+      const { stdout } = await execFileAsync(process.execPath, [gate, ...p, ...own], { cwd: repoPath, timeout: 30_000, maxBuffer: LEAK_GATE_MAX_BUFFER });
+      text = String(stdout);
+    } catch (err) {
+      const e = err as { stdout?: string | Buffer; stderr?: string | Buffer; code?: string | number; message?: string };
+      // --json exits 1 on a FAIL verdict (with the JSON on stdout) and 2 on an
+      // ABORT (unscannable / fail-closed). Only exit 1 with parseable JSON is a
+      // real verdict; anything else is an error we must surface, never swallow.
+      if ((e.code === 1 || e.code === '1') && e.stdout) text = String(e.stdout);
+      else {
+        if (isMaxBufferError({ code: typeof e.code === 'string' ? e.code : undefined, message: e.message })) return { ok: false, verdict: 'error', reason: 'leak-check output exceeded the buffer; failing closed', hits: [] };
+        const detail = `${e.stderr ? String(e.stderr) : ''}`.trim() || e.message || 'leak-check scan failed';
+        return { ok: false, verdict: 'error', reason: `leak-check could not scan this repo (fail-closed): ${detail.split('\n')[0]}`, hits: [] };
+      }
+    }
+    try {
+      parsed.push(JSON.parse(text ?? ''));
+    } catch {
+      return { ok: false, verdict: 'error', reason: 'leak-check produced unparseable output; failing closed', hits: [] };
+    }
+  }
+  // Merge the two passes: a hit is unique by file:line + label; the verdict FAILS
+  // if either pass fails; waivers summed, counts taken as the max per field.
+  const seen = new Set<string>();
+  const hits: LeakCheckHit[] = [];
+  // `passes` and `parsed` are index-aligned (one parse per pass). A pass carrying
+  // `--staged` scanned the index blob (`git show :path`); otherwise it scanned the
+  // working tree. The client reads the SAME source at the hit's line number to
+  // reproduce the fingerprint byte-for-byte, so the source is a plain label here —
+  // never the fingerprint itself (BUG-268 r3 option b).
+  //
+  // The dedup key includes the host-internal `fp` (stripped below, never returned):
+  // when the staged blob and the working tree hold DIFFERENT credentials at the SAME
+  // file:line, the two passes carry the same at+token but different fp — they are two
+  // distinct secrets, each needing its OWN client-drafted waiver, so BOTH are kept
+  // (each tagged with the pass that found it). Identical content collapses to one.
+  // (Deduping on at+token alone dropped the staged hit — IV c5604353, BROKEN.)
+  parsed.forEach((pass, i) => {
+    const source: 'staged' | 'worktree' = passes[i]?.includes('--staged') ? 'staged' : 'worktree';
+    for (const h of pass.hits ?? []) {
+      const key = `${h.at}\u0000${h.token}\u0000${h.fp ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hits.push({
+        at: h.at, token: h.token, kind: h.kind ?? null,
+        // BUG-268 r4 — forward the STRUCTURED identity the gate declares (path +
+        // line) so the client never re-parses `at`. No new disclosure: `at` already
+        // IS `path:line`. The host-internal `fp` is NEVER copied (oracle, option b).
+        ...(typeof h.path === 'string' ? { path: h.path } : {}),
+        ...(Number.isInteger(h.line) ? { line: h.line } : {}),
+        ...(typeof h.waivable === 'boolean' ? { waivable: h.waivable } : {}),
+        ...(typeof h.waivable === 'boolean' && h.waivable ? { source } : {}),
+      });
+    }
+  });
+  const fail = parsed.some((p) => p.verdict === 'fail') || hits.length > 0;
+  const waivers = {
+    ownProject: parsed.reduce((n, p) => n + (p.waivers?.ownProject ?? 0), 0),
+    allowlist: parsed.reduce((n, p) => n + (p.waivers?.allowlist ?? 0), 0),
+    sanctioned: parsed.reduce((n, p) => n + (p.waivers?.sanctioned ?? 0), 0),
+  };
+  const counts = {
+    hits: hits.length,
+    files: Math.max(0, ...parsed.map((p) => p.counts?.files ?? 0)),
+    scanned: Math.max(0, ...parsed.map((p) => p.counts?.scanned ?? 0)),
+  };
+  return { ok: !fail, verdict: fail ? 'fail' : 'pass', mode: parsed.map((p) => p.mode).join(' + '), hits, waivers, counts };
+}
+
+/** BUG-272 — the PUSH-scope leak-check result behind /api/git-shim/leak-check {mode:'push'}.
+ *  `verdict` is the pre-push gate's verdict for the pending push (local branch vs its upstream);
+ *  `text` is the gate's OWN labels-only summary (every matched-value excerpt and every credential
+ *  fingerprint stripped host-side — BUG-268 posture), capped. `range` names what was scanned. */
+export interface PushLeakCheckResult {
+  ok: boolean;
+  verdict: 'pass' | 'fail' | 'error' | 'nothing-to-push';
+  reason?: string;
+  text?: string;
+  range?: { branch: string; upstream: string | null; remote: string | null; remoteBranch: string; local: string; remoteSha: string | null };
+}
+
+/** BUG-268 posture for the PUSH path: the gate's push `--summary` hit lines carry an EXCERPT of
+ *  the matched line (and a credential's line:sha256 waive-hint). The pre-push hook shows those to
+ *  the local user, but this READ-ONLY endpoint must never return a matched value / fingerprint to
+ *  a (possibly cross-project) caller. Strip each hit line to its labels — `<at>: [<label>]` — and
+ *  drop any ` line:<fp>` / excerpt tail; chrome lines (ran-line, notes, footer, the PUSH mode
+ *  line, the AGENT fix block) carry no secret value and pass through unchanged. */
+function pushLabelsOnly(out: string): string {
+  return out.split('\n').map((line) => {
+    // A hit line is `<path>:<lineno>: [<label>] <excerpt/waive-hint>` (lineno may be 0 for a
+    // binary/image hit). Labels never contain `]`, so keep up to the first `]` that closes the
+    // first `[...]` AFTER the `:<lineno>: ` marker; everything after it is the value excerpt.
+    const m = /^(.*?:\d+: \[[^\]]*\])(?:\s.*)?$/.exec(line);
+    if (m) return m[1];
+    // IDENTITY hits (not produced in push scope, but belt-and-braces): same treatment.
+    const id = /^(IDENTITY: \[[^\]]*\])(?:\s.*)?$/.exec(line);
+    if (id) return id[1];
+    return line;
+  }).join('\n');
+}
+
+/**
+ * BUG-272 — run EXACTLY what the ARCH-023 pre-push hook runs, for the CURRENT branch vs its
+ * upstream, so an agent can see (and fix) what the user's `git push` will be refused for BEFORE
+ * the user pushes. The hook runs `leak-gate.mjs --summary --push-range --push-remote=<remote>`
+ * fed `<local ref> <local sha> <remote ref> <remote sha>` on stdin; the remote sha is taken from
+ * the remote-tracking ref (what the destination last advertised to us) so already-published tips
+ * are subtracted, exactly as a real push would. No `--own-project` is passed — the gate self-
+ * resolves the owner from the registry (own-project.mjs), identical to the hook. Read-only,
+ * never writes, fail-closed on any scan error.
+ */
+export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined | null): Promise<PushLeakCheckResult> {
+  if (!repoPath) return { ok: false, verdict: 'error', reason: 'no repo path resolved for this project — cannot push-check' };
+  // ARCH-023 — without the pre-push hook a push is refused BEFORE any scan, so report that first.
+  const hook = checkPrePushHook(repoPath);
+  if (!hook.ok) return { ok: false, verdict: 'error', reason: `a push would be refused before any scan — the pre-push leak gate is not installed (ARCH-023): ${hook.reason}` };
+  const git = async (args: string[]): Promise<string> => {
+    const { stdout } = await execFileAsync('git', args, { cwd: repoPath, timeout: 10_000, maxBuffer: LEAK_GATE_MAX_BUFFER });
+    return String(stdout).trim();
+  };
+  let branch: string;
+  try { branch = await git(['symbolic-ref', '--quiet', '--short', 'HEAD']); }
+  catch { return { ok: false, verdict: 'error', reason: 'HEAD is detached (no current branch) — check out the branch you intend to push' }; }
+  if (!branch) return { ok: false, verdict: 'error', reason: 'no current branch to push' };
+  let localSha: string;
+  try { localSha = await git(['rev-parse', '--verify', branch]); }
+  catch { return { ok: false, verdict: 'error', reason: `cannot resolve the tip of ${branch}` }; }
+  let upstream: string | null = null;
+  let remote: string | null = null;
+  let remoteBranch = branch;
+  try { upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']); }
+  catch { upstream = null; }
+  if (upstream) {
+    const i = upstream.indexOf('/');
+    remote = i > 0 ? upstream.slice(0, i) : upstream;
+    remoteBranch = i > 0 ? upstream.slice(i + 1) : branch;
+  } else {
+    let remotes: string[] = [];
+    try { remotes = (await git(['remote'])).split('\n').map((s) => s.trim()).filter(Boolean); } catch { remotes = []; }
+    if (remotes.length === 0) return { ok: true, verdict: 'nothing-to-push', reason: 'no remote is configured for this repo — there is nothing to push', range: { branch, upstream: null, remote: null, remoteBranch, local: localSha, remoteSha: null } };
+    if (remotes.length > 1) return { ok: false, verdict: 'error', reason: `no upstream is set for ${branch} and this repo has ${remotes.length} remotes — set one with \`git push -u <remote> ${branch}\`, then re-run` };
+    remote = remotes[0];
+  }
+  const ZERO = '0'.repeat(40);
+  let remoteSha = ZERO;
+  let haveTracking = false;
+  try { remoteSha = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${remoteBranch}`]); haveTracking = !!remoteSha; }
+  catch { remoteSha = ZERO; haveTracking = false; }
+  const range = { branch, upstream, remote, remoteBranch, local: localSha, remoteSha: haveTracking ? remoteSha : null };
+  if (haveTracking && remoteSha === localSha) {
+    return { ok: true, verdict: 'nothing-to-push', reason: `${branch} is already at ${remote}/${remoteBranch} — nothing to push`, range };
+  }
+  const gate = hostLeakGatePath();
+  const stdinLine = `refs/heads/${branch} ${localSha} refs/heads/${remoteBranch} ${remoteSha || ZERO}\n`;
+  // Feed the hook's stdin to the gate via a spawned child (promisified execFile cannot write stdin).
+  const result = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    const cp = spawn(process.execPath, [gate, '--summary', '--push-range', `--push-remote=${remote}`], { cwd: repoPath });
+    let out = ''; let err = '';
+    const cap = LEAK_GATE_MAX_BUFFER;
+    cp.stdout.on('data', (d) => { if (out.length < cap) out += d.toString(); });
+    cp.stderr.on('data', (d) => { if (err.length < cap) err += d.toString(); });
+    cp.on('error', (e) => resolve({ code: 127, stdout: out, stderr: String((e as Error).message) }));
+    cp.on('close', (code) => resolve({ code: code == null ? 1 : code, stdout: out, stderr: err }));
+    cp.stdin.on('error', () => { /* gate read all it needed */ });
+    try { cp.stdin.end(stdinLine); } catch { /* child already gone */ }
+  });
+  const combined = `${result.stdout}${result.stdout && result.stderr ? '\n' : ''}${result.stderr}`.trim();
+  if (result.code === 0) {
+    return { ok: true, verdict: 'pass', text: capGateOutput(pushLabelsOnly(combined)), range };
+  }
+  if (result.code === 1) {
+    return { ok: false, verdict: 'fail', text: capGateOutput(pushLabelsOnly(combined)), range };
+  }
+  // BUG-272 — surface the REAL abort cause, not the first stdout line. The gate's "LEAK GATE: ran …"
+  // banner is on STDOUT and sorts first in `combined`, so taking the first non-empty line reported the
+  // banner and dropped the actual reason (e.g. "LEAK GATE: ABORT — 1 invalid .leakgate-allow entry").
+  // Prefer the gate's ABORT line (on stderr), then any stderr line, then the first combined line.
+  const lines = (s: string): string[] => s.split('\n').map((l) => l.trim()).filter(Boolean);
+  const cause = lines(result.stderr).find((l) => /ABORT|invalid|unreadable|cannot|refus|fail-closed/i.test(l))
+    ?? lines(result.stderr)[0]
+    ?? lines(combined)[0]
+    ?? 'the push-range scan could not be run';
+  return { ok: false, verdict: 'error', reason: `push-range scan aborted (fail-closed): ${cause.slice(0, 300)}`, range };
 }
 
 /** FEAT-108 round 2 — one stderr line per permitted/blocked-by-gate agent git
@@ -455,6 +727,26 @@ function announceGitWrite(kind: 'permitted' | 'gate-blocked', offender: string, 
   } else {
     console.warn(`[orchard] git-write GRANTED but the leak gate FAILED: \`${offender}\`${who} refused (FEAT-108 — the gate is never lifted).`);
   }
+}
+
+/**
+ * FEAT-191 — best-effort (like the rest of the FEAT-108 command-string hook): refuse a branch-mode
+ * session's Bash command when it writes a path in the MAIN checkout. The Edit/Write path guard and
+ * the git hooks are the authoritative guards; this catches the careless `sed -i ~/projects/…/x`
+ * habit. A command that only READS the main path (no write operator) is not refused.
+ */
+function branchModeBashMainPathRefusal(cmd: string, binding: { worktree: string; mainWorktree?: string | null; ticket: string }): string | null {
+  // FEAT-191 actor=user — the host-owned ref-accounting journal is never written from a branch-mode session.
+  const acc = accountingDirBashWriteRefusal(cmd, { ticket: binding.ticket });
+  if (acc) return acc;
+  const main = binding.mainWorktree;
+  if (!main || !cmd || !cmd.includes(main)) return null;
+  const WRITE = /(?:>>?[^|&=]|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\brm\b|\btruncate\b|\bdd\b)/;
+  if (!WRITE.test(cmd)) return null;
+  return [
+    `orchard: this Bash command is refused — it writes a path in the MAIN checkout (${main}) from a per-ticket branch-mode session for ${binding.ticket} (FEAT-191, best-effort).`,
+    `Write your ticket worktree instead: ${binding.worktree}`,
+  ].join('\n');
 }
 
 /**
@@ -944,6 +1236,12 @@ export class ClaudeRuntime implements AgentRuntime {
    * for the whole session at every turn end and at close().
    */
   #gitWindowKey: string | null = null;
+  /**
+   * FEAT-191 — the host-recorded branch binding for a branch-mode lane (else null), stashed from
+   * start() so messages() can re-hash the ref ledger at each turn end. A non-branch lane leaves this
+   * null and the turn-end re-hash is skipped entirely.
+   */
+  #branchBinding: import('../branch-binding-store.ts').BranchBinding | null = null;
 
   start(config: RuntimeStartConfig): void {
     /*
@@ -955,13 +1253,22 @@ export class ClaudeRuntime implements AgentRuntime {
     const declaredSessionId = config.resume && !config.forkSession ? config.resume : randomUUID();
     this.#declaredSessionId = declaredSessionId;
     /*
+     * FEAT-191 — resolve the host-recorded branch binding ONCE, up front, so the whole start path is
+     * consistent: a branch-mode lane's cwd is its ticket WORKTREE (not the main checkout), which is
+     * where the Stop hook belongs and where the CLI runs. A non-branch session keeps config.cwd
+     * byte-for-byte (null binding → effectiveCwd === config.cwd).
+     */
+    const activeBranchBinding = config.branchBinding ?? getBranchBinding(declaredSessionId);
+    this.#branchBinding = activeBranchBinding ?? null; // FEAT-191 — messages() re-hashes the ledger at turn end
+    const effectiveCwd = activeBranchBinding?.worktree || config.cwd;
+    /*
      * BUG-118 round 4 — DELIVERY, at the one moment it matters. The marker below
      * is only worth stamping if the hook that reads it is the hook that
      * understands it; a copy left behind by an earlier onboarding just goes
      * quiet. See ensureCurrentStopHook: it repairs a stale copy or says, out
      * loud, that it could not.
      */
-    ensureCurrentStopHook(config.cwd);
+    ensureCurrentStopHook(effectiveCwd);
     /*
      * FEAT-135 — ACTIVATION of the subprocess git-write shim (Decision A).
      *
@@ -994,7 +1301,12 @@ export class ClaudeRuntime implements AgentRuntime {
      */
     // BUG-223: dockerEnv (DOCKER_HOST at the sandbox for a sandboxed project) rides the
     // same copy; the server's own process.env is never written.
-    const baseSessionEnv = { ...process.env, ...(config.env ?? {}), ...(config.dockerEnv ?? {}), [ORCHARD_SESSION_ENV]: declaredSessionId };
+    // FEAT-191 — inject ORCHARD_AGENT=1 + ORCHARD_TICKET (so this session's git hooks enforce the
+    // ticket branch/worktree) and ORCHARD_BOARD_TOOL_ROOT=<main checkout> (so a worktree copy of
+    // board-tool writes MAIN's board, not the worktree's own). The binding was resolved up front.
+    // A non-branch session gets a byte-identical env (null binding → both are no-ops).
+    const boardRootEnv = activeBranchBinding?.mainWorktree ? { ORCHARD_BOARD_TOOL_ROOT: activeBranchBinding.mainWorktree } : {};
+    const baseSessionEnv = applyBranchBindingEnv({ ...process.env, ...(config.env ?? {}), ...(config.dockerEnv ?? {}), ...boardRootEnv, [ORCHARD_SESSION_ENV]: declaredSessionId }, activeBranchBinding);
     // BUG-173 — bake the grant authority coordinates so the shim consults the SAME
     // host grant the FEAT-108 hook reads (per call, over loopback). The port is the
     // one THIS host process listens on (index.ts: PORT ?? 4317); we are in-process.
@@ -1041,9 +1353,15 @@ export class ClaudeRuntime implements AgentRuntime {
     const denyGitCall = (toolUseId: unknown, agentKey: unknown) => {
       if (gitWindowKey && typeof toolUseId === 'string' && toolUseId) denyGitWriteToolCall(gitWindowKey, toolUseId, typeof agentKey === 'string' && agentKey ? agentKey : 'main');
     };
-    const sessionEnv = gitShim ? gitShim.env : baseSessionEnv;
+    /*
+     * BUG-159 round 8 — every Claude CLI this runtime starts (direct, container,
+     * survival) emits its own `session_state_changed` signals, so the turn owner
+     * (turn-state.mjs — the broker, or the bridge when there is none) can close a
+     * turn whose `result` never arrived on the CLI's own `idle`.
+     */
+    const sessionEnv = { ...(gitShim ? gitShim.env : baseSessionEnv), ...CLI_TURN_ENV };
     const options: Options = {
-      cwd: config.cwd,
+      cwd: effectiveCwd, // FEAT-191 — a branch-mode lane runs in its ticket worktree, else config.cwd
       includePartialMessages: true,
       permissionMode: config.permissionMode as never,
       canUseTool: async (toolName, input, o) => {
@@ -1313,6 +1631,46 @@ export class ClaudeRuntime implements AgentRuntime {
                       };
                     }
                     if (g.granted) announceGitWrite('permitted', g.offender ?? 'git', config.sessionLabel);
+                  }
+                  /*
+                   * FEAT-191 — branch-mode guards, only when this session has a host-recorded
+                   * binding. Edit/Write/NotebookEdit to a path outside the ticket worktree (the main
+                   * checkout or the common .git) is refused (agents use absolute paths and briefs
+                   * cite the main checkout — the most likely careless leak); a Bash command that
+                   * writes a main-checkout path is refused best-effort. The git hooks and the shim
+                   * decide arm are the authoritative guards; these catch the careless path habit.
+                   */
+                  if (activeBranchBinding) {
+                    if (i.tool_name === 'Write' || i.tool_name === 'Edit' || i.tool_name === 'NotebookEdit') {
+                      const ti = i.tool_input && typeof i.tool_input === 'object' ? (i.tool_input as { file_path?: unknown; notebook_path?: unknown }) : {};
+                      const wp = typeof ti.file_path === 'string' ? ti.file_path : typeof ti.notebook_path === 'string' ? ti.notebook_path : null;
+                      if (wp) {
+                        const d = decideTicketWrite({ session: activeBranchBinding, writePath: wp });
+                        if (!d.allow) {
+                          // FEAT-191 — best-effort guard-metric: an Edit/Write/NotebookEdit refused
+                          // outside the ticket worktree. Never changes the deny below.
+                          try { recordRefusal(eventsPath(), { ticket: activeBranchBinding.ticket, lane: config.sessionLabel ?? null, reason: 'branch-mode-edit-write', source: 'pre-tool-use' }); } catch { /* metrics best-effort */ }
+                          return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: d.refusal ?? 'branch-mode: a write outside the ticket worktree is refused (FEAT-191)' } };
+                        }
+                      }
+                    } else if (i.tool_name === 'Bash') {
+                      const bcmd = i.tool_input && typeof i.tool_input === 'object' ? (i.tool_input as { command?: unknown }).command : '';
+                      // FEAT-191 IV r1 finding 1 — a hooks-path override (-c core.hooksPath=, --config-env,
+                      // GIT_CONFIG_*, a GIT_CONFIG_GLOBAL/SYSTEM file) skips the branch ref hooks, so it is
+                      // refused here, before git runs (the shim refuses the same forms for PATH git).
+                      const hp = branchModeHooksPathRefusal(typeof bcmd === 'string' ? bcmd : '', { ticket: activeBranchBinding.ticket });
+                      if (hp) {
+                        try { recordRefusal(eventsPath(), { ticket: activeBranchBinding.ticket, lane: config.sessionLabel ?? null, reason: 'branch-mode-hooks-path', source: 'pre-tool-use' }); } catch { /* metrics best-effort */ }
+                        return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: hp } };
+                      }
+                      const refusal = branchModeBashMainPathRefusal(typeof bcmd === 'string' ? bcmd : '', activeBranchBinding);
+                      if (refusal) {
+                        // FEAT-191 — best-effort guard-metric: a Bash command refused for writing a
+                        // main-checkout path from a branch-mode lane. Never changes the deny below.
+                        try { recordRefusal(eventsPath(), { ticket: activeBranchBinding.ticket, lane: config.sessionLabel ?? null, reason: 'branch-mode-bash', source: 'pre-tool-use' }); } catch { /* metrics best-effort */ }
+                        return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: refusal } };
+                      }
+                    }
                   }
                   /*
                    * FEAT-124 — Fable-tier gate, for ALL sessions, only on `Agent`
@@ -1676,7 +2034,14 @@ export class ClaudeRuntime implements AgentRuntime {
     // every git decision window of the session ends with it (the backstop for a call
     // whose Post event never came); so does the end of the stream.
     const key = this.#gitWindowKey;
-    const endTurn = (m: RuntimeMessage) => { if (key && (m as { type?: unknown }).type === 'result') endGitWriteToolCalls(key); };
+    const rehash = () => this.#rehashBranchLedgerAtTurnEnd();
+    const endTurn = (m: RuntimeMessage) => {
+      if ((m as { type?: unknown }).type !== 'result') return;
+      if (key) endGitWriteToolCalls(key);
+      // FEAT-191 — re-hash the main ref ledger at every branch-mode turn end so drift surfaces early
+      // and the next land's alarm reflects only post-turn drift. Best-effort; never breaks the turn.
+      rehash();
+    };
     return {
       async *[Symbol.asyncIterator]() {
         try {
@@ -1686,6 +2051,24 @@ export class ClaudeRuntime implements AgentRuntime {
         }
       },
     };
+  }
+
+  /**
+   * FEAT-191 — TURN-END LEDGER RE-HASH. For a branch-mode lane only, re-hash the main checkout's ref
+   * ledger at the end of each turn and compare to the effective host-journaled baseline, via the ONE
+   * shared function turnEndLedgerCheck (IV r1 finding 6: the old body appended the drifted snapshot as
+   * the new baseline, which silently cleared the alarm). Foreign drift is surfaced and LEFT for the
+   * user-only clear route; only this session's own ticket-branch progress is journaled (an overlay).
+   * The land flow is what REFUSES on an alarm. Best-effort: any ledger error is
+   * swallowed, because a bookkeeping failure must never break a turn. The journalPath is resolved the
+   * SAME way index.ts does (CLAUDE_STATION_TMPDIR, else <XDG_STATE_HOME|~/.local/state>/claude-station
+   * /scratch, then ticket-branch-journal.jsonl).
+   */
+  #rehashBranchLedgerAtTurnEnd(): void {
+    // FEAT-191 IV r1 finding 6 — the WHOLE turn-end processing is branchTurnEndRehash
+    // (scripts/lib/branch-turn-end.mjs), the exact function the suites drive. It never journals the
+    // drifted snapshot as a new baseline; it never throws (errors are logged there).
+    branchTurnEndRehash(this.#branchBinding);
   }
 
   /**

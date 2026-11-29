@@ -68,6 +68,7 @@ import * as path from 'node:path';
 import { dataDir } from '../lib/paths.ts';
 import { isWriter, holdsLock, onWriterLost, writerDataDir } from './lanes.ts';
 import { attachmentManifest, type AttachmentRef } from './attachments.ts';
+import type { SenderTag } from './events.ts';
 
 export type OutboxState = 'queued' | 'sending' | 'delivered' | 'uncertain' | 'failed' | 'discarded';
 
@@ -102,6 +103,8 @@ export interface OutboxRow {
    * loads and delivers byte-for-byte unchanged.
    */
   attachments?: AttachmentRef[];
+  /** FEAT-197 — the device that queued it (display only; never in composeOutboxPrompt). */
+  from?: SenderTag;
   /** `queued`: typed while Claude was working. `direct`: a typed send the session could not take at once. */
   origin: 'queued' | 'direct';
   state: OutboxState;
@@ -133,6 +136,14 @@ export interface OutboxRow {
   attempt?: number;
   /** BUG-253: a session an OLDER attempt started after the row had moved on (recorded, never a state change). */
   alsoStartedAs?: string[];
+  /**
+   * BUG-302 — the MESSAGE IDENTITY: the send uuid the client minted when the user pressed Enter (the same id a
+   * direct delivery writes as the transcript entry's uuid, BUG-278). A row queued for a message that may already
+   * have gone in carries it, and the pump never hands over a row whose identity the session already holds — so no
+   * client path (a reattach misread, two tabs, a lost ack) can deliver one message twice. Cleared by an edit: the
+   * edited words are a new message. Absent on legacy rows and on rows typed straight into the queue.
+   */
+  uuid?: string;
 }
 
 export interface OutboxHold { kind: string; text: string; drain?: unknown }
@@ -163,14 +174,20 @@ export interface OutboxWiring {
   /** Take / release the session's delivery reservation (shared with the socket paths). */
   reserve(sessionId: string): () => void;
   /** Hand the prompt over. Must not throw synchronously before it has either handed over or refused. FEAT-177: `attachments` ride with it. */
-  handOver(sessionId: string, go: ProbeGo, prompt: string, resume: ResumeSettings, attachments?: AttachmentRef[]): Promise<HandOutcome>;
+  handOver(sessionId: string, go: ProbeGo, prompt: string, resume: ResumeSettings, attachments?: AttachmentRef[], uuid?: string): Promise<HandOutcome>;
+  /**
+   * BUG-302 — does the session ALREADY hold a message with this identity (the live bridge's sent ids, else the
+   * transcript)? true = never hand it over again; false = not there; null = cannot tell (the pump then waits).
+   * Absent (test harnesses) = no identity check.
+   */
+  holdsMessage?(sessionId: string, resume: ResumeSettings, uuid: string): boolean | null;
   /** The receiver's record: does the session transcript contain `needle` after `from` bytes? null = unreadable. */
   transcriptHas(sessionId: string, resume: ResumeSettings, needle: string, from: number): boolean | null;
   transcriptSize(sessionId: string, resume: ResumeSettings): number | null;
   /** Interrupt a busy bridge (FEAT-031); resolves once the interrupt has been sent. */
   interrupt(sessionId: string): Promise<void> | null;
   /** Something changed that a driving tab should see at once (the outbox-turn event etc.). */
-  announce(sessionId: string, e: { t: 'outbox-turn'; sessionId: string; text: string; ids: string[]; uuid?: string; attachments?: AttachmentRef[] }): void;
+  announce(sessionId: string, e: { t: 'outbox-turn'; sessionId: string; text: string; ids: string[]; uuid?: string; attachments?: AttachmentRef[]; from?: SenderTag }): void;
   /**
    * BUG-284 — the project row registered under `projectId` NOW: its incarnation and when the row was created (ms).
    * null = no project has this id. THROWS when the registry cannot be read (then nothing is resumed or started).
@@ -688,7 +705,15 @@ export interface CreateRequest {
    */
   discard?: boolean;
   resume: ResumeSettings;
+  /** FEAT-197 — which device queued it (display only; NOT part of the request identity, never in the prompt). */
+  from?: SenderTag;
+  /** BUG-302 — the message identity (a canonical uuid) of the send this row stands in for; see OutboxRow.uuid. */
+  uuid?: string;
 }
+
+/** BUG-302 — a message identity is a canonical uuid (what the client mints and the transcript stores). */
+const MSG_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function validMessageUuid(u: unknown): u is string { return typeof u === 'string' && MSG_UUID_RE.test(u); }
 
 function payloadOf(req: CreateRequest): string {
   // FEAT-177 (review #4): the attachment manifest is part of the request identity,
@@ -736,6 +761,17 @@ export function createOutboxRow(sid: string, req: CreateRequest): { row: OutboxR
     }
     return { row, created: false, view: view(box) };
   }
+  /*
+   * BUG-302 — ONE ROW PER MESSAGE IDENTITY. A second request carrying the identity of a row this session already
+   * holds (another tab, a second requeue of the same send, a replay under a fresh nonce) is that row — never a
+   * second copy that the pump would deliver again.
+   */
+  const msgUuid = validMessageUuid(req.uuid) ? req.uuid.toLowerCase() : undefined;
+  if (msgUuid && !req.discard) {
+    for (const r of box.rows.values()) {
+      if (!r.duplicateOf && r.uuid === msgUuid) return { row: r, created: false, view: view(box) };
+    }
+  }
   const now = Date.now();
   let state: OutboxState = req.discard ? 'discarded' : req.initial === 'uncertain' || req.initial === 'failed' ? req.initial : 'queued';
   let reason = state === 'queued' ? null : (typeof req.reason === 'string' && req.reason.trim() ? req.reason.trim().slice(0, 400) : null);
@@ -765,6 +801,8 @@ export function createOutboxRow(sid: string, req: CreateRequest): { row: OutboxR
     sizeAtSend: null,
     resume: bindResume(req.resume),
     payload,
+    ...(req.from ? { from: req.from } : {}),
+    ...(msgUuid ? { uuid: msgUuid } : {}),
   };
   append(box, [row]);
   crashPoint('created');
@@ -786,12 +824,20 @@ function mutable(box: Box, id: string, verb: string, allowed: OutboxState[]): Ou
   return row;
 }
 
-export function editOutboxRow(sid: string, id: string, text: unknown): OutboxView {
+/**
+ * `from` (FEAT-197 round 2) — the EDITOR's identity, derived by the server from
+ * the edit request (index.ts, sender-tags.ts senderOf). An edit makes the text
+ * the editor's words, so the row is re-stamped: a peer can never send its own
+ * text out under another client's tag by editing that client's queued row.
+ */
+export function editOutboxRow(sid: string, id: string, text: unknown, from?: SenderTag): OutboxView {
   if (typeof text !== 'string' || !text.trim()) throw new OutboxError('text is required (Discard removes a message)', 400);
   if (text.length > MAX_TEXT) throw new OutboxError(`text is longer than ${MAX_TEXT} characters`, 413);
   const box = boxOf(sid);
   const row = mutable(box, id, 'edit', ['queued', 'uncertain', 'failed']);
-  append(box, [{ ...row, text, updatedAt: Date.now() }]);
+  // BUG-302 — edited words are a NEW message: the old identity (which may already be in the session) goes with them.
+  const { from: _was, uuid: _id, ...rest } = row;
+  append(box, [{ ...rest, text, ...(from ? { from } : {}), updatedAt: Date.now() }]);
   crashPoint('edited');
   return view(box);
 }
@@ -927,6 +973,8 @@ export interface StartRowRequest {
   attachments?: AttachmentRef[]; // FEAT-177 — first-message attachments, durable across a restart/Send-again
   overrides: Record<string, unknown> | null;
   templateIds: string[] | null;
+  /** FEAT-197 r3 — who sent it (the connection's server-derived sender), so Send again keeps its caption. */
+  from?: SenderTag;
 }
 
 /**
@@ -947,6 +995,7 @@ export function mintStartRow(req: StartRowRequest, { watched = false }: { watche
     seq: 1,
     text: req.text,
     ...(req.attachments && req.attachments.length ? { attachments: req.attachments } : {}),
+    ...(req.from ? { from: req.from } : {}), // FEAT-197 r3
     origin: 'direct',
     state: 'sending',
     reason: null,
@@ -1025,11 +1074,11 @@ export interface StartsView {
 }
 
 /** The one live row of a start box (the pump's Send again needs its id and attempt to settle a late init). */
-export function startRowOf(sid: string): { id: string; attempt: number } | null {
+export function startRowOf(sid: string): { id: string; attempt: number; from?: SenderTag } | null {
   const box = boxes.get(sid);
   if (!box || !isStartBox(sid)) return null;
   const r = [...box.rows.values()].find((x) => !x.duplicateOf);
-  return r ? { id: r.id, attempt: r.attempt ?? 1 } : null;
+  return r ? { id: r.id, attempt: r.attempt ?? 1, ...(r.from ? { from: r.from } : {}) } : null;
 }
 
 /** Every first message of this project the user must act on or watch (dock), and the ones that just finished. */
@@ -1193,6 +1242,29 @@ async function pump(sid: string): Promise<void> {
       return;
     }
   }
+  /*
+   * BUG-302 — THE identity chokepoint, before anything is handed over on any route: a row standing in for a send
+   * the session ALREADY holds (the client moved it here believing it undelivered — a reattach ack misread, a lost
+   * ack, a second tab) is settled as delivered and never sent again. The session's own record decides (the live
+   * bridge's sent ids, else the transcript — ARCH-010), not any client's belief. `null` (cannot read either) falls
+   * through to delivery, the pre-identity behaviour: refusing would strand the message, which is the other harm.
+   */
+  if (!start && wiring.holdsMessage) {
+    const held = batch.filter((r) => r.uuid && wiring!.holdsMessage!(sid, r.resume, r.uuid) === true);
+    if (held.length) {
+      const t = Date.now();
+      const next = held.map((r) => ({ ...r, state: 'delivered' as const, via: 'already-delivered', confirmed: true, reason: null, sentAt: r.sentAt ?? t, updatedAt: t }));
+      try { append(box, next); } catch (err) {
+        box.hold = { kind: 'disk', text: 'Orchard cannot write its queue to disk, so it is not sending anything yet — nothing was lost, and it tries again' };
+        box.nextTryAt = Date.now() + 5000;
+        console.error(`[orchard] BUG-302: outbox ${sid}: could not record ${held.length} row(s) as already delivered — nothing handed over (${(err as Error).message})`);
+        return;
+      }
+      console.log(`[orchard] BUG-302: outbox ${sid}: ${held.map((r) => r.id).join(', ')} already in the session (identity match) — settled as delivered, not sent again`);
+      kick(sid);
+      return;
+    }
+  }
   // The reservation is taken in the same tick as the probe: no socket path can slip a prompt in between.
   box.reserved = true;
   const release = wiring.reserve(sid);
@@ -1228,7 +1300,8 @@ async function pump(sid: string): Promise<void> {
     let out: HandOutcome;
     // FEAT-177: an attachment-bearing row is delivered alone (nextBatch), so the
     // batch head carries the message's attachments.
-    try { out = await wiring.handOver(sid, p, prompt, head.resume, head.attachments); }
+    // BUG-302 — a lone row hands its message identity to the session, so the entry it writes carries it.
+    try { out = await wiring.handOver(sid, p, prompt, head.resume, head.attachments, !start && batch.length === 1 ? head.uuid : undefined); }
     catch (err) { out = { kind: 'uncertain', reason: `the handover failed part-way (${(err as Error).message}) — it may or may not have arrived. Check the conversation, then Send anyway or Discard` }; }
     crashPoint('handed-over');
     const t = Date.now();
@@ -1258,7 +1331,13 @@ async function pump(sid: string): Promise<void> {
     }
     if (out.kind === 'delivered') {
       crashPoint('delivered');
-      try { wiring.announce(sid, { t: 'outbox-turn', sessionId: sid, text: prompt, ids: batch.map((r) => r.id), ...(out.uuid ? { uuid: out.uuid } : {}), ...(head.attachments ? { attachments: head.attachments } : {}) }); } catch { /* a tab that misses it reads the transcript */ }
+      // FEAT-197 — who queued it: one device's tag, or every contributor's label for a mixed batch (review F8).
+      const froms = batch.map((r) => r.from).filter((f): f is SenderTag => !!f);
+      const ids = new Set(froms.map((f) => f.id));
+      const from: SenderTag | undefined = !froms.length ? undefined
+        : ids.size === 1 && froms.length === batch.length ? froms[0]
+          : { id: 'mixed', label: [...new Set(froms.map((f) => f.label))].join(' + ') };
+      try { wiring.announce(sid, { t: 'outbox-turn', sessionId: sid, text: prompt, ids: batch.map((r) => r.id), ...(out.uuid ? { uuid: out.uuid } : {}), ...(head.attachments ? { attachments: head.attachments } : {}), ...(from ? { from } : {}) }); } catch { /* a tab that misses it reads the transcript */ }
     }
   } finally {
     box.reserved = false;

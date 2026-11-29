@@ -32,6 +32,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { agentSpawnArgs } from './agent-slice.ts';
 import type { Project } from './registry.ts';
 
 /** Container-side paths. Fixed, and refused as user mount targets — see validateMounts. */
@@ -208,9 +209,24 @@ interface CliResult {
   stderr: string;
 }
 
-function runCli(args: string[], timeoutMs: number): CliResult {
+/*
+ * FEAT-217 r4 — the `start` op launches the stealth-browser DAEMON (which later
+ * starts host Chrome); spawned plain, it lands in the SERVER's cgroup, OUTSIDE
+ * agents.slice (proven at runtime). `scope` routes it through the chokepoint:
+ * `systemd-run --user --scope` execs the CLI in place, the CLI's detached+unref'd
+ * daemon inherits the scope's cgroup (setsid does NOT move cgroups), and because
+ * a scope lives while ANY process is in its cgroup the scope stays up holding the
+ * daemon after the CLI exits — `--collect` reaps it only once the daemon is gone.
+ * The read-only ops (status/stop/reap/mcp-config) pass no scope: they spawn no
+ * lasting work. A unique unit suffix keeps an idempotent re-start (daemon already
+ * up → CLI exits 0 fast) from colliding on an existing scope's unit name.
+ */
+function runCli(args: string[], timeoutMs: number, scope?: { unitName: string }): CliResult {
   assertAvailable();
-  const r = spawnSync(process.execPath, [cliPath(), ...args], {
+  const plan = scope
+    ? agentSpawnArgs(process.execPath, [cliPath(), ...args], { collect: true, unitName: scope.unitName })
+    : null;
+  const r = spawnSync(plan ? plan.command : process.execPath, plan ? plan.args : [cliPath(), ...args], {
     encoding: 'utf8',
     timeout: timeoutMs,
     // Inherit SBMCP_STATE_DIR so tests can redirect the whole state tree.
@@ -295,7 +311,10 @@ export function start(project: Project, idleMs?: number): BrowserStatus {
   const args = ['start', id];
   if (idleMs != null) args.push('--idle-ms', String(Math.floor(idleMs)));
   // Chrome cold-start on a fresh profile is slow; the CLI itself waits up to 90s.
-  const r = runCli(args, 120_000);
+  // The daemon this launches is capped in agents.slice (see runCli); a unique
+  // suffix avoids a unit-name clash on an idempotent re-start.
+  const unitName = `orchard-browser-${id.replace(/[^a-zA-Z0-9:_.-]/g, '-')}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const r = runCli(args, 120_000, { unitName });
   if (r.code !== 0) {
     throw new BrowserError('start-failed', `stealth browser failed to start for project ${id}`, `${r.stdout}\n${r.stderr}`.slice(0, 1500));
   }

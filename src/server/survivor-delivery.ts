@@ -40,6 +40,7 @@
  * it live via `session-appended`. This module only watches the relayed bytes
  * for `control_request` and the turn's `result`.
  */
+import { isTurnDeclaration } from './turn-state.mjs';
 import * as net from 'node:net';
 import type { StationEvent } from './events.ts';
 import type { DeliveryEvidence } from './liveness.ts';
@@ -203,8 +204,20 @@ class DeliveryImpl implements SurvivorDelivery {
       }
       return;
     }
-    if (m.type === 'result') this.finish();
+    /*
+     * BUG-159 round 8 — the delivered turn is over when the broker, the turn's
+     * OWNER (turn-state.mjs), declares it closed after it took THIS connection's
+     * input — including a turn that ended with no `result` (the CLI's idle).
+     * Only a broker that does not declare (older) leaves `result` as the signal.
+     */
+    if (isTurnDeclaration(m)) {
+      this.sawDeclaration = true;
+      if (Number(m.inputSeq) >= 1 && m.midTurn === false) this.finish();
+      return;
+    }
+    if (m.type === 'result' && !this.sawDeclaration) this.finish();
   }
+  private sawDeclaration = false;
 
   private onCanUseTool(rawId: unknown, req: Record<string, any>): void {
     const key = String(rawId);

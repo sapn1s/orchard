@@ -478,8 +478,14 @@ export const transcriptTail = (encodedDir, sessionId, opts = {}) =>
  * `outboxCreate` is idempotent by `nonce` (the tab's pending-request id).
  */
 export const outboxGet = (sessionId) => api(`/api/outbox?session=${encodeURIComponent(sessionId)}`);
-export const outboxCreate = (req) => api('/api/outbox', { method: 'POST', body: JSON.stringify(req) });
-export const outboxEdit = (session, id, text) => api('/api/outbox/edit', { method: 'POST', body: JSON.stringify({ session, id, text }) });
+/*
+ * FEAT-197 round 2 — `senderKey` is this browser's SECRET key: the server derives
+ * the row's sender identity from it (a hash) and from this request's own
+ * User-Agent. It rides a header, never the body, and is never echoed back.
+ */
+const senderHeader = (senderKey) => (senderKey ? { 'x-orchard-sender-key': senderKey } : {});
+export const outboxCreate = (req, senderKey) => api('/api/outbox', { method: 'POST', body: JSON.stringify(req), headers: senderHeader(senderKey) });
+export const outboxEdit = (session, id, text, senderKey) => api('/api/outbox/edit', { method: 'POST', body: JSON.stringify({ session, id, text }), headers: senderHeader(senderKey) });
 export const outboxDiscard = (session, id) => api('/api/outbox/discard', { method: 'POST', body: JSON.stringify({ session, id }) });
 export const outboxSend = (session, id, opts = {}) => api('/api/outbox/send', { method: 'POST', body: JSON.stringify({ session, id, ...opts }) });
 export const outboxDismissDamage = (session) => api('/api/outbox/dismiss-damage', { method: 'POST', body: JSON.stringify({ session }) });
@@ -545,6 +551,20 @@ export const getSessionAccountFact = (sid, hint = {}) => {
 };
 export const rebindSessionAccount = (sid, body) =>
   api(`/api/sessions/${encodeURIComponent(sid)}/account`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+
+// BUG-313 — the server-owned per-session settings record (permissionMode/model/
+// effort). GET is liveness-independent: it answers for a detached/idle session too
+// (null record = no opinion yet, the client falls back to project default / live
+// bridge). `optional` so an older server missing the route is a soft null, not a
+// thrown error. POST is the ONE user-gated writer; `expectedRev` is a compare-and-set.
+export const getSessionSettings = (sid) =>
+  optional(`/api/sessions/${encodeURIComponent(sid)}/settings`);
+export const setSessionSettings = (sid, patch, expectedRev) =>
+  api(`/api/sessions/${encodeURIComponent(sid)}/settings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(expectedRev !== undefined ? { ...patch, expectedRev } : { ...patch }),
+  });
 /**
  * FEAT-145 step 3 — the URL of the ONE WebSocket endpoint this app already
  * uses. The "Add account" login relay opens its own connection to it (the same
@@ -688,10 +708,13 @@ export const deleteMemory = (id, dir, name) =>
 
 /* ----------------------------------------------------------------- search */
 
-/** Content search (ripgrep server-side). Throws with the server's own words. */
-export const searchContent = (q, projectId, signal) => {
+/** Content search (ripgrep server-side). Throws with the server's own words.
+ *  FEAT-211 — `author` ('me'|'ai') restricts message-content matches to that
+ *  speaker (the Discord-style from: filter); omit it for plain search. */
+export const searchContent = (q, projectId, author, signal) => {
   const p = new URLSearchParams({ q });
   if (projectId) p.set('project', projectId);
+  if (author) p.set('author', author);
   return api(`/api/search?${p}`, { signal });
 };
 
@@ -709,6 +732,14 @@ export const searchLocate = (dir, sessionId, line) =>
 export const board = (id) =>
   conditionalOptional(`/api/projects/${encodeURIComponent(id)}/board`)
     .then((r) => r ?? { hasBoard: false, needsYou: [], inflight: [], doneToday: [] });
+
+/**
+ * FEAT-191 (C3) — clear a ref-ledger alarm (USER-ONLY; the server route refuses an
+ * agent caller). Clearing ACCEPTS the current ref state as the new journaled baseline,
+ * which unblocks land. `grantKey` is the project id the clear-alarm route resolves.
+ */
+export const clearLedgerAlarm = (grantKey) =>
+  api('/api/ticket-branch/clear-alarm', { method: 'POST', body: JSON.stringify({ grantKey }) });
 
 /** Answer a 👤 board item: appended to the ticket + delivered to any attached session. */
 /** FEAT-200 — the open session's container access requests (its cards). */
@@ -958,6 +989,22 @@ export async function liveSessions() {
           // ended while its subagents keep working still shows running. `null` on an
           // older server / mtime-only entry ⇒ the reader falls back to `running`.
           working: typeof x?.liveness?.working === 'boolean' ? x.liveness.working : null,
+          // BUG-293 — the session's LIVE permission mode, so a tab not attached to
+          // its stream reads the server's mode, not its own guess. BUG-313 — now
+          // carried for rows WITHOUT a bridge too (merged from the sealed record,
+          // source 'session-record'), so a detached/idle session shows true state.
+          ...(typeof x?.permissionMode === 'string' ? {
+            permissionMode: x.permissionMode,
+            permissionModeSource: typeof x.permissionModeSource === 'string' ? x.permissionModeSource : null,
+            permissionModePendingNextTurn: typeof x.permissionModePendingNextTurn === 'string' ? x.permissionModePendingNextTurn : null,
+          } : {}),
+          // BUG-313 — model/effort travel on the same row (they had NO live surface
+          // before). `model: null` means "inherit"; undefined means the row carries
+          // no opinion (older server / no record), so the field is omitted.
+          ...(x?.model !== undefined ? { model: typeof x.model === 'string' ? x.model : null } : {}),
+          ...(x?.effort !== undefined ? { effort: typeof x.effort === 'string' ? x.effort : null } : {}),
+          // BUG-313 — the sealed record's rev, for the client's compare-and-set on write.
+          ...(Number.isInteger(x?.settingsRev) ? { settingsRev: x.settingsRev } : {}),
         }))
     .filter((x) => typeof x.sessionId === 'string' && x.sessionId);
 }
@@ -1035,15 +1082,25 @@ export async function stopTask(sessionId, taskId) {
 
 /**
  * FEAT-126 — the DECLARED user-request bindings for a session (binding + title +
- * source + tickets, NO status). `null` = the route is absent (older server) so
- * the rail renders exactly as it did before; `[]` = a session that declared
- * none, which renders the same (no empty section). Every status is joined live
- * client-side from the board / running snapshot — this fetch carries no status.
+ * source + tickets + kind, NO status) and the DECLARED answer bindings (reqId +
+ * summary + source, for the Questions half). `null` = the route is absent (older
+ * server) so the rail renders exactly as it did before; otherwise
+ * `{ requests, answers }` — a session that declared none yields two empty arrays,
+ * which renders the same empty state. Every status (a question's waiting/answered
+ * state included) is joined live client-side — this fetch carries no status.
  */
 export async function sessionRequests(sessionId) {
+  // FEAT-126 r24 — the server derives the session's transcript store from the
+  // SESSION it owns (storeEncodedDir + resumeDirCandidates) and the net reads a
+  // server-owned typed-send store, so the client no longer supplies `?dir=` (Item 2:
+  // the session owns which store holds its transcript; no client value redirects it).
   const r = await optional(`/api/sessions/${encodeURIComponent(sessionId)}/requests`);
   if (r === null) return null;
-  return Array.isArray(r.requests) ? r.requests : [];
+  return {
+    requests: Array.isArray(r.requests) ? r.requests : [],
+    answers: Array.isArray(r.answers) ? r.answers : [],
+    userMessages: Array.isArray(r.userMessages) ? r.userMessages : [],
+  };
 }
 
 /* ------------------------------------------------- agent outcomes (FEAT-057) */
@@ -1200,6 +1257,8 @@ function normaliseSnapshot(s) {
     exclusions: Array.isArray(s.exclusions) ? s.exclusions : null,
     /** Of those, the ones actually present in the project at capture time. */
     excludedFound: Array.isArray(s.excludedFound) ? s.excludedFound : null,
+    /** Entries that could not be read and are therefore NOT in this snapshot. */
+    unreadableSkipped: Array.isArray(s.unreadableSkipped) ? s.unreadableSkipped : null,
     failed,
     error: failed ? (error ?? 'the server did not say why') : null,
   };

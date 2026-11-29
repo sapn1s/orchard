@@ -3021,7 +3021,9 @@ const WIRING_STATE = {
     // shows the current state and links to the Git page to change it.
     if (mode !== 'none' && saved.scope) grp.append(el('div', { class: 'set-why', text: saved.scope }));
     if (mode === 'release') { const w = agitNeverReleasesWarning(p, payload, null); if (w) grp.append(w); grp.append(agitReleaseStatus(payload.release)); }
-    grp.append(note('Agent git is managed on the Git page now — grant commit/push, the optional scope note, soft releases, and which other repos the grant reaches. Your own commits are never affected by this.'));
+    // 2026-10-16 (panel clarity) — say plainly how long the permission lasts.
+    if (mode !== 'none') grp.append(el('div', { class: 'grp-note agit-duration', text: 'On until you turn it off (saved in this project’s settings, so it survives restarts).' }));
+    grp.append(note('Change it on the Git page (Manage…): allow agents to commit and push for 30 minutes or until you turn it off, and choose how they work. Your own commits are never affected by this.'));
     const manage = el('button', { class: 'mini primary agit-manage', text: 'Manage on the Git page' });
     manage.addEventListener('click', () => ctx.openGit?.(p.id));
     grp.append(el('div', { class: 'cacts agit-acts' }, manage));
@@ -3432,6 +3434,11 @@ const WIRING_STATE = {
     if (s.excludedFound?.length) {
       ul.append(el('li', {}, document.createTextNode('Present in the project and skipped at capture: '),
         el('code', { text: s.excludedFound.join(', ') })));
+    }
+    if (s.unreadableSkipped?.length) {
+      ul.append(el('li', {}, document.createTextNode(
+        'Could NOT be read at capture and are not in this snapshot (a restore will not bring them back): '),
+        el('code', { text: s.unreadableSkipped.join(', ') })));
     }
     nots.append(ul);
     box.append(nots);

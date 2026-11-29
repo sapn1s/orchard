@@ -55,6 +55,10 @@
 
         <div class="finder on" id="finder">
           <input type="search" id="findInput" placeholder="Search titles and messages…" aria-label="Search titles and messages in registered projects" />
+          <!-- FEAT-211 — Discord-style `from:` author-filter autocomplete. Hidden
+               until the query begins `from:`; populated and toggled by app.js
+               (updateFromPopover). A pick fills `from:me `/`from:ai ` into the input. -->
+          <div class="from-pop" id="fromPop" role="listbox" aria-label="Filter by author" hidden></div>
         </div>
 
         <!-- FEAT-070: project sort toggle — recency (default) ↔ alphabetical.
@@ -428,7 +432,12 @@
             <div class="box" id="box">
               <!-- FEAT-177: staged attachment chips (paste / drag-drop / attach). Hidden when empty. -->
               <div class="chips" id="chips" hidden aria-label="Attachments"></div>
-              <textarea id="prompt" rows="1" placeholder="Message Claude…" aria-label="Message Claude"></textarea>
+              <!-- BUG-310 r17: ships DISABLED with a "Loading…" placeholder so the composer
+                   cannot accept input while it is bound to NO view (boot, before the first
+                   setCurrentView binds a view — e.g. a slow session deep link on a phone).
+                   Text typed then would be recorded under no draft key and then overwritten
+                   by restoreDraft. reflectComposerBinding() enables it the instant a view binds. -->
+              <textarea id="prompt" rows="1" placeholder="Loading…" aria-label="Message Claude" disabled></textarea>
               <input type="file" id="fileInput" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/plain,text/*,.md,.txt,.json,.csv,.log" hidden aria-hidden="true" tabindex="-1" />
               <div class="tray">
                 <button class="ic" id="attachBtn" title="Attach images or files" aria-label="Attach images or files">
@@ -508,6 +517,13 @@
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
             </button>
           </div>
+          <!-- FEAT-212 — the calm line. When nothing on the rail needs the user's
+               reaction (no answerable ask/decision, no unanswered or unseen-answered
+               question, no permission card, no fresh held result), this one quiet
+               line stands in at the very top so the rail says so instead of making
+               the user scan collapsed badges to find that out. Painted in
+               applyRailCollapse; hidden the moment anything needs a reaction. -->
+          <div class="rail-calm" id="railCalm" hidden></div>
           <!-- FEAT-067 — server-derived status summary: a Focus line + a counts
                strip (done · needs · queued · running · stopped) indexing the
                sections below. Painted in renderRail from state.board.summary

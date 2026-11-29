@@ -5,7 +5,7 @@
   "title": "One unreadable file fails the whole session-start snapshot",
   "summary": "A session's start snapshot fails with 'copy-failed: cp failed with exit 1 / cp: cannot open ... for reading: Permission denied' when the project tree holds one file the server cannot read — a root-owned mode-0600 artifact a container left behind. cp --reflink refuses that file and the whole snapshot was fatal, so the project got no restore point.",
   "impact_if_we_wait": "Any project that ever ran a container writing a root-owned file keeps losing its session-start restore point on every launch, silently and repeatedly, until the file is removed by hand. The session's whole data-loss insurance is disabled by one unreadable byte.",
-  "current_need": "Design review of restore's no-data-loss guarantee (undo point vs swap). r3 committed, not re-verified; BUG-316 holds the nested-exclusion loss. Cross-provider verify owed.",
+  "current_need": "Rescoped by the two-break design review: re-verify the rescoped contract (unreadable-tolerant create, side-effect-free refusal) on committed bytes. BUG-316/317/318 hold the pre-existing restore defects. Cross-provider verify owed.",
   "severity": "high",
   "area": "server / snapshots",
   "reported": "2026-10-16",
@@ -88,6 +88,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r2 BROKEN: refused restore at keep limit evicted a snapshot; unreadable file in 0555 dir failed create; nested excluded dir lost on restore (pre-existing, filed BUG-316). r3 fixes the first two (86/5, 5 env). Not re-verified (two-break)."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "c52941b1-98fc-4684-9d36-66e1e5f32f90",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T05:23:51.540Z",
+      "author": "worker (drain fixing r2)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1e0cki on range 9a08340^..9a08340. All data-loss attacks passed. BROKEN on F1: restore cleanup EACCES with a 0555 dir (reachable, no data lost; identical on origin/main, pre-existing) and F2: 0644 root not fatal (unreachable)."
     }
   ],
   "verification_class": "fix",
@@ -143,3 +157,9 @@
 
 ### 2026-11-29 — worker
 - **two-break: route to design review:** Re-ran the prior BROKEN finding (d2a22d30) on HEAD and it REPRODUCES: committed code (afdb2e3) deleted a live mode-000 nested file on restore, because create() now skips unreadable entries, so the pre-restore undo point no longer holds them while the swapped-out staging dir is removed (H2 data loss, regressed-from: BUG-266 r1). r2: restore refuses (pre-restore-failed) when the undo point is partial; planCopy treats a 0644 (listable, not searchable) dir as unreadable; the partial advisory also fires on a deduped snapshot. IV mx1azy46-7e40e8ee (anthropic, same-provider) BROKEN, 3 reachable findings: (1) the refusal ran after the pre-restore create(), whose prune evicted an older snapshot; (2) an unreadable file in a 0555 dir still failed create() (mirrorDir set the read-only mode before the children were copied); (3) a live nested excluded dir (pkg/node_modules) is destroyed by restore, which is pre-existing (initial release) and filed as BUG-316. The same property (restore never loses data) broke twice via different paths, so two-break STOP: no third IV. r3: the refusal now runs BEFORE the pre-restore create() via a planCopy of the live tree (the post-create check stays as a race backstop that keeps the undo point); the dest dir mode is applied after the children are copied. verify-snapshots 86 passed / 5 failed (the 5 = environmental cross-fs cluster whose /tmp non-reflink precondition is false here; pre-existing). New section 4c: 11 cases; on r2 bytes the keep-limit and 0555 cases FAIL; on HEAD the section dies with ENOENT (the file was deleted). Anti-regressions: verify-feat-176-lane-snapshot (confined) 59/0; verify-running-snapshot and verify-bug-265-advisory-composer fail identically with HEAD's snapshots.ts swapped in (fixture-engine preconditions, environmental). High-stakes data-loss change: a cross-provider verify is owed (OpenAI at 96% weekly).
+
+### 2026-11-29 — worker (drain fixing r2)
+- **Verification recorded:** dispatch anthropic run c52941b1-98fc-4684-9d36-66e1e5f32f90 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1e0cki on range 9a08340^..9a08340. All data-loss attacks passed. BROKEN on F1: restore cleanup EACCES with a 0555 dir (reachable, no data lost; identical on origin/main, pre-existing) and F2: 0644 root not fatal (unreachable).. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain fixing r2)
+- **design review: RESCOPE:** Clean-room IV on the r3 bytes: mx1e0cki-520ca6df (dispatch c52941b1, anthropic, same-provider, --range 9a08340^..9a08340) BROKEN, recorded. Every data-loss attack passed (mixed-depth unreadables, 0555/0644 dirs, symlinks, keep=1 side-effect-free refusal, 3 simulated races, partial-snapshot restore). Findings: F1 REACHABLE, restore of a fully readable tree with a 0555 dir throws raw EACCES at rmSync(staging) and strands a staging dir (no data lost); F2 UNREACHABLE, a 0644 root gives an empty snapshot. Author measurement: probe r2/t266/ro-restore.ts in the drain dir gives IDENTICAL results on origin/main snapshots.ts (a666fd8) and HEAD, so F1 predates BUG-266. Third break, so WA §N design review held: non-author reviewer (dispatch anthropic session 232a2445, read-only, plan+review) chose RESCOPE: BUG-266 = unreadable-tolerant create() + restore refuses before any side effect; nothing in BUG-266 delta left to patch; KEEP-PATCHING loses because fixing pre-existing cleanup/prune defects under this ticket only resets its verification; REDESIGN loses because r3 already has the refuse-before-side-effects chokepoint. Reviewer also code-traced a pre-existing data-loss path the IVs missed (undo point pruned by its own create() after a clock step-back, BUG-007 protect design). Filed: BUG-317 (undo-point self-eviction, high), BUG-318 (F1 + F2 cleanup on read-only dirs, medium). BUG-316 unchanged. Next: re-run the IV against the rescoped contract.

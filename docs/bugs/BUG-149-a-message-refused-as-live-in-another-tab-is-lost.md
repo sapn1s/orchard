@@ -11,9 +11,9 @@
   "reported": "2026-08-25",
   "reported_by": "user",
   "owner": "agent",
-  "work_state": "verified",
+  "work_state": "done",
   "human_action": "none",
-  "updated": "2026-08-25",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -120,3 +120,6 @@
 
 ### 2026-11-29 — worker
 - **parked: never independently verified:** Drain 2026-11-29 finish lane: parked, no independent verdict recorded on any bytes. The code is committed in the drain commits (afdb2e3/d2dd8b9), unverified, so it blocks pushing origin/main..main. Next step: independent-verify --range over the committing commit (the --ticket mode cannot see committed bytes). Not run this round to keep quota (grey 5h near the stop).
+
+### 2026-11-29 — worker (drain finish-11)
+- **Closed: superseded by FEAT-197:** ORCHESTRATOR DECISION (2026-11-29, finish-11 charter, recorded as the orchestrator's): push rule for drain commits = a commit is pushable when every ticket whose CODE it carries is HOLDS or contract-closed; ticket-file-only and log-only changes do not block. BUG-149 is closed as SUPERSEDED BY FEAT-197. EVIDENCE: (1) the refusal this ticket surfaced was removed by FEAT-197, landed in local commit afdb2e3 (drain: server core) — src/server/index.ts now joins a socket into a running session as a co-driver (comment 'FEAT-197 — a session ATTACHED to another client is no longer refused (BUG-149s live-elsewhere)', index.ts ~7812); the only surviving code:'live-elsewhere' frame is the BUG-191 delivery-in-flight window, retryable:true (index.ts ~7745), owned by verify:bug-191 P8. (2) The client keeps handleLiveElsewhere (public/app.js ~14585) for that frame and for older servers. (3) BUG-149's own success criteria (a visible one-tab refusal) are obsolete by design; its surviving invariant (typed text never lost) is covered by the repointed scripts/verify-bug-149-live-elsewhere.mjs (47de285) and FEAT-197 U1/U2 — FEAT-197 is verified with a standing HOLDS. afdb2e3 carries no BUG-149 code of its own: its BUG-149-tagged lines are FEAT-197's removal of the refusal plus this ticket file. So BUG-149 does not block the push of afdb2e3; no independent verify owed on it. BUG-314 (same decision): afdb2e3 carries only its ticket file and refusal comments, no BUG-314 code; it stays open as-is and does not block.

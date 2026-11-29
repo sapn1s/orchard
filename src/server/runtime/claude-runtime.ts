@@ -667,11 +667,30 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
   let remoteBranch = branch;
   try { upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']); }
   catch { upstream = null; }
-  if (upstream) {
+  // ARCH-023 r11 (IV mx1ofyqg F2): a bare `git push` goes to the PUSH remote, which git resolves as
+  // branch.<b>.pushRemote, then remote.pushDefault, then branch.<b>.remote. The preflight used the
+  // upstream's remote only, so with a fork as pushRemote it judged the wrong destination and said
+  // PASS while the real hook-gated push refused. Resolve it the way git does.
+  const cfg = async (key: string): Promise<string | null> => {
+    try { return (await git(['config', '--get', key])) || null; } catch { return null; }
+  };
+  const pushRemote = (await cfg(`branch.${branch}.pushRemote`)) ?? (await cfg('remote.pushDefault'));
+  const branchRemote = await cfg(`branch.${branch}.remote`);
+  if (upstream && branchRemote && upstream.startsWith(`${branchRemote}/`)) {
+    // A remote name may itself contain '/', so take the name from config, not the first '/'.
+    remote = branchRemote;
+    remoteBranch = upstream.slice(branchRemote.length + 1);
+  } else if (upstream) {
     const i = upstream.indexOf('/');
     remote = i > 0 ? upstream.slice(0, i) : upstream;
     remoteBranch = i > 0 ? upstream.slice(i + 1) : branch;
-  } else {
+  }
+  if (pushRemote && pushRemote !== remote) {
+    // Triangular workflow: git pushes the branch under its own name to the push remote
+    // (push.default simple/current); the upstream's branch name belongs to the other remote.
+    remote = pushRemote;
+    remoteBranch = branch;
+  } else if (!upstream) {
     let remotes: string[] = [];
     try { remotes = (await git(['remote'])).split('\n').map((s) => s.trim()).filter(Boolean); } catch { remotes = []; }
     if (remotes.length === 0) return { ok: true, verdict: 'nothing-to-push', reason: 'no remote is configured for this repo — there is nothing to push', range: { branch, upstream: null, remote: null, remoteBranch, local: localSha, remoteSha: null } };

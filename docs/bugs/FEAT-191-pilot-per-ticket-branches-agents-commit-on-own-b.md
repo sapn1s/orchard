@@ -11,7 +11,7 @@
   "reported": "2026-10-15",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "in_verification",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -220,6 +220,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r12 closing IV (mx1n7ssv, range 795375b). Rescoped contract held on 20+ git-form probes; 1 finding UNREACHABLE: a branch/tag symref whose target is a pseudo-ref (git symbolic-ref refs/heads/x ORIG_HEAD) moves when the pseudo-ref moves, same=true. Suite 250/0."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "2e287809-c339-48f2-bf5e-95471c4d610e",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T10:19:33.364Z",
+      "author": "drain-r4-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r13 IV mx1onwgo-a35a9800 HOLDS (fixer 256/0; symref-follow and no-false-refusal matrix survived). Untested: other FEAT-191 suites in room, landTicket end to end per case, live worktree HEAD as ref: ORIG_HEAD (documented out-of-contract). Cross-provider owed."
     }
   ],
   "verification_class": "fix",
@@ -907,3 +921,6 @@ Order: C1 → C2 → C4 → C3 → C5. C1 alone is guard-class, which is the mos
 
 ### 2026-11-29 — drain-r4-lane
 - **r13 build (fail-closed symref-outside-refs):** r13 build per orchestrator option B. scripts/lib/ref-ledger.mjs scanRefStorage: after the walk, any ref whose value is a symref with a target not starting `refs/` is pushed as problem reason `symref-outside-refs` (FIX_FOR text added; CONTRACT header lists it). landTicket then refuses `unverifiable-worktree`. scripts/verify-feat-191-land.mjs section P: P1 the IV r12 repro with real git (ORIG_HEAD:=tip, `git symbolic-ref refs/heads/x ORIG_HEAD`, baseline, ordinary `git reset --soft HEAD` moves x tip->c1 with main unmoved) must report unverifiable and refuse the land; P2 a hand-written tag `ref: CHERRY_PICK_HEAD` is unverifiable; P3 controls: refs/remotes/origin/HEAD -> refs/remotes/origin/main and a branch alias -> refs/heads/main are NOT unverifiable and a normal land SUCCEEDS. MUST-FAIL before the fix: 253 passed, 3 failed (P1 snapshot, P1 land — the land actually SUCCEEDED, ok=true —, P2). After: 256/0. Anti-regressions: branch-mode 129/0, flow 49/0, lifecycle 56/0, metrics 92/0. Real artifact: refLedgerSnapshot on this repo and 15 real registered/sibling repos under ~/projects reports 0 unverifiable (no false refusal). npm run gate exit 0. regressed-from: none (r12 finding, pre-existing since the symref model). Bucket: session-lifecycle/regression-prone — clean-room IV follows (anthropic, same-provider; cross-provider owed). Evidence: drain-2026-11-29/r4/f191-mustfail.txt, f191-after.txt.
+
+### 2026-11-29 — drain-r4-lane
+- **Verification recorded:** dispatch anthropic run 2e287809-c339-48f2-bf5e-95471c4d610e — VERDICT: HOLDS — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r13 IV mx1onwgo-a35a9800 HOLDS (fixer 256/0; symref-follow and no-false-refusal matrix survived). Untested: other FEAT-191 suites in room, landTicket end to end per case, live worktree HEAD as ref: ORIG_HEAD (documented out-of-contract). Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

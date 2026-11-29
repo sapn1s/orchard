@@ -734,6 +734,135 @@ async function s4bUnreadable(): Promise<void> {
   try { fs.chmodSync(unreadableDir, 0o755); } catch { /* best effort */ }
 }
 
+/* ============== 4c. restore never deletes what its undo point could not capture */
+/**
+ * BUG-266 r2 (IV d2a22d30 findings). Once create() skips unreadable entries, the
+ * pre-restore undo point no longer holds them — so a restore that swaps them out
+ * and then deletes the staging dir destroys them. The restore must refuse
+ * instead, leaving the project untouched. Also: a readable-but-not-searchable
+ * dir (0644) holding a symlink must degrade, not fail create(); and a DEDUPED
+ * partial session-start snapshot must still warn.
+ */
+async function s4cRestoreKeepsUnreadable(): Promise<void> {
+  section('4c. restore never deletes an entry its undo point could not capture');
+  const proj = path.join(SCRATCH, 'p4c');
+  fs.mkdirSync(path.join(proj, '.work', 'batch8'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'a.txt'), 'v1\n');
+  const p = makeProject('p4c', proj);
+  const target = snaps.create(p, { reason: 'manual', label: 'clean' }).meta;
+
+  // Live state gains a nested unreadable file and a nested unreadable dir.
+  fs.writeFileSync(path.join(proj, 'a.txt'), 'v2\n');
+  const uf = path.join(proj, '.work', 'batch8', 'x.tgz');
+  fs.writeFileSync(uf, 'container artifact\n');
+  fs.chmodSync(uf, 0o000);
+  const ud = path.join(proj, '.work', 'locked');
+  fs.mkdirSync(ud);
+  fs.writeFileSync(path.join(ud, 'in.txt'), 'locked\n');
+  fs.chmodSync(ud, 0o000);
+  const before = snaps.list('p4c').length;
+
+  let code: string | null = null;
+  try { snaps.restore(p, target.id); } catch (err) { code = err instanceof snaps.SnapshotError ? err.code : 'other'; }
+  try { fs.chmodSync(uf, 0o644); } catch { /* deleted — the check below reports it */ }
+  try { fs.chmodSync(ud, 0o755); } catch { /* moved — the check below reports it */ }
+  check(
+    'restore over a live tree with unreadable entries is REFUSED (pre-restore-failed), not performed',
+    code === 'pre-restore-failed',
+    `code=${code}`,
+  );
+  check(
+    'the unreadable nested FILE survives with its content (no data loss)',
+    fs.existsSync(uf) && fs.readFileSync(uf, 'utf8') === 'container artifact\n',
+    `exists=${fs.existsSync(uf)}`,
+  );
+  check(
+    'the unreadable nested DIR survives in place with its content (not stranded in a staging dir)',
+    fs.existsSync(path.join(ud, 'in.txt')) && fs.readFileSync(path.join(ud, 'in.txt'), 'utf8') === 'locked\n',
+    `exists=${fs.existsSync(path.join(ud, 'in.txt'))}`,
+  );
+  check('the rest of the project is untouched (a.txt still v2)', fs.readFileSync(path.join(proj, 'a.txt'), 'utf8') === 'v2\n', fs.readFileSync(path.join(proj, 'a.txt'), 'utf8').trim());
+  const strays = fs.readdirSync(path.dirname(proj)).filter((n) => n.startsWith('.claude-station-restore-'));
+  check('no staging dir is left beside the project', strays.length === 0, JSON.stringify(strays));
+  check('no orphan pre-restore snapshot is left by the refused restore', snaps.list('p4c').length === before, `${before} -> ${snaps.list('p4c').length}`);
+
+  // Anti-overblock: once the entries are readable again the same restore succeeds.
+  let ok = false;
+  try { snaps.restore(p, target.id); ok = true; } catch (err) { console.log(`        (restore threw: ${(err as Error).message.slice(0, 160)})`); }
+  check('with everything readable the restore proceeds (no over-block)', ok && fs.readFileSync(path.join(proj, 'a.txt'), 'utf8') === 'v1\n', `ok=${ok}`);
+
+  // A readable-but-not-searchable dir holding a symlink degrades instead of failing create().
+  const proj2 = path.join(SCRATCH, 'p4c2');
+  fs.mkdirSync(path.join(proj2, 'half'), { recursive: true });
+  fs.writeFileSync(path.join(proj2, 'ok.txt'), 'ok\n');
+  fs.symlinkSync('ok.txt', path.join(proj2, 'half', 'link'));
+  fs.chmodSync(path.join(proj2, 'half'), 0o644);
+  let m2: snaps.SnapshotMeta | null = null;
+  try { m2 = snaps.create(makeProject('p4c2', proj2), { reason: 'manual', label: 'half' }).meta; } catch (err) { console.log(`        (create threw: ${(err as Error).message.slice(0, 160)})`); }
+  check(
+    'a 0644 (readable, not searchable) dir holding a symlink is skipped+recorded, create() succeeds',
+    m2 !== null && m2.unreadableSkipped.includes('half'),
+    JSON.stringify(m2?.unreadableSkipped ?? null),
+  );
+
+  // r3 (IV mx1azy46 finding 1): a refused restore AT THE KEEP LIMIT must not evict a snapshot.
+  const proj3 = path.join(SCRATCH, 'p4c4');
+  fs.mkdirSync(proj3, { recursive: true });
+  const p3 = makeProject('p4c4', proj3, 'direct', { snapshots: { enabled: true, keep: 2, exclude: [] } } as Partial<Project['settings']>);
+  fs.writeFileSync(path.join(proj3, 'f.txt'), '1\n');
+  const k1 = snaps.create(p3, { reason: 'manual', label: 'k1', dedupe: false }).meta;
+  fs.writeFileSync(path.join(proj3, 'f.txt'), '2\n');
+  // Restore the NEWER one: the target is protected from the prune, so the casualty
+  // would be the unprotected oldest (k1).
+  const k2 = snaps.create(p3, { reason: 'manual', label: 'k2', dedupe: false }).meta;
+  const idsBefore = snaps.list('p4c4').map((m) => m.id).sort();
+  const lk = path.join(proj3, 'locked.bin');
+  fs.writeFileSync(lk, 'x\n');
+  fs.chmodSync(lk, 0o000);
+  let code3: string | null = null;
+  void k1;
+  try { snaps.restore(p3, k2.id); } catch (err) { code3 = err instanceof snaps.SnapshotError ? err.code : 'other'; }
+  try { fs.chmodSync(lk, 0o644); } catch { /* reported below */ }
+  const idsAfter = snaps.list('p4c4').map((m) => m.id).sort();
+  check(
+    'a restore refused at the keep limit leaves EVERY existing snapshot in place (no prune casualty)',
+    code3 === 'pre-restore-failed' && JSON.stringify(idsBefore) === JSON.stringify(idsAfter) && fs.existsSync(lk),
+    `code=${code3}; ${idsBefore.length} -> ${idsAfter.length}`,
+  );
+
+  // r3 (IV mx1azy46 finding 2): an unreadable file inside a READ-ONLY (0555) dir degrades.
+  const proj4 = path.join(SCRATCH, 'p4c5');
+  fs.mkdirSync(path.join(proj4, 'ro'), { recursive: true });
+  fs.writeFileSync(path.join(proj4, 'ro', 'ok.txt'), 'ok\n');
+  fs.writeFileSync(path.join(proj4, 'ro', 'secret.bin'), 's\n');
+  fs.chmodSync(path.join(proj4, 'ro', 'secret.bin'), 0o000);
+  fs.chmodSync(path.join(proj4, 'ro'), 0o555);
+  let m4: snaps.SnapshotMeta | null = null;
+  try { m4 = snaps.create(makeProject('p4c5', proj4), { reason: 'manual', label: 'ro' }).meta; } catch (err) { console.log(`        (create threw: ${(err as Error).message.slice(0, 160)})`); }
+  const t4 = m4 ? snaps.snapshotTree('p4c5', m4.id) : '';
+  check(
+    'an unreadable file inside a read-only (0555) dir is skipped; its readable sibling is captured and the dir mode kept',
+    m4 !== null && m4.unreadableSkipped.includes('ro/secret.bin') && fs.existsSync(path.join(t4, 'ro', 'ok.txt')) &&
+      (fs.statSync(path.join(t4, 'ro')).mode & 0o777) === 0o555,
+    m4 ? JSON.stringify(m4.unreadableSkipped) : 'create failed',
+  );
+  fs.chmodSync(path.join(proj4, 'ro'), 0o755);
+  fs.chmodSync(path.join(proj4, 'ro', 'secret.bin'), 0o644);
+  if (t4 && fs.existsSync(path.join(t4, 'ro'))) fs.chmodSync(path.join(t4, 'ro'), 0o755);
+
+  // A DEDUPED partial session-start snapshot still warns that it is partial.
+  const errs: string[] = [];
+  const pp = makeProject('p4c3', proj2, 'container');
+  snaps.snapshotOnSessionStart(pp, 'cs-a', { onError: () => {} });
+  const r = snaps.snapshotOnSessionStart(pp, 'cs-b', { onError: (m) => errs.push(m) });
+  check(
+    'a deduped partial session-start snapshot still WARNS it is partial',
+    r.status === 'deduped' && errs.some((m) => /restore of this snapshot will not/i.test(m)),
+    `status=${r.status}; ${errs[0]?.slice(0, 120) ?? 'no warning'}`,
+  );
+  fs.chmodSync(path.join(proj2, 'half'), 0o755);
+}
+
 /* ============================================================ 5. HTTP API */
 
 let server: ChildProcess | null = null;
@@ -919,6 +1048,7 @@ async function main(): Promise<void> {
   await s3bRestoreAtKeepLimit();
   await s4Failures();
   await s4bUnreadable();
+  await s4cRestoreKeepsUnreadable();
   await s5Http();
   await s6Live();
 }

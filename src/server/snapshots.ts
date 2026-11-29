@@ -365,6 +365,11 @@ function planCopy(src: string, exclude: Set<string>): Plan {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(abs, { withFileTypes: true });
+      // A directory we can LIST but not SEARCH (mode 0644: r without x) yields
+      // names whose entries cannot be stat'ed or copied, so `cp -a` of its parent
+      // would fail the whole snapshot. It is just as unreadable — same branch
+      // (BUG-266 r2).
+      if (rel !== '') fs.accessSync(abs, fs.constants.X_OK);
     } catch (err) {
       // A directory we cannot read (permission) or that vanished mid-walk (a
       // race) is RECORDED and skipped, not silently dropped and not treated as
@@ -487,15 +492,10 @@ function cpReflink(sources: string[], destDir: string): void {
 
 /** Recreate a directory with the source's mode and timestamps. */
 function mirrorDir(srcDir: string, destDir: string): void {
-  const st = fs.statSync(srcDir);
+  // Created owner-writable; the source's mode is applied by runCopy AFTER the
+  // children are copied in — a read-only (0555) source dir mirrored first would
+  // make the copy of its own children fail (BUG-266 r3).
   fs.mkdirSync(destDir, { recursive: true });
-  try {
-    fs.chmodSync(destDir, st.mode & 0o7777);
-    fs.utimesSync(destDir, st.atime, st.mtime);
-  } catch {
-    // Best effort: a mode/timestamp we cannot set is not worth failing a
-    // snapshot over, and the contents (the point of the exercise) are intact.
-  }
 }
 
 /**
@@ -532,9 +532,12 @@ function runCopy(src: string, dest: string, plan: Plan, exclude: Set<string>): n
       cpReflink(batch.slice(i, i + MAX_CP_ARGS), absDest);
       invocations++;
     }
-    // Re-apply times: copying children into a directory bumps its mtime.
+    // Apply the source's mode and times now that the children are in: copying
+    // children into a directory bumps its mtime, and a read-only mode set
+    // earlier would have refused them.
     try {
       const st = fs.statSync(absSrc);
+      fs.chmodSync(absDest, st.mode & 0o7777);
       fs.utimesSync(absDest, st.atime, st.mtime);
     } catch {
       /* best effort, see mirrorDir */
@@ -824,6 +827,19 @@ export interface RestoreReport {
  * (the mount follows the inode, so the container would keep the pre-restore
  * tree) and would strand any process whose cwd is inside.
  */
+/** The refusal for a restore whose live tree holds entries this user cannot read (BUG-266). */
+function unreadableRefusal(skipped: string[]): SnapshotError {
+  const one = skipped.length === 1;
+  return new SnapshotError(
+    'pre-restore-failed',
+    `ABORTED: the project holds ${skipped.length} entr${one ? 'y' : 'ies'} this user cannot read, so the pre-restore ` +
+      `snapshot could not capture ${one ? 'it' : 'them'} and the restore would delete ${one ? 'it' : 'them'} for good. ` +
+      `The project was not changed. Make ${one ? 'it' : 'them'} readable (or move ${one ? 'it' : 'them'} out of the ` +
+      `project) and retry: ${skipped.slice(0, 10).join(', ')}${skipped.length > 10 ? `, +${skipped.length - 10} more` : ''}`,
+    null,
+  );
+}
+
 export function restore(project: Project, snapshotId: string, opts?: { forced?: boolean }): RestoreReport {
   const t0 = Date.now();
   const meta = get(project.id, snapshotId);
@@ -836,6 +852,13 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
   if (!fs.existsSync(hostPath) || !fs.statSync(hostPath).isDirectory()) {
     throw new SnapshotError('no-project-dir', `project path ${hostPath} is missing — refusing to restore into it`);
   }
+
+  // 0. Refuse up front if the live tree holds entries this user cannot read: the
+  //    undo point could not capture them, so the swap would destroy them. This
+  //    runs BEFORE the pre-restore create(), whose prune could otherwise evict an
+  //    older snapshot for a restore that is then refused (BUG-266 r3).
+  const livePlan = planCopy(hostPath, new Set(meta.exclusions));
+  if (livePlan.unreadableSkipped.length) throw unreadableRefusal(livePlan.unreadableSkipped);
 
   // 1. The undo point. `dedupe:false` so this is always an explicit entry the
   //    UI can point at, even if the state happens to match an earlier snapshot.
@@ -864,6 +887,13 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
       err instanceof SnapshotError ? err.detail : null,
     );
   }
+
+  // Backstop for a race (an entry turned unreadable between step 0 and here):
+  // the undo point is what makes deleting the swapped-out tree safe, so a partial
+  // one means refuse. The undo point is KEPT — it is an honest record of the
+  // current state, and removing it after its prune ran would net-lose a snapshot.
+  const preSkipped = pre.meta.unreadableSkipped ?? [];
+  if (preSkipped.length) throw unreadableRefusal(preSkipped);
 
   const exclude = new Set(meta.exclusions);
   const staging = path.join(path.dirname(hostPath), `.claude-station-restore-${snapshotId}-${crypto.randomBytes(3).toString('hex')}`);
@@ -1016,7 +1046,9 @@ export function snapshotOnSessionStart(
     );
     // A partial snapshot is NOT a failure, but the user must be told it is
     // partial: a restore of it will not contain these unreadable entries.
-    if (!r.deduped && unreadable.length) {
+    // Deduped too: reusing a partial snapshot makes THIS session's restore point
+    // partial just the same (BUG-266 r2).
+    if (unreadable.length) {
       hooks.onError?.(
         `snapshot ${r.meta.id} could not read ${unreadable.length} entr${unreadable.length === 1 ? 'y' : 'ies'} ` +
           `and captured the project WITHOUT ${unreadable.length === 1 ? 'it' : 'them'} — a restore of this snapshot will not ` +

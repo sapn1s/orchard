@@ -5,7 +5,7 @@
   "title": "Push gate scans the working tree, not the objects git transmits",
   "summary": "The agent push gate scans the working tree and the staged index and treats that as what the push publishes. But git transmits commit objects and blobs addressed by content, including path names. Three secrets slip past: one living only in a file name, one inside a .png blob bytes, and one committed then deleted but still in history.",
   "impact_if_we_wait": "A granted agent can publish a secret to a remote while the push gate returns a clean PASS, so the gate core promise is unmet. Allowlist curation unblocks benign old hits but closes none of the three holes.",
-  "current_need": "Clean-room IV of r10 (1 IV, non-renewable; on a careless-reachable break ship stdin-sha-only). Blocks push of 433c323.",
+  "current_need": "Orchestrator call: authorise one IV re-run of r10 with the confined --run (no code change); blocks push of 433c323",
   "severity": "high",
   "area": "leak-gate / git-grant / push",
   "reported": "2026-10-07",
@@ -293,6 +293,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r9 rename/copy fix HOLDS (fixer 15/0). New REACHABLE path: stale origin tracking refs subtracted after remote set-url to a fresh remote, so prior history lands unjudged. Two-break on the publish-coverage property: design review. Cross-provider owed."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "bfbbbaa6-0d31-46c7-8bae-b7e2dbdaf9fa",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T10:02:59.952Z",
+      "author": "drain-r3-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r10 IV mx1o2plh-cf549f11: BROKEN only on the run instruction (suite run bare, not under confined-run: exit 2, 0 checks); verifier: no gate flaw shown, suite 19/0 confined, shallow-dest attack survived. Most attacks untested. Cross-provider owed."
     }
   ],
   "verification_class": "arch",
@@ -606,3 +620,29 @@ worth its risk.
   - An upstream that is a LOCAL branch (remote ".") now gives a preflight error instead of a full scan.
 
   regressed-from: ARCH-023 r2 (the refs/remotes subtraction introduced there; IV 852f687e). Bucket: SECURITY (publish coverage), so a clean-room IV follows (anthropic, same-provider; cross-provider owed).
+
+### 2026-11-29 — drain-r3-lane
+- **Verification recorded:** dispatch anthropic run bfbbbaa6-0d31-46c7-8bae-b7e2dbdaf9fa — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r10 IV mx1o2plh-cf549f11: BROKEN only on the run instruction (suite run bare, not under confined-run: exit 2, 0 checks); verifier: no gate flaw shown, suite 19/0 confined, shallow-dest attack survived. Most attacks untested. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — drain-r3-lane
+- **r10 IV BROKEN (run instruction) — parked:** r10 IV BROKEN, the one IV is spent, PARKED for an orchestrator call. IV mx1o2plh-cf549f11 (anthropic run bfbbbaa6, same-provider; cross-provider owed), range 2f1113b.
+
+  The only finding is REACHABLE but procedural: the lane's --run gave `node scripts/verify-arch-023-r10.mjs` without the confined wrapper. In the room the host git shim refuses scratch git init, so that command exits 2 with 0 checks. The same suite passes 19/0 under scripts/confined-run.mjs in the room (run cac05d80d87b). The verifier states that no defect in the gate's push-range logic was shown. Its one completed gate attack, a shallow destination advertising a tip without its history plus a tag on an older secret commit, SURVIVED: git sent nothing and the remote rejected.
+
+  The verifier did NOT test, because the budget went on the environment:
+  - a shallow local clone pushing to a fresh destination;
+  - push --mirror/--all/--tags;
+  - deletions mixed with updates;
+  - multi-group child runs;
+  - force pushes;
+  - the ls-remote timeout path;
+  - real network/ssh destinations;
+  - the preflight when branch.<b>.pushRemote differs from the upstream's remote (a pre-existing preflight scope gap: it checks the upstream's push locations).
+
+  The review's fallback ("on a careless-reachable break drop the ls-remote source") does not apply: the break is in the lane's run instruction, not in the design.
+
+  Options:
+  - (A) authorise ONE re-run of the IV with `--run "node scripts/confined-run.mjs -- node scripts/verify-arch-023-r10.mjs"`, no code change. Recommended.
+  - (B) treat this IV as the spent budget and ship stdin-sha-only. Not indicated by any finding, and it over-scans new-branch pushes.
+
+  The suite header already says to run it confined. Add a fix later: the probe's exit-2 message could name confined-run.mjs directly.

@@ -81,11 +81,11 @@ function recLine(decision, options) {
  * pipeline the form uses; null in the compact/read-only surface, where no writes
  * are allowed and the composer is omitted.
  */
-function renderAnswered(decision, a, onSubmit) {
+function renderAnswered(decision, a, onSubmit, onOpenChat = null) {
   const box = el('div', { class: 'dc-answered' });
   const verb = a.kind === 'question' ? 'asked a question'
     : a.kind === 'counter' ? 'countered'
-    : `answered${a.chose ? ` ${a.chose.key}` : ''}`;
+    : `answered${a.chose ? ` ${a.chose.key}` : ''}${a.chat_ref ? ' in chat' : ''}`;
   const tail = a.kind === 'decision'
     ? (a.awaiting ? 'awaiting an agent' : 'an agent has since acted')
     : 'waiting on the agent';
@@ -102,7 +102,20 @@ function renderAnswered(decision, a, onSubmit) {
   }
   // The answer note is free text the user wrote — render its emphasis too, so a
   // `**word**` reads the same here as anywhere else (the user's `**` complaint).
-  if (a.note) box.append(inlineInto(el('div', { class: 'dc-note-ro' }), a.note));
+  if (a.note && !a.chat_ref) box.append(inlineInto(el('div', { class: 'dc-note-ro' }), a.note));
+  // FEAT-218 — an answer the user STATED IN CHAT: say so, quote their words, and link
+  // to the very message (session → scroll → the span highlighted). The words are the
+  // server-checked ledger clause, rendered as plain text (never markup).
+  if (a.chat_ref) {
+    const r = a.chat_ref;
+    const link = el('button', { type: 'button', class: 'dc-chat-link', title: 'Open the message in its session' },
+      el('span', { class: 'dc-chat-q', text: `“${r.clause || r.span}”` }),
+      el('span', { class: 'dc-chat-go', text: 'open the message →' }));
+    if (onOpenChat) link.addEventListener('click', () => onOpenChat(r));
+    else link.disabled = true;
+    box.append(el('div', { class: 'dc-chat' },
+      el('span', { class: 'dc-chat-k', text: 'You said it in chat' }), link));
+  }
 
   // Follow-ups already on the record, each its own dated appended note.
   const followups = Array.isArray(a.followups) ? a.followups.filter((f) => f && f.note) : [];
@@ -256,7 +269,7 @@ function renderFollowupForm(decision, onSubmit) {
  * @param {object?}  o.answered  server TicketAnswerState, or null when unanswered
  * @param {Function} o.onSubmit  (reply, ui) => void; reply = { kind, question, chose, note }
  */
-export function createDecideCard({ decision, rich = null, answered, onSubmit, ticketId = null, delegations = null, onDelegate = null, onRevoke = null }) {
+export function createDecideCard({ decision, rich = null, answered, onSubmit, ticketId = null, delegations = null, onDelegate = null, onRevoke = null, onOpenChat = null }) {
   // The rich record is authoritative about the options when it exists: it carries
   // the same option keys plus the comparison fields the prose parse cannot see.
   const richOpts = rich && Array.isArray(rich.options) && rich.options.length ? rich.options : null;
@@ -300,7 +313,10 @@ export function createDecideCard({ decision, rich = null, answered, onSubmit, ti
   // follow-up rides the SAME onSubmit pipeline as the form.
   // (No recommendation echo here: the question now is "what did I answer", and a
   // "Recommends B" beside "You answered C" reads as an argument, not a record.)
-  if (answered && !adopted) { card.append(renderAnswered(decision, answered, onSubmit)); return { node: card }; }
+  // FEAT-218 — a CHAT answer is yours too, but recorded from your words by an agent:
+  // the card keeps the answer form under "Reopen", so changing it is one click away.
+  const chatAnswered = !!answered && !adopted && !!answered.chat_ref && answered.kind === 'decision';
+  if (answered && !adopted && !chatAnswered) { card.append(renderAnswered(decision, answered, onSubmit)); return { node: card }; }
 
   // The form below goes into `host`: the card itself, or — under an adoption — the
   // Override fold, so the user can answer over the agent's adoption.
@@ -310,6 +326,14 @@ export function createDecideCard({ decision, rich = null, answered, onSubmit, ti
     if (!onSubmit) return { node: card };
     const ov = el('details', { class: 'dc-override' });
     ov.append(el('summary', { text: 'Override — answer it yourself' }));
+    card.append(ov);
+    host = ov;
+  }
+  if (chatAnswered) {
+    card.append(renderAnswered(decision, answered, onSubmit, onOpenChat));
+    if (!onSubmit) return { node: card };
+    const ov = el('details', { class: 'dc-override dc-reopen' });
+    ov.append(el('summary', { text: 'Reopen — answer it on the card instead' }));
     card.append(ov);
     host = ov;
   }

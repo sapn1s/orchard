@@ -7030,3 +7030,16 @@ a.digest-ref-link:hover {
     .tray { margin-top: 0; flex: none; }
   }
 }
+
+/* FEAT-218 — a decision the user stated in chat: their words, linked to the message. */
+.dc-chat { display: grid; gap: 4px; }
+.dc-chat-k { font: 600 10.5px var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); }
+.dc-chat-link { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; text-align: left; width: 100%;
+  font: 12px/1.5 var(--sans); color: var(--ink-2); background: transparent; cursor: pointer;
+  border: 0; border-left: 2px solid var(--hair); border-radius: 0; padding: 2px 0 2px 9px; }
+.dc-chat-link:hover:not(:disabled) { border-left-color: var(--ink-3); background: var(--sunken); }
+.dc-chat-link:focus-visible { outline: 2px solid var(--ink-3); outline-offset: 2px; }
+.dc-chat-link:disabled { cursor: default; }
+.dc-chat-q { color: var(--ink); font-style: italic; overflow-wrap: anywhere; }
+.dc-chat-go { font: 600 11px var(--sans); color: var(--ink-3); white-space: nowrap; }
+.chat-ref-mark { background: color-mix(in srgb, var(--warn) 28%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }

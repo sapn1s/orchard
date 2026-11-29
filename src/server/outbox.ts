@@ -66,6 +66,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dataDir } from '../lib/paths.ts';
+import { appendChatLedger } from '../../scripts/lib/chat-ledger.mjs'; // FEAT-218
 import { isWriter, holdsLock, onWriterLost, writerDataDir } from './lanes.ts';
 import { attachmentManifest, type AttachmentRef } from './attachments.ts';
 import type { SenderTag } from './events.ts';
@@ -144,6 +145,11 @@ export interface OutboxRow {
    * edited words are a new message. Absent on legacy rows and on rows typed straight into the queue.
    */
   uuid?: string;
+  /**
+   * FEAT-218 — the SERVER composed this row's text (a decision-answer relay, an access request): made with no
+   * sender. Kept through an edit (which re-stamps `from`), so such a row never enters the chat ledger as typed.
+   */
+  serverComposed?: true;
 }
 
 export interface OutboxHold { kind: string; text: string; drain?: unknown }
@@ -801,7 +807,7 @@ export function createOutboxRow(sid: string, req: CreateRequest): { row: OutboxR
     sizeAtSend: null,
     resume: bindResume(req.resume),
     payload,
-    ...(req.from ? { from: req.from } : {}),
+    ...(req.from ? { from: req.from } : { serverComposed: true as const }), // FEAT-218 — no sender = server-composed
     ...(msgUuid ? { uuid: msgUuid } : {}),
   };
   append(box, [row]);
@@ -1337,6 +1343,11 @@ async function pump(sid: string): Promise<void> {
       const from: SenderTag | undefined = !froms.length ? undefined
         : ids.size === 1 && froms.length === batch.length ? froms[0]
           : { id: 'mixed', label: [...new Set(froms.map((f) => f.label))].join(' + ') };
+      // FEAT-218 — each row a client queued is the user's message: the chat ledger records it under the
+      // delivered identity. Never a start row (its text may be a handoff seed) nor a server-composed one.
+      // FEAT-218 r6: `at` = when the user QUEUED the row (createdAt), not delivery time, so a
+      // decision changed while it waited makes it stale (an edit is later, so this errs to refusal).
+      if (!start && out.uuid) for (const r of batch) if (r.from && !r.serverComposed) { try { appendChatLedger(dataDir(), { session: sid, uuid: out.uuid, text: r.text, via: 'queued', at: new Date(r.createdAt).toISOString() }); } catch (err) { console.error(`[orchard] FEAT-218: chat ledger append failed: ${(err as Error).message}`); } }
       try { wiring.announce(sid, { t: 'outbox-turn', sessionId: sid, text: prompt, ids: batch.map((r) => r.id), ...(out.uuid ? { uuid: out.uuid } : {}), ...(head.attachments ? { attachments: head.attachments } : {}), ...(from ? { from } : {}) }); } catch { /* a tab that misses it reads the transcript */ }
     }
   } finally {

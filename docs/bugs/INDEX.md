@@ -541,6 +541,7 @@ FE = frontend (app.js / drawer.js), serialized with each other. SV = server.
 | BUG-318 | restore fails on read-only directories and reports a finished swap as failed | (uncommitted) |
 | FEAT-191 | Pilot per-ticket branches: agents commit on own branch, land to main | (uncommitted) |
 | BUG-307 | A verdict claims cross-provider review when OpenAI quota is spent | (uncommitted) |
+| FEAT-218 | Record a decision you stated in chat without clicking the card | (uncommitted) |
 
 ## Shipped earlier (pre-tracker)
 Routing, search, recency, memories, OOM, git, sidebar attention, diff chips,

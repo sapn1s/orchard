@@ -116,6 +116,7 @@ import type { BranchBinding } from './branch-binding-store.ts';
  */
 
 import { dataDir, projectRoot } from '../lib/paths.ts';
+import { appendChatLedger } from '../../scripts/lib/chat-ledger.mjs'; // FEAT-218 — the user's submitted messages
 import { approvalDeadlineConfig, expiryMessage, retryRefusalMessage, requestKey, inputSummary, fmtMinutes } from './approval-deadline.ts';
 import { recordIncident } from './lane-incidents.ts';
 import { createTurnTracker, isTurnDeclaration, isDeclarable, DEFAULT_QUIET_MS, LEGACY_BROKER_TRACKER_OPTS, type TurnTracker, type TurnDeclaration } from './turn-state.mjs';
@@ -862,6 +863,8 @@ export class AgentSession {
   #firstPromptHooks: StartOptions['firstPromptHooks'] | null;
   /** FEAT-197 r3 — the first turn's sender, recorded once at the first init (see StartOptions.firstFrom). */
   #firstFrom: SenderTag | null = null;
+  /** FEAT-218 — a prompt-bearing RESUME's first message, as the user typed it (no briefing), for the chat ledger at init. */
+  #ledgerFirst: string | null = null;
   /** FEAT-197 r3 — a fork copies its parent's captions once, at its first init. */
   #forkTagsPending = false;
 
@@ -2134,6 +2137,8 @@ export class AgentSession {
     const firstUuid = opts.adopt ? undefined : this.#resolveSendUuid(opts.firstUuid);
     this.firstUuid = firstUuid ?? null;
     this.#firstFrom = opts.adopt ? null : (opts.firstFrom ?? null); // FEAT-197 r3
+    // FEAT-218 — only a resume/fork a client sent: a NEW session's first prompt may be a handoff seed (never ledgered).
+    this.#ledgerFirst = !opts.adopt && opts.firstFrom && opts.resumeSessionId && !opts.continuedFrom && typeof opts.firstPrompt === 'string' && opts.firstPrompt.trim() ? opts.firstPrompt : null;
     this.#forkTagsPending = !opts.adopt && !!this.#forkFrom;
 
     /*
@@ -6351,6 +6356,11 @@ export class AgentSession {
           const from = this.#firstFrom;
           this.#firstFrom = null;
           recordSenderTag(this.sdkSessionId, this.firstUuid, from);
+          if (this.#ledgerFirst) {
+            const text = this.#ledgerFirst;
+            this.#ledgerFirst = null;
+            try { appendChatLedger(dataDir(), { session: this.sdkSessionId, uuid: this.firstUuid, text, via: 'resume' }); } catch (err) { console.error(`[orchard] FEAT-218: chat ledger append failed: ${(err as Error).message}`); }
+          }
         }
         // FEAT-197 r3 — a fork's copied history keeps its message uuids under the new id, so its captions come
         // along. After the first turn's own tag: first write wins, so a parent tag can never re-attribute it.

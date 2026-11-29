@@ -78,3 +78,6 @@ The fix touches the websocket start/send path and session creation (session life
 
 ### 2026-10-14 — agent
 - **Filed:** through the board tool; the record was validated before it was written.
+
+### 2026-11-29 — worker (FEAT-218 plan r1)
+- **Note:** FEAT-218 (answer a Decide card from a chat quote) depends on this and is blocked on it. New evidence (2026-11-29, FEAT-218 Activity log) widens the invariant beyond the websocket: (a) any agent-spawned `claude -p` session (dispatch.mjs, independent-verify) stores the agent-written prompt as a type:user sdk-cli turn that closure-contract's isTypedByUser accepts; (b) an agent can append a user-shaped line to a transcript (same uid). So the fix cannot be a transcript filter: it needs a server-side, caller-stamped record of what the user typed. The same reasoning applies to FEAT-215's contract word check, which is advisory.

@@ -1,0 +1,90 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "FEAT-218",
+  "enrolled_at": "2026-11-29T05:53:43.016Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "FEAT-218",
+    "origin": "user",
+    "user_words": [
+      "should be changed effective immediate as well, i assume the reason its this way so llm doesnt accidentally make decision on its own,  but if ux wise if i have made decisioon it should be doable without needing manual input more",
+      "or better yet make the msgs have such link sthat  agent can make a reference instead which then can be clicked > brings to session > scrolls to specific text"
+    ],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "A decision the user stated in chat lands on the board with no manual input from them, and an agent cannot fabricate one.",
+        "source": "derived"
+      },
+      {
+        "id": "C2",
+        "text": "The answer's provenance is a clickable reference that opens the session, scrolls to the message and highlights the quoted text.",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "adversarial",
+    "source": {
+      "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+      "message": "d16b8f42-77d2-4314-88a2-b0c7a36b7376",
+      "words": "checked"
+    },
+    "declared_by": "worker (FEAT-218 plan r1)",
+    "declared_at": "2026-11-29T05:54:04.329Z",
+    "hash": "b7f58ccf637065379213087d1a3dee27c157f63c7c849df86660475b41665e57"
+  },
+  "history": [
+    {
+      "schema": "orchard-closure-contract/1",
+      "ticket": "FEAT-218",
+      "origin": "user",
+      "user_words": [
+        "should be changed effective immediate as well, i assume the reason its this way so llm doesnt accidentally make decision on its own,  but if ux wise if i have made decisioon it should be doable without needing manual input more"
+      ],
+      "acceptance": [
+        {
+          "id": "C1",
+          "text": "A decision the user stated in chat lands on the board with no manual input from them, and an agent cannot fabricate one.",
+          "source": "derived"
+        }
+      ],
+      "threat_model": "adversarial",
+      "source": {
+        "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+        "message": "d16b8f42-77d2-4314-88a2-b0c7a36b7376",
+        "words": "checked"
+      },
+      "declared_by": "worker (FEAT-218 plan r1)",
+      "declared_at": "2026-11-29T05:53:43.016Z",
+      "hash": "b910af798d3c87bc804fe8b8f672f013bdb756229db1aa3ca631d2d081e188fc",
+      "superseded_at": "2026-11-29T05:53:44.229Z",
+      "why": "user amendment"
+    },
+    {
+      "schema": "orchard-closure-contract/1",
+      "ticket": "FEAT-218",
+      "origin": "user",
+      "user_words": [
+        "or better yet make the msgs have such link sthat  agent can make a reference instead which then can be clicked > brings to session > scrolls to specific text"
+      ],
+      "acceptance": [
+        {
+          "id": "C1",
+          "text": "The answer's provenance is a clickable reference that opens the session, scrolls to the message and highlights the quoted text.",
+          "source": "derived"
+        }
+      ],
+      "threat_model": "adversarial",
+      "source": {
+        "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+        "message": "23264748-26be-4e81-b523-3764e5ff0ad2",
+        "words": "checked"
+      },
+      "declared_by": "worker (FEAT-218 plan r1)",
+      "declared_at": "2026-11-29T05:53:44.229Z",
+      "hash": "b44ae97a1a72f37ff9c9f38b3e6f8bfb8ef7605ef44b9cc8492766a53225e2bc",
+      "superseded_at": "2026-11-29T05:54:04.329Z",
+      "why": "user amendment: restate the original request alongside the amendment (the first amend replaced it)"
+    }
+  ],
+  "seal": "cd2f86dcbe46797a0300358a30ee1ed8563bcb78d3309612342e62d0b0eeb1d2"
+}

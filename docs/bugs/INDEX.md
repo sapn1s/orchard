@@ -203,7 +203,6 @@ Owner: 🤖 = subagent in flight · 👤 = needs you · — = queued/unassigned.
 | FEAT-211 | Session search needs a from:me / from:ai author filter | — | OPEN Typing from:me <word> (or from:ai <word>) returns only sessions where that author's messages contain the word; typing from: offers me/ai as an autocomplete pick. Plain search is unchanged; from:me counts only human-typed text. If we wait: Search is how the user recovers old sessions; the keyword they remember typing is drowned by assistant text, so the right session stays unfindable. | med |
 | BUG-316 | restore destroys a live nested excluded directory | — | OPEN Design how restore keeps live nested excluded dirs: carry them into the restored tree, or refuse. Today the swap moves them to staging and deletes them. If we wait: A user restoring a monorepo project loses nested dependency or build dirs with no warning; they are recreatable but the report claims nothing was lost. | high |
 | BUG-317 | restore can prune its own undo point, then delete the live tree | — | OPEN Reproduce with keep=1 and a future-dated target, then make create() never prune its own new id and make restore assert the undo tree exists and is complete right before it deletes the old tree. If we wait: After a clock step-back, a restore can destroy the live project state with no undo point left. Rare (needs a clock regression), but the loss is total and silent. | high |
-| BUG-302 | A message sent on reconnect is delivered and queued again | — | IN-VERIFICATION Make delivery idempotent by message identity: the outbox must never hand over a message whose identity is already in the session, whatever client path queued it, and the reattach ack must say the prompt was delivered. If we wait: Every send from a tab that had lost its socket can reach the model twice, the second copy captioned as queued. It is most frequent on a phone, whose socket drops whenever the screen sleeps. The model answers the same message twice and the user's turn is spent. | high |
 
 FE = frontend (app.js / drawer.js), serialized with each other. SV = server.
 
@@ -542,6 +541,7 @@ FE = frontend (app.js / drawer.js), serialized with each other. SV = server.
 | FEAT-215 | Close tickets on the user's request, not on any verifier finding | (uncommitted) |
 | FEAT-217 | Cap agent work in a memory-bounded systemd slice | (uncommitted) |
 | BUG-313 | Permission-skip mode unreadable and unchangeable from a second device (BUG-293 approach B) | (uncommitted) |
+| BUG-302 | A message sent on reconnect is delivered and queued again | (uncommitted) |
 
 ## Shipped earlier (pre-tracker)
 Routing, search, recency, memories, OOM, git, sidebar attention, diff chips,

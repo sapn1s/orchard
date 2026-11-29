@@ -241,7 +241,7 @@ async function openWs() {
           const ack = sl.find((f) => f.t === 'ack' && f.of === 'start');
           if (ack) return ack;
           if (sl.find((f) => f.t === 'error' && f.code === 'runtime-check-pending')) { from = frames.length; break; }
-          const fatal = sl.find((f) => f.t === 'error' && f.code !== 'runtime-check-pending');
+          const fatal = sl.find((f) => f.t === 'error' && f.code !== 'runtime-check-pending' && !f.advisory && f.fatal !== false); // an advisory (e.g. memory-unify) is not a refusal
           if (fatal) throw new Error(`start refused: ${JSON.stringify(fatal)}`);
           await sleep(100);
         }
@@ -528,6 +528,28 @@ async function main() {
     check('L5: an edited queued row (new words, old identity dropped) is delivered exactly once; the old words are not sent again',
       dE.length === 1 && deliveries(s1, tokX).length === 1,
       { editOk: !!edited && !edited.error, editedDeliveries: dE.length, originalDeliveries: deliveries(s1, tokX).length });
+    // r3 (IV run c9c9dee3, REACHABLE): a QUEUED-only send (never delivered) is edited; a replay of the PRE-EDIT send
+    // under a fresh nonce (another tab, a requeue) must fold into the edited row — never re-create the words the
+    // user edited away, which the identity chokepoint cannot catch because the session does not hold them.
+    const longR = `L5RLONG${Date.now().toString(36)}`;
+    await typeEnter(page1, `QUIET_THEN_REPLY:${longR};QUIET:6000 long turn`);
+    await sleep(1200);
+    const tokQ = `L5Q${Date.now().toString(36)}`, uuidQ = crypto.randomUUID();
+    const q = await post({ nonce: `n-${crypto.randomUUID()}`, text: `${tokQ} the words before the edit`, uuid: uuidQ });
+    const tokR = `L5REDIT${Date.now().toString(36)}`;
+    const editR = await (await fetch(`http://127.0.0.1:${serverPort}/api/outbox/edit`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: s1, id: q?.row?.id, text: `${tokR} the words after the edit` }),
+    })).json().catch(() => null);
+    const replay = await post({ nonce: `n-${crypto.randomUUID()}`, text: `${tokQ} the words before the edit`, uuid: uuidQ });
+    const dR = await settle(s1, tokR, { ms: 40000, settleMs: 4000 });
+    const dQ = deliveries(s1, tokQ);
+    check('L5r3: PRECONDITION the pre-edit send was queued (not delivered) and the edit was accepted',
+      q?.created === true && q?.row?.state === 'queued' && !!editR && !editR.error, { created: q?.created, state: q?.row?.state, edit: editR?.error ?? 'ok' });
+    check('L5r3: a replay of the pre-edit identity under a fresh nonce is the EDITED row, not a new one',
+      replay?.created === false && replay?.row?.id === q?.row?.id, { replayCreated: replay?.created, replayRow: replay?.row?.id, editedRow: q?.row?.id });
+    check('L5r3: the edited words are delivered once and the words edited away are never sent',
+      dR.length === 1 && dQ.length === 0, { editedDeliveries: dR.length, preEditDeliveries: dQ.length });
   }
 
   if (legs.includes('L6')) {

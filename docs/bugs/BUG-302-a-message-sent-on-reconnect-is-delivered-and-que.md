@@ -11,7 +11,7 @@
   "reported": "2026-11-20",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "in_verification",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -76,6 +76,21 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "IV mx1feywm on committed bytes: editOutboxRow strips the row uuid, so a later create with the same uuid under a fresh nonce makes a 2nd row and both edited and original text deliver. Reach depends on a client fresh-nonce requeue (not traced). Cross-provider owed."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "75452630-f6fa-417c-9f87-50036535e027",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:19:49.386Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "0fcc46f52e9cde997b18d5f0c06f60d35a84210ebd5ae384627eae51cd1e73d7",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
     }
   ],
   "verification_class": "fix",
@@ -134,3 +149,19 @@ The user's guess: maybe the same tab open on two devices.
 
 ### 2026-11-29 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic run c9c9dee3-960d-48b9-9b2a-a3d83d41c78c — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1feywm on committed bytes: editOutboxRow strips the row uuid, so a later create with the same uuid under a fresh nonce makes a 2nd row and both edited and original text deliver. Reach depends on a client fresh-nonce requeue (not traced). Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 75452630-f6fa-417c-9f87-50036535e027 — VERDICT: HOLDS — mixed-state candidate 0fcc46f52e9c — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain finish-10, r3)
+- **Fix (r3):** closes IV run c9c9dee3. `editOutboxRow` dropped the row's message uuid, so a replay of the PRE-EDIT send under a fresh nonce (another tab, a requeue) made a second row. For a queued-only send this delivered the words the user had edited away. The holds-message chokepoint cannot catch that case, because the session never held them.
+  - In `src/server/outbox.ts`, an edit now records the old identity in `row.retiredUuids`.
+  - The one-row-per-identity check in `createOutboxRow` also matches retired identities and returns the edited row.
+- **Test:** `scripts/verify-bug-302-double-delivery.mjs` gained leg L5r3: queue a send, edit it, replay the pre-edit identity, then check the edited row comes back and the pre-edit words are delivered 0 times. Full suite **25/25** on the fixed tree.
+  - Harness fix in the same file: a `fatal:false, advisory:true` error frame (the memory-unify ENOENT) is no longer read as a start refusal. It had failed L6 once as a flake; L6 alone passed 5/5.
+- **Must-FAIL:** on a HEAD export, `--only=L5` fails 2 of the 3 L5r3 checks. The replay created a new row and delivered `{editedDeliveries:1, preEditDeliveries:1}`.
+- **IV:** mx2a43x1-d11e1b93, run 75452630, **HOLDS** (same-provider; OpenAI quota exhausted). Adversarial: edit-replay across restart and compaction. Not tested by the IV:
+  - browser client replay paths;
+  - discard-then-replay of a retired identity (folds into the discarded row, which is not sent);
+  - a two-process race.
+- **Risk bucket:** data-loss / delivery. A cross-provider verify is owed.

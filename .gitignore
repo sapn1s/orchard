@@ -106,3 +106,8 @@ docs/bugs/.scratch-*.md
 # class as scripts/experiments/corpus/ above. The scorer/replay harness in
 # scripts/eval/ carries no transcript data and stays tracked.
 docs/evals/
+
+# Drain 2026-11-29: a lane's right-rail survey note quotes the user verbatim and
+# embeds absolute home paths and live board counts of the operator's own projects
+# — never publish. Ignored by exact name: the other docs/analysis/ notes are tracked.
+docs/analysis/right-rail-calm-survey.md

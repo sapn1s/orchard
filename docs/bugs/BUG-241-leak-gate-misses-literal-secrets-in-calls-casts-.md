@@ -148,3 +148,6 @@ New detection here is bought with more false positives: call-argument / concaten
 
 ### 2026-10-07 — agent
 - **Filed:** through the board tool; the record was validated before it was written.
+
+### 2026-10-30 — worker (FEAT-182 finding r1, cross-link note)
+- **CodeRabbit review suggested a maintained secret scanner (gitleaks) as a SECOND layer under the leak-gate.** Rationale and evidence: BUG-236 (five rounds closing a broad false-positive surface) and this ticket (literal secrets missed in calls/casts/subscripts/multi-line/14-char forms) are the two sides of the same hand-rolled-matcher cost — the gate oscillates between over-flagging benign code and under-catching real credential shapes, and each shape is chased one round at a time. A mature rules-maintained scanner (gitleaks) run ALONGSIDE (not replacing) the leak-gate would add recall for the credential family this ticket enumerates without us re-deriving every regex, while the existing gate keeps its project-specific allowlist/waiver semantics. Recorded as a note only — nothing installed, no dependency added, no decision made here; raise as its own FEAT if pursued.

@@ -1,0 +1,82 @@
+BUG-289 round 3 — bound the Docker sandbox store BY SIZE (bytes + free-space floor),
+never by age; run the bound AFTER work and on `up`; harden `down --purge`.
+
+Files under review:
+  scripts/lib/docker-sandbox.mjs   (pruneSandboxToCap, pinnedDocker, cap/floor env,
+                                    sandboxDataRoot base-mode resolve, sensitiveStoreMatch,
+                                    mountTargetOf)
+  scripts/docker-sandbox.mjs        (up / prune verb / down --purge wiring, storeFreeBytesFn)
+  scripts/lib/confined-run.mjs      (after-work cap-prune hook)
+  scripts/verify-bug-289-cap-prune.mjs (the proof harness)
+
+BACKGROUND: round 1/2 added a data-root relocation + an AGE-based prune (7 days) on `up`.
+An OpenAI consult refuted "HDD + 7-day prune": a 7-day age prune cannot constrain one busy
+day's growth; summed image size overcounts shared layers; prune must run after work, not only
+on `up`; the image `until` filter is CREATION age so it can reap an image a queued job needs;
+`down --purge` was under-guarded. Decision: keep the store on the SSD but BOUNDED by bytes +
+a host free-space floor. This round implements that.
+
+CONTRACT the change must satisfy:
+
+1. SIZE-WATERMARK prune (pruneSandboxToCap), sandbox-ONLY:
+   a. Bounds the store by BYTES: image layers measured as LayersSize (dedup), NOT the sum of
+      per-image Size (which overcounts shared layers ~10x), PLUS build cache. Cap default 40 GB,
+      configurable via ORCHARD_DOCKER_SANDBOX_CAP_GB. A host free-space FLOOR (default 50 GB,
+      ORCHARD_DOCKER_SANDBOX_FLOOR_GB) on the store's filesystem is a second watermark.
+   b. Evicts UNUSED images LEAST-RECENTLY-TAGGED/USED first (Metadata.LastTagTime, else Created
+      — NOT creation age as the sole key), until store <= cap AND free >= floor.
+   c. NEVER removes: an image used by any container running OR stopped (ImageID/Image); an image
+      tagged/used within a recency window (default 10 min — the pending-job window the in-use
+      check cannot see, since a just-built image may have no container yet); anything while
+      another daemon-lock holder runs.
+   d. SAME isolation guard (checkIsolatedDocker), SAME daemon lock (acquireDaemonLock), and SAME
+      pinned-connection id re-check as `reset`/`prune`: connect once (pinnedDocker), GET /info and
+      prove info.ID === the guard's targetId on that connection, issue every delete over that one
+      socket. A cheap UNLOCKED precheck measures first and takes the lock + deletes ONLY when over
+      budget (so it never serialises work that is already under budget).
+   e. A free-space measurement error must surface as Infinity, never 0 (the floor must fail safe
+      toward KEEPING images, not deleting on a bad reading).
+
+2. RUN AFTER WORK + on `up`:
+   - confined-run calls it after each run (the reaper path), best-effort, never failing the run.
+   - `up` runs it after preload. Both keep the lock/isolation/pinned-id guarantees of (1d).
+   - the `prune` verb defaults to the cap-prune; `--days N` still runs the legacy age prune.
+
+3. `prune --days` input: an EMPTY / MISSING / non-numeric / negative --days must be REFUSED with
+   an error (exit 64) — it must NEVER coerce to 0 (Number('')===0), which would prune everything.
+
+4. DATA-ROOT resolver (carried from round 2, plus round-3 additions):
+   a. BASE mode resolves the base with resolveDataPath (kernel realpath: symlinks incl. dangling,
+      and `..`) BEFORE path.join, so `<base>/lnk/..` behaves EXACTLY as in explicit mode (path.join
+      collapses `..` lexically, which mis-grades a base whose symlink crosses filesystems).
+   b. ROOT guard by INODE IDENTITY: the resolved store dir is refused if it IS /var/lib/docker or /
+      by device+inode (a bind mount / hardlink can carry the dedicated basename yet BE the host
+      data-root) — lstat identity, not just basename. (sensitiveStoreMatch.)
+   c. Still fail-closed on the ext4/xfs/btrfs allowlist; undetectable fs refused; relative refused;
+      dedicated dirname 'orchard-docker-sandbox' required; base mode falls back SAFELY to the volume.
+
+5. `down --purge` hardening:
+   a. Requires the daemon lock (lockSandbox) AND no containers RUNNING inside the sandbox daemon
+      (checked over a pinned, id-re-checked connection) — refuses rather than destroy in-flight work.
+   b. When the volume is bind-backed to a custom data-root, asserts that dir is on a REAL separate
+      mount (findmnt target != '/' and present) BEFORE and AFTER the volume removal — an fs-type
+      allowlist alone does not prove the intended disk is mounted (an unmounted mountpoint is an
+      empty dir on /).
+
+6. No path lets a sandbox command reach the HOST daemon.
+
+ATTACKS the change must withstand:
+ - DOCKER_HOST unset or pointing at the host socket → cap-prune/down refuse (isolation).
+ - the socket swapped after the isolation check → the pinned connection + info.ID re-check catch it.
+ - the daemon lock held by another holder → cap-prune WAITS then refuses (exit 3), deleting nothing.
+ - prune --days "" / abc / -1 / (missing) → refused, nothing pruned.
+ - a crafted base with `..` after a cross-fs symlink → graded/bound on the KERNEL target, not the
+   lexically-collapsed dir.
+ - an image in use by a running or stopped container → never removed, even if oldest.
+
+The attached run (scripts/verify-bug-289-cap-prune.mjs) exercises: Part A the resolver/identity
+guards against REAL filesystems; Part C the REAL over-cap live sandbox store (eviction under cap,
+in-use kept incl. a pinned oldest image, LRU order modulo conflict-skips, recency respected). The
+run is invoked with ORCHARD_DOCKER_SANDBOX_CAP_GB=30 to force an over-cap condition on the current
+store. Judge the diff against the FULL contract, not only what the run covers (the `down --purge`
+refusals cannot be driven from inside a lane — judge them from the code).

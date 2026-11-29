@@ -482,3 +482,6 @@ systemctl --user start claude-station
 
 ### 2026-11-19 — commit lane — committed d8b1b57, pushed to origin/main
 - **Commit:** `d8b1b57` (one commit for this ticket; shared files staged hunk-by-hunk). `npm run gate` exit 0, the committed tree typechecks on its own, `orchard-leak-check --push` PASS; pushed `d4db9a4..d8b1b57`.
+
+### 2026-11-22 — finding lane (user friction sweep r1)
+- **Related:** Related friction 2026-11-22 from another project: long agents reach 300k-650k tokens and the orchestrator hand-writes handoffs to continue. User wants a standard 'write state, end, continue from state' step as a first-class built-in, not ad-hoc prose. FEAT-206 covers the auto-compaction mechanism (compact a lane at its configured window) but not an explicit durable state-handoff protocol an agent invokes to end and resume from written state. If the user wants that protocol as its own step it likely warrants a separate FEAT; noting here to avoid a near-duplicate and to connect it to ARCH-016 (orchestrator carries lane prose it only re-reads).

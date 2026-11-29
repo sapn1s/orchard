@@ -47,6 +47,22 @@ built:
 
 ## Activity log (APPEND-ONLY — never edit or delete a prior entry)
 
+### 2026-10-28 — fixing lane (round 2, trivial)
+- **Added** the user's 2026-10-28 standing push/commit preference to canonical
+  `~/projects/methodology/WORKING_AGREEMENT.v4.md`, §J, extending the "unblock the
+  user's commit; verification follows" bullet so the two read as one rule (4 lines):
+  the push gate is absolute (nothing PUSHED unless latest independent verification
+  HOLDS); an agent never decides alone to push "best-effort with documented
+  residuals" — unreachable-HOLDS goes to the user; each finished ticket is ONE commit
+  after its check passes (no round-by-round fix-up commits), pushes batched.
+- **Conflict scan:** grepped push/commit/residual/fix-up language WA-wide. No
+  contradiction. §C's one-stop-per-round and §N(3) "KEEP PATCHING … residual and who
+  accepts it" already require a reviewer/user to accept residuals — reinforces, does
+  not conflict with, "agent never decides alone to push". Nothing reconciled.
+- **Synced:** `npm run sync:methodology` → v4 mirror copied (53801 bytes), 4 current.
+- **Verified-by:** n/a — doc/process change. Files touched: canonical WA (+ synced
+  mirror `docs/prompts/WORKING_AGREEMENT.v4.md`) and this ticket.
+
 ### 2026-10-25 — orchestrator lane (process-fix, round 1)
 - **Understood:** Evidence-backed process study of BUG-268/269/270/271/272 asked for
   two WA rules. Verified the hypothesis FIRST: neither rule existed in the WA or in

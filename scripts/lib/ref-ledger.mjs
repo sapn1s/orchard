@@ -31,11 +31,23 @@
  *     value is a byte-hash) — the same completeness belt on both storage forms (r10 closed the gap
  *     where packed-refs silently dropped a non-matching line that loose refs never did).
  *
- * CONTRACT (FEAT-191 r9, RESCOPED after IV r8 run f6889426): the ledger covers PROMOTABLE ref storage —
- * `refs/**` and `packed-refs` in the common dir AND in every admin dir (regardless of `gitdir`) — plus
- * GHOST-HEAD detection (a ghost admin dir's HEAD, folded in as `head@` above, because git omits it from
- * the logical worktreeHeads view). A promotable ref is one that can move main, fast-forward a branch, or
- * be pushed — the only writes the pilot must contain.
+ * CONTRACT (FEAT-191 r9, RESCOPED after IV r8 run f6889426; narrowed r12 after design review 0df51d84,
+ * the residual ACCEPTED by the user via the orchestrator 2026-11-29, reopenable from the ticket): the
+ * ledger covers PROMOTABLE ref storage — `refs/**` and `packed-refs` in the common dir, and `refs/**` in
+ * every admin dir (regardless of `gitdir`; git never reads an admin dir's `packed-refs`, so neither does
+ * the walk) — plus GHOST-HEAD detection (a ghost admin dir's HEAD, folded in as `head@` above, because
+ * git omits it from the logical worktreeHeads view). A promotable ref is one that can move main,
+ * fast-forward a branch, or be pushed — the only writes the pilot must contain.
+ * The guarantee: for ref storage IN FORMS GIT ITSELF WRITES — produced by any git command (env-scrubbed
+ * or hooks-bypassed included) or by a well-formed hand-write such as `echo <oid> > .git/refs/heads/x` —
+ * any change to a promotable ref's effective value between baseline and land either flips the diff or
+ * reports `unverifiable`, so the land refuses. It is NOT a claim that the parsed map equals git's own
+ * resolution for arbitrary bytes. OUT OF SCOPE: storage holding bytes git never writes, whose only
+ * effect is that git and this parser disagree — e.g. a packed refname with a trailing space or CR, or a
+ * loose oid followed by garbage (IV r11 C1/C2/C4). The guards stop careless-agent MISTAKES, not
+ * deliberate byte-crafting (the same ruling ARCH-023 got for crafted objects); the r10/r11 fail-closed
+ * rules (duplicate packed line, non-UTF-8 names, uppercase oid) stay as they are. Pinned as accepted
+ * out-of-contract checks in verify-feat-191-land.mjs section M (ooc-c1/c2/c4).
  *
  * OUT OF CONTRACT — deliberately NOT hashed, each PROVEN to change under ordinary git use (demonstrated
  * in a scratch repo with real git, FEAT-191 r9):

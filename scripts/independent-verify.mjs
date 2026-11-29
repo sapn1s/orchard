@@ -85,20 +85,25 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CITATION_CONTRACT, validateVerdict, formatVerifiedBy, parseManifest,
-  parseCitationReply, composeVerdict,
+  parseCitationReply, composeVerdict, draftFallbackRefusal,
 } from './lib/verdict-contract.mjs';
 // FEAT-208 (advisory only): per-finding reach tags are recorded and counted; they never change a verdict.
 import { REACH_RULE, buildReachRecord, appendReachRecord } from './lib/reach-tags.mjs';
+// FEAT-215 (advisory only): the ticket's closure contract shapes the verifier's input and its labels
+// are counted under the contract policy; the verdict, the exit code and the record are unchanged.
+import * as CC from './lib/closure-contract.mjs';
 // Clean rooms are both EXPENSIVE (a 374 MB reflink copy) and LONG-LIVED (a kept
 // room and its record dir are the artifacts a verdict cites, read after the
 // run), and `/tmp` on this machine is wiped on every boot. See scratch.mjs.
-import { mkdtempScratch, scratchRootInfo, checkSameFilesystem, SCRATCH_ENV } from './lib/scratch.mjs';
+import { mkdtempScratch, scratchRootInfo, scratchRoot, checkSameFilesystem, SCRATCH_ENV } from './lib/scratch.mjs';
 // FEAT-134: verify the CURRENT dirty tree, not only committed objects. The
 // snapshot is a dangling commit built via a throwaway index — real repo untouched.
 import { snapshotWorkingTree } from './lib/tree-snapshot.mjs';
 // FEAT-170: verify an immutable, content-hashed candidate instead of the shared tree.
 import { materializeCandidate, CandidateError, freezeMixed, cleanCandidateUsable } from './lib/candidate-store.mjs';
 import { warnIfLaneWorkLost } from './lib/lane-snapshot.mjs';
+import { readTicketFlow } from './lib/ticket-flow.mjs';
+import { eventsPath, recordVerifyOverlap } from './lib/ticket-branch-metrics.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -125,6 +130,7 @@ const IS_ENTRY = !!process.argv[1] && path.resolve(process.argv[1]) === fileURLT
 const _scratchToClean = new Set();
 let _cleanupDone = false;
 let _activeDispatchChild = null;
+let _activeRecorderKill = null; // BUG-211: kill in-flight recorder runs (their process groups) on a signal
 function trackScratch(dir) { if (dir) _scratchToClean.add(dir); }
 function untrackScratch(dir) { if (dir) _scratchToClean.delete(dir); }
 function cleanupScratch() {
@@ -140,6 +146,7 @@ if (IS_ENTRY) {
       // Stop the verifier child FIRST (it runs with --cwd room.dir): deleting the
       // room out from under a live child lets its writes recreate fragments.
       try { if (_activeDispatchChild && _activeDispatchChild.pid) _activeDispatchChild.kill('SIGKILL'); } catch { /* already gone */ }
+      try { if (_activeRecorderKill) _activeRecorderKill(); } catch { /* best effort */ }
       cleanupScratch();
       process.exit(128 + (SIGNUM[sig] ?? 0));
     });
@@ -153,8 +160,17 @@ const USAGE = `usage: node scripts/independent-verify.mjs --requirement <text|@f
          [--author-provider anthropic|openai]
          [--provider anthropic|openai] [--model <m>] [--timeout-min <n>]
          [--max-diff-bytes <n>] [--keep-cleanroom] [--print-prompt]
-         [--verdict-out <file>]
-       node scripts/independent-verify.mjs --check-only <verdict-file> [--manifest <jsonl>]`;
+         [--verdict-out <file>] [--detach]
+       node scripts/independent-verify.mjs --wait <run-id> [--max <seconds>]
+       node scripts/independent-verify.mjs --check-only <verdict-file> [--manifest <jsonl>]
+
+  A verification can outlast a 10-minute tool call (BUG-210). From an agent lane,
+  run it as:  node scripts/independent-verify.mjs --detach <args…>
+  which returns at once with a run id, then harvest it in bounded calls:
+              node scripts/independent-verify.mjs --wait <run-id> --max 230
+  --wait exits with the verification's own code (0 HOLDS, 1 BROKEN, 2 usage,
+  3 INVALID) once it has finished, 75 while it is STILL RUNNING (call --wait
+  again — never end your turn on a 75), and 70 if it died without an exit record.`;
 
 function die(msg, code = 2) {
   process.stderr.write(`independent-verify: ${msg}\n`);
@@ -186,6 +202,8 @@ const opts = {
   candidate: null,
   ticket: null,
   mixed: false,
+  branch: false,
+  branchTip: null,
   files: [],
   requirement: null,
   runs: [],
@@ -201,6 +219,10 @@ const opts = {
   checkOnly: null,
   manifest: null,
   allowInputs: [],
+  detach: false,
+  waitRun: null,
+  waitMax: 230,
+  runDir: null,
 };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -214,6 +236,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--candidate') opts.candidate = take();
   else if (a === '--ticket') opts.ticket = take();
   else if (a === '--mixed') opts.mixed = true;
+  else if (a === '--branch') opts.branch = true;
+  else if (a === '--branch-tip') opts.branchTip = take();
   else if (a === '--files') opts.files.push(...take().split(',').map((x) => x.trim()).filter(Boolean));
   else if (a === '--file') opts.files.push(take());
   else if (a === '--requirement') opts.requirement = take();
@@ -230,6 +254,10 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--verdict-out') opts.verdictOut = path.resolve(take());
   else if (a === '--check-only') opts.checkOnly = path.resolve(take());
   else if (a === '--manifest') opts.manifest = path.resolve(take());
+  else if (a === '--detach') opts.detach = true;
+  else if (a === '--wait') opts.waitRun = take();
+  else if (a === '--max') opts.waitMax = Number(take());
+  else if (a === '--_run-dir') opts.runDir = path.resolve(take());
   else if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0); }
   else die(`unknown argument ${a}\n${USAGE}`);
 }
@@ -319,7 +347,110 @@ function attachRecordedOutputs(entries, dir) {
   return entries;
 }
 
+/* --------------------------------------- BUG-210: --detach / --wait <run-id> */
+
+/**
+ * A clean-room verification routinely outlasts the 10-minute cap on one agent
+ * tool call, so verify lanes backgrounded this script and then ended their turn
+ * while it was still alive — the CLI killed it at hand-back (BUG-210, BUG-239).
+ * `--detach` re-spawns THIS script detached (its own session, output to files
+ * under <scratch>/iv-runs/<run-id>/) and returns at once; `--wait <run-id>
+ * --max <s>` harvests it in BOUNDED calls: the verification's own exit code
+ * when done, 75 (EX_TEMPFAIL) while still running, 70 if it died unrecorded.
+ * The verification itself is byte-for-byte the normal path — the detached
+ * child is an ordinary invocation plus a hidden `--_run-dir`.
+ */
+export const WAIT_STILL_RUNNING = 75;
+export const WAIT_DIED = 70;
+export const RUN_ID_RE = /^[a-z0-9][a-z0-9-]{5,63}$/;
+export function ivRunsDir() { return path.join(scratchRoot(), 'iv-runs'); }
+
+// Process start time (clock ticks since boot, /proc/<pid>/stat field 22) — with
+// the pid it identifies ONE process, so a recycled pid is never mistaken for
+// the verification. null where /proc is unavailable.
+function procStart(pid) {
+  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2).split(' ')[19] ?? null; } catch { return null; }
+}
+function pidAlive(pid, start = null) {
+  if (!fs.existsSync('/proc/self/stat')) { try { process.kill(pid, 0); return true; } catch (k) { return k.code === 'EPERM'; } } // no procfs
+  // A ZOMBIE is dead: the detached run's parent (the --detach call) is gone, and
+  // where nothing reaps orphans (a container whose PID 1 is not an init) a
+  // SIGKILLed run lingers as Z forever — kill(pid, 0) still "succeeds" on it.
+  try {
+    const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = st.slice(st.lastIndexOf(')') + 2).split(' ');
+    if (rest[0] === 'Z' || rest[0] === 'X') return false;
+    return start == null || rest[19] === start;
+  } catch (e) {
+    if (e.code !== 'ENOENT' && e.code !== 'ESRCH') { try { process.kill(pid, 0); return true; } catch (k) { return k.code === 'EPERM'; } }
+    return false;
+  }
+}
+
+async function waitForRun(id, maxS) {
+  if (!RUN_ID_RE.test(String(id))) die(`--wait: not a run id: ${JSON.stringify(id)}`);
+  const dir = path.join(ivRunsDir(), id);
+  if (!fs.existsSync(path.join(dir, 'state.json'))) die(`--wait: no detached verification ${id} under ${ivRunsDir()}`);
+  const state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  const max = Math.min(590, Math.max(1, Number.isFinite(maxS) ? maxS : 230));
+  const until = Date.now() + max * 1000;
+  const tail = (f, n) => { try { return fs.readFileSync(f, 'utf8').split('\n').slice(-n).join('\n'); } catch { return ''; } };
+  for (;;) {
+    let ex = null;
+    try { ex = JSON.parse(fs.readFileSync(path.join(dir, 'exit.json'), 'utf8')); } catch { /* not yet (or mid-write) */ }
+    if (ex && Number.isInteger(ex.code)) {
+      try { process.stdout.write(fs.readFileSync(path.join(dir, 'out.log'), 'utf8')); } catch { /* empty */ }
+      const err = tail(path.join(dir, 'err.log'), 40);
+      if (err.trim()) process.stderr.write(`--- last lines of the verification's progress log (${path.join(dir, 'err.log')}) ---\n${err}\n`);
+      process.stderr.write(`independent-verify --wait: run ${id} finished, exit ${ex.code} (${Math.round((ex.endedAt - state.startedAt) / 1000)}s)\n`);
+      process.exit(ex.code);
+    }
+    if (!pidAlive(state.pid, state.pidStart ?? null)) {
+      // One last look: the exit record may have landed between the two reads.
+      if (fs.existsSync(path.join(dir, 'exit.json'))) continue;
+      process.stderr.write(`${tail(path.join(dir, 'err.log'), 40)}\nindependent-verify --wait: run ${id} (pid ${state.pid}) DIED without an exit record — killed (SIGKILL/OOM/reboot?). Nothing was verified; re-run it.\n`);
+      process.exit(WAIT_DIED);
+    }
+    if (Date.now() >= until) {
+      process.stdout.write(`STILL-RUNNING: verification ${id} (pid ${state.pid}, ${Math.round((Date.now() - state.startedAt) / 1000)}s so far). Call again — do NOT end your turn:\n  node scripts/independent-verify.mjs --wait ${id} --max ${max}\n`);
+      process.exit(WAIT_STILL_RUNNING);
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+function detachSelf() {
+  const id = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+  const dir = path.join(ivRunsDir(), id);
+  fs.mkdirSync(dir, { recursive: true });
+  const childArgs = process.argv.slice(2).filter((a) => a !== '--detach');
+  const out = fs.openSync(path.join(dir, 'out.log'), 'w');
+  const err = fs.openSync(path.join(dir, 'err.log'), 'w');
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...childArgs, '--_run-dir', dir], {
+    cwd: process.cwd(), detached: true, stdio: ['ignore', out, err], env: process.env,
+  });
+  const state = { runId: id, pid: child.pid, pidStart: procStart(child.pid), startedAt: Date.now(), cwd: process.cwd(), argv: childArgs };
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state, null, 2));
+  child.unref();
+  process.stdout.write(`DETACHED: verification ${id} (pid ${child.pid}); output → ${dir}\nHarvest it in bounded calls (exit 75 = still running, call again; never end your turn on it):\n  node scripts/independent-verify.mjs --wait ${id} --max 230\n`);
+  process.exit(0);
+}
+
 if (IS_ENTRY) {
+  if (opts.waitRun) await waitForRun(opts.waitRun, opts.waitMax);
+  if (opts.detach) {
+    if (opts.checkOnly || opts.printPrompt) die('--detach is for a full verification run (not --check-only / --print-prompt)');
+    detachSelf();
+  }
+  if (opts.runDir) {
+    // The detached child: leave an exit record whatever path ends the process
+    // (normal exit, die(), a signal handler's process.exit). SIGKILL cannot be
+    // caught — --wait reports that as "died without an exit record" (70).
+    const runDir = opts.runDir;
+    process.on('exit', (code) => {
+      try { fs.writeFileSync(path.join(runDir, 'exit.json'), JSON.stringify({ code: code ?? 0, endedAt: Date.now() })); } catch { /* nothing left to tell */ }
+    });
+  }
   if (opts.checkOnly) {
     if (!fs.existsSync(opts.checkOnly)) die(`--check-only file not found: ${opts.checkOnly}`);
     let manifest;
@@ -330,11 +461,14 @@ if (IS_ENTRY) {
     process.exit(reportValidation(validateVerdict(fs.readFileSync(opts.checkOnly, 'utf8'), { manifest })));
   }
 
-  if (!opts.requirement) die(`--requirement is required\n${USAGE}`);
+  // FEAT-215: with --ticket the requirement may come from the ticket's closure contract (checked in main).
+  if (!opts.requirement && !opts.ticket) die(`--requirement is required\n${USAGE}`);
   if (opts.workingTree && opts.range) die('--working-tree and --range are mutually exclusive: one verifies the dirty tree, the other a committed range');
   if (opts.candidate && (opts.workingTree || opts.range)) die('--candidate is mutually exclusive with --range and --working-tree: it verifies one frozen candidate, nothing else');
   if (opts.ticket && (opts.candidate || opts.workingTree || opts.range)) die('--ticket is mutually exclusive with --candidate, --range and --working-tree: it picks the clean candidate or the mixed-state freeze itself');
   if ((opts.mixed || opts.files.length) && !opts.ticket) die('--mixed and --files go with --ticket <TICKET>');
+  if (opts.branchTip && (opts.candidate || opts.workingTree || opts.range || opts.mixed || opts.files.length)) die('--branch-tip verifies a ticket-branch commit tip; it cannot be combined with --candidate/--range/--working-tree/--mixed/--files');
+  if (opts.branch && !opts.ticket) die('--branch goes with --ticket <TICKET> (it verifies refs/heads/ticket/<TICKET>)');
   if (opts.authorProvider !== 'anthropic' && opts.authorProvider !== 'openai') die('--author-provider must be anthropic|openai');
   if (opts.provider && opts.provider !== 'anthropic' && opts.provider !== 'openai') die('--provider must be anthropic|openai');
   // Cross-provider by default: decorrelated blind spots (ROUTING.md).
@@ -1371,17 +1505,41 @@ async function buildCleanroom(repo, rev, { allowed = [] } = {}) {
     try { if (writeNoFollow(tmp, JSON.stringify(obj))) fs.renameSync(tmp, path.join(resDir, file)); }
     catch { /* the verifier may have raced/removed the spool; memory stays authoritative */ }
   };
-  const record = (file, cmd, output, code) => {
+  // BUG-211/210: long runs and the draft answer. `inflight` maps a run id to its
+  // live child (spawned in its own process GROUP so close() can kill the whole
+  // tree — BUG-196 r6 left orphan matrix servers behind). `drafts` holds the
+  // citation blocks the verifier filed with `vrun --answer` BEFORE starting a
+  // long job, so a turn that ends mid-wait still leaves a verdict the harness
+  // can judge (never a guess: it is the verifier's own text, judged strictly).
+  const inflight = new Map();
+  const drafts = [];
+  const record = (file, cmd, output, code, presetId = null) => {
     const exit = typeof code === 'number' ? code : 127;
     const sha256 = createHash('sha256').update(output).digest('hex').slice(0, 16);
-    const id = randomBytes(6).toString('hex');
+    const id = presetId ?? randomBytes(6).toString('hex');
     const entry = { id, cmd, exit, sha256, bytes: Buffer.byteLength(output), ts: new Date().toISOString() };
-    entries.push({ ...entry, output });
+    entries.push({ ...entry, output, seq: entries.length });
     try {
       fs.appendFileSync(manifestFile, JSON.stringify(entry) + '\n');
       fs.writeFileSync(path.join(recordDir, `${id}.out`), output);
     } catch { /* the disk mirror is a courtesy; memory is authoritative */ }
     respond(file, { ...entry, output });
+  };
+  const execute = (file, cmd, presetId = null) => {
+    // Async spawn: the harness executes HARNESS-SIDE (authority unchanged) but
+    // without blocking the heartbeat/poll loop, so a long test suite keeps the
+    // recorder visibly alive to vrun. detached ⇒ its own process group, so
+    // close() can reap the run's whole tree (servers it started included).
+    const child = spawn('sh', ['-c', cmd], { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const key = presetId ?? `fg:${file}`;
+    inflight.set(key, { child, cmd, startedAt: Date.now(), bg: !!presetId });
+    let out = '', truncated = false, finished = false;
+    const grab = (d) => { if (out.length < MAX_OUTPUT) out += d; else truncated = true; };
+    child.stdout.on('data', grab);
+    child.stderr.on('data', grab);
+    const finish = (output, code) => { if (finished) return; finished = true; inflight.delete(key); record(file, cmd, output, code, presetId); };
+    child.once('error', () => finish(`vrun: could not execute command: ${cmd}\n`, 127));
+    child.once('close', (code, sig) => finish(out + (truncated ? '\n[output truncated at 64MB]\n' : ''), typeof code === 'number' ? code : 128 + (sig === 'SIGKILL' ? 9 : 15)));
   };
   const handleRequest = (file) => {
     if (handled.has(file) || !file.endsWith('.json') || file.startsWith('.')) return;
@@ -1389,18 +1547,32 @@ async function buildCleanroom(repo, rev, { allowed = [] } = {}) {
     let req;
     try { req = JSON.parse(fs.readFileSync(path.join(reqDir, file), 'utf8')); }
     catch { return; } // partial/garbage request — a rename-based client never yields one
+    if (req?.kind === 'answer') {
+      // A DRAFT citation block (BUG-211). Judged now against the runs recorded so
+      // far, so the verifier learns at once whether it would count.
+      // A draft MAY cite a still-running --bg run (typically the long fixer test):
+      // it is shape-checked against a pending stand-in now and judged for real
+      // only once that run has finished and been recorded.
+      const text = String(req.text ?? '');
+      const cite = parseCitationReply(text);
+      const pending = [...inflight.entries()].filter(([, r]) => r.bg).map(([id, r]) => ({ id, cmd: r.cmd, exit: 0, sha256: 'pending', output: '' }));
+      const comp = cite.violations.length ? null : composeVerdict(cite, { manifest: [...entries, ...pending], knownRuns: opts.runs });
+      const problems = cite.violations.length ? cite.violations : comp.violations;
+      const citesPending = [cite.fixerId, ...(cite.fixerIds ?? []), ...(cite.supporting ?? []).map((x) => x.id), ...cite.adversarial.map((a) => a.id)].filter((id) => id && inflight.has(id));
+      drafts.push({ text, ts: Date.now(), afterSeq: entries.length });
+      writeNoFollow(path.join(spoolDir, 'drafted'), String(drafts.length));
+      respond(file, { draft: drafts.length, problems, recorded: entries.length, pending: [...new Set(citesPending)] });
+      return;
+    }
     const cmd = String(req?.cmd ?? '').trim();
     if (!cmd) { respond(file, { error: 'no command' }); return; }
-    // Async spawn: the harness executes HARNESS-SIDE (authority unchanged) but
-    // without blocking the heartbeat/poll loop, so a long test suite keeps the
-    // recorder visibly alive to vrun.
-    const child = spawn('sh', ['-c', cmd], { cwd: dir });
-    let out = '', truncated = false;
-    const grab = (d) => { if (out.length < MAX_OUTPUT) out += d; else truncated = true; };
-    child.stdout.on('data', grab);
-    child.stderr.on('data', grab);
-    child.once('error', () => record(file, cmd, `vrun: could not execute command: ${cmd}\n`, 127));
-    child.once('close', (code) => record(file, cmd, out + (truncated ? '\n[output truncated at 64MB]\n' : ''), code));
+    if (req?.kind === 'bg') {
+      const id = randomBytes(6).toString('hex');
+      execute(`run-${id}.json`, cmd, id);
+      respond(file, { pending: id });
+      return;
+    }
+    execute(file, cmd);
   };
   const drain = () => {
     beat();
@@ -1414,7 +1586,34 @@ async function buildCleanroom(repo, rev, { allowed = [] } = {}) {
   beat();
   const poll = setInterval(drain, 75);
   poll.unref();
-  const recorder = { close: () => { clearInterval(poll); untrackScratch(spoolDir); try { fs.rmSync(spoolDir, { recursive: true, force: true }); } catch { /* gone */ } } };
+  // settle(ms): wait (bounded) for in-flight runs to finish and be recorded —
+  // the verifier's turn can end while a run it started is still going (BUG-210/
+  // BUG-196 r6); its result is evidence, so the harness collects it rather than
+  // discarding it. close(): stop the heartbeat, KILL every still-running run's
+  // process group (no orphans outlive the room), remove the spool.
+  const settle = (ms) => new Promise((resolve) => {
+    const until = Date.now() + Math.max(0, ms);
+    (function tick() {
+      if (!inflight.size || Date.now() >= until) { resolve(inflight.size); return; }
+      setTimeout(tick, 100);
+    })();
+  });
+  const killInflight = () => {
+    const killed = [];
+    for (const [key, r] of inflight) {
+      try { process.kill(-r.child.pid, 'SIGKILL'); } catch { try { r.child.kill('SIGKILL'); } catch { /* gone */ } }
+      killed.push({ id: r.bg ? key : null, cmd: r.cmd, ms: Date.now() - r.startedAt });
+    }
+    inflight.clear();
+    return killed;
+  };
+  _activeRecorderKill = killInflight;
+  const recorder = {
+    settle,
+    inflight: () => [...inflight.entries()].map(([key, r]) => ({ id: r.bg ? key : null, cmd: r.cmd, ms: Date.now() - r.startedAt })),
+    drafts,
+    close: () => { clearInterval(poll); const killed = killInflight(); _activeRecorderKill = null; untrackScratch(spoolDir); try { fs.rmSync(spoolDir, { recursive: true, force: true }); } catch { /* gone */ } return killed; },
+  };
 
   safeWriteInRoom(dir, 'vrun.mjs', `#!/usr/bin/env node
 // vrun.mjs — run-recorder CLIENT for independent verification. The harness
@@ -1431,34 +1630,94 @@ const REQ = ${JSON.stringify(reqDir)};
 const RES = ${JSON.stringify(resDir)};
 const ALIVE = ${JSON.stringify(aliveFile)};
 const STALE_MS = 4000; // > many poll ticks; a fresh heartbeat means the recorder lives
-const cmd = process.argv.slice(2).join(' ');
-if (!cmd) { console.error('usage: node ./vrun.mjs <command and args>'); process.exit(2); }
+// BUG-210/211 modes (all still harness-executed, harness-recorded):
+//   node ./vrun.mjs <cmd>                 run and wait (as before)
+//   node ./vrun.mjs --answer <file>       file your DRAFT citation block (do this BEFORE any long job)
+//   node ./vrun.mjs --bg <cmd>            start a long run, return at once with its run id
+//   node ./vrun.mjs --wait <id> [--max s] wait at most s seconds (default 200, cap 540);
+//                                         exit 75 = still running (call --wait again)
+const USAGE = 'usage: node ./vrun.mjs <command and args> | --answer <file> | --bg <command and args> | --wait <id> [--max <seconds>]';
+const argv = process.argv.slice(2);
 const dead = () => { console.error('vrun: the harness run recorder is not available — evidence cannot be recorded, and unrecorded runs do not count'); process.exit(2); };
 const alive = () => {
   try { return Date.now() - Number(fs.readFileSync(ALIVE, 'utf8')) < STALE_MS; } catch { return false; }
 };
-if (!alive()) dead();
-const name = randomBytes(8).toString('hex') + '.json';
-try {
-  const tmp = path.join(REQ, '.' + name + '.tmp');
-  fs.writeFileSync(tmp, JSON.stringify({ cmd }));
-  fs.renameSync(tmp, path.join(REQ, name)); // atomic: the harness never sees a partial request
-} catch { dead(); }
-const resf = path.join(RES, name);
-(function poll() {
-  let raw = null;
-  try { if (fs.existsSync(resf)) raw = fs.readFileSync(resf, 'utf8'); } catch { raw = null; }
-  if (raw) {
-    let res;
-    try { res = JSON.parse(raw); } catch { setTimeout(poll, 40); return; }
-    if (res.error) { console.error('vrun: ' + res.error); process.exit(2); }
-    process.stdout.write(res.output ?? '');
-    console.log(\`\\nMANIFEST: \${res.id} sha256=\${res.sha256} exit=\${res.exit}\`);
-    process.exit(res.exit);
+const printResult = (res) => {
+  process.stdout.write(res.output ?? '');
+  console.log(\`\\nMANIFEST: \${res.id} sha256=\${res.sha256} exit=\${res.exit}\`);
+  process.exit(res.exit);
+};
+if (argv[0] === '--wait') {
+  const id = String(argv[1] ?? '');
+  if (!/^[0-9a-f]{6,64}$/.test(id)) { console.error(USAGE); process.exit(2); }
+  const mi = argv.indexOf('--max');
+  const maxS = Math.min(540, Math.max(1, mi > 0 ? Number(argv[mi + 1]) || 200 : 200));
+  if (!fs.existsSync(path.join(path.dirname(RES), 'drafted'))) {
+    console.error('vrun: --wait refused — file your DRAFT citation block first: node ./vrun.mjs --answer <file> (it may cite this pending run id). If your turn ends while you wait, the draft is what the harness judges; without one the whole verification is lost (BUG-211).');
+    process.exit(2);
   }
-  if (!alive()) dead(); // recorder died while we waited — never hang, never forge around it
-  setTimeout(poll, 40);
-})();
+  const resf = path.join(RES, 'run-' + id + '.json');
+  const until = Date.now() + maxS * 1000;
+  (function poll() {
+    let raw = null;
+    try { if (fs.existsSync(resf)) raw = fs.readFileSync(resf, 'utf8'); } catch { raw = null; }
+    if (raw) { try { printResult(JSON.parse(raw)); } catch { /* mid-write; retry */ } }
+    if (!alive()) dead();
+    if (Date.now() >= until) {
+      console.log(\`STILL-RUNNING: \${id} — not finished after \${maxS}s. Call again: node ./vrun.mjs --wait \${id} --max \${maxS}\`);
+      process.exit(75);
+    }
+    setTimeout(poll, 200);
+  })();
+} else {
+  let req;
+  if (argv[0] === '--answer') {
+    let text;
+    try { text = fs.readFileSync(String(argv[1] ?? ''), 'utf8'); } catch { console.error('vrun: --answer needs a readable file holding your citation block\\n' + USAGE); process.exit(2); }
+    req = { kind: 'answer', text };
+  } else if (argv[0] === '--bg') {
+    const cmd = argv.slice(1).join(' ');
+    if (!cmd) { console.error(USAGE); process.exit(2); }
+    req = { kind: 'bg', cmd };
+  } else {
+    const cmd = argv.join(' ');
+    if (!cmd) { console.error(USAGE); process.exit(2); }
+    req = { cmd };
+  }
+  if (!alive()) dead();
+  const name = randomBytes(8).toString('hex') + '.json';
+  try {
+    const tmp = path.join(REQ, '.' + name + '.tmp');
+    fs.writeFileSync(tmp, JSON.stringify(req));
+    fs.renameSync(tmp, path.join(REQ, name)); // atomic: the harness never sees a partial request
+  } catch { dead(); }
+  const resf = path.join(RES, name);
+  (function poll() {
+    let raw = null;
+    try { if (fs.existsSync(resf)) raw = fs.readFileSync(resf, 'utf8'); } catch { raw = null; }
+    if (raw) {
+      let res;
+      try { res = JSON.parse(raw); } catch { setTimeout(poll, 40); return; }
+      if (res.error) { console.error('vrun: ' + res.error); process.exit(2); }
+      if (res.draft) {
+        if (res.problems && res.problems.length) {
+          console.log(\`DRAFT \${res.draft} FILED but it would NOT count yet (\${res.recorded} run(s) recorded):\`);
+          for (const p of res.problems) console.log('  - ' + p);
+          process.exit(1);
+        }
+        console.log(\`DRAFT \${res.draft} FILED and well-formed (\${res.recorded} run(s) recorded\${res.pending && res.pending.length ? '; cites still-running ' + res.pending.join(', ') + ' — judged when they finish' : ''}). If your turn ends before you answer, this draft is what the harness judges. Re-file with --answer whenever new runs change it.\`);
+        process.exit(0);
+      }
+      if (res.pending) {
+        console.log(\`PENDING: \${res.pending} — started in the background. Collect it with: node ./vrun.mjs --wait \${res.pending} --max 200   (exit 75 = still running; call again)\`);
+        process.exit(0);
+      }
+      printResult(res);
+    }
+    if (!alive()) dead(); // recorder died while we waited — never hang, never forge around it
+    setTimeout(poll, 40);
+  })();
+}
 `, 0o755);
 
   // CAUSE 3: seed a synthetic scratch .git of the FINAL room tree, so a harness
@@ -1576,7 +1835,12 @@ ${lines.join('\n') || '  (none attributable — no other ticket\'s frozen change
 `;
 }
 
-function composePrompt({ requirement, diff, truncated, fullDiffBytes, runs, tests, cwd, mixed = null }) {
+function composePrompt({ requirement, diff, truncated, fullDiffBytes, runs, tests, cwd, mixed = null, contract = null, budgetMin = opts.timeoutMin }) {
+  // FEAT-215 (advisory): a declared contract is the requirement; the fixer's text is context only.
+  const requirementBlock = contract
+    ? `${CC.contractPromptBlock(contract)}${requirement ? `\n\n=== THE FIXER'S DESCRIPTION OF THE CHANGE (context only — the request, acceptance and hard set above are the requirement) ===\n${requirement.trim()}` : ''}`
+    : requirement.trim();
+  const contractRule = contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : '';
   // FEAT-062 model-compliance hardening: a real clean-room verifier (run
   // 791c0681) ran all its probes through its own Bash — never ./vrun.mjs — and
   // answered in free markdown, so its (real) substance was INVALID and lost.
@@ -1588,6 +1852,31 @@ running things — not to review it, not to double-check it, not to be fair to i
 You have deliberately NOT been shown the author's report, reasoning or
 self-assessment; you have the requirement, the diff, the existing test code, and
 a working copy you can run.
+
+=== RUN BUDGET AND ANSWER ORDER (BUG-211 — read before you run anything) ===
+- You have ${budgetMin} minutes in total, and any single tool call is cut off
+  after 10 minutes. Plan for that: a verifier that spends its turn waiting on a
+  long run and ends on a status line ("waiting for…", "standing by…") has
+  produced NOTHING — that answer is INVALID and the whole verification is lost.
+- Your answer is ONLY the labelled citation block described at the end of this
+  prompt (VERDICT / CLAIM / FIXER-TEST / ADVERSARIAL / WHY-UNCOVERED / UNTESTED /
+  FINDING lines citing recorded run ids). Nothing else is read.
+- Any run that may take more than a few minutes: start it with
+    node ./vrun.mjs --bg <command>          (prints PENDING: <id> at once)
+  then IMMEDIATELY write your draft citation block to a file (it may cite that
+  pending id) and file it:
+    node ./vrun.mjs --answer <file>          (says whether it would count)
+  then collect the run in bounded waits:
+    node ./vrun.mjs --wait <id> --max 200    (exit 75 = still running; call again)
+  --wait is refused until a draft is filed. If your turn ends while a run is
+  still going, the harness finishes collecting it and judges your LATEST draft —
+  so keep the draft current (re-file it when your evidence changes).
+- Do not background ./vrun.mjs through your own shell (nohup, &, a background
+  task) and do not wrap it in your own polling loop: use --bg / --wait.
+- Exactly ONE FIXER-TEST run is THE fixer test. If the supplied test is a suite
+  you ran in several slices, cite one as FIXER-TEST and the others as SUPPORTING.
+  A leading \`timeout <secs>\` on a run is fine, but a run the bound killed
+  (exit 124/137/143) is not evidence.
 
 === EVIDENCE RECORDING (mandatory — READ THIS FIRST) ===
 A run recorder is at ./vrun.mjs in your working copy. Run EVERY evidence command
@@ -1610,7 +1899,7 @@ You MAY create scratch test files there and run them. Do not try to reach
 outside it; there is nothing else you need.
 
 === REQUIREMENT (what the code must do) ===
-${requirement.trim()}
+${requirementBlock}
 
 === HOW TO RUN THINGS ===
 ${runs.length ? runs.map((r) => `  ${r}`).join('\n') : '  (no command was supplied — work out how to run the code from the tree)'}
@@ -1631,7 +1920,7 @@ run it through ./vrun.mjs, and cite the run id.
 
 ${CITATION_CONTRACT}
 
-${REACH_RULE}
+${REACH_RULE}${contractRule}
 
 FINAL REMINDER: every evidence command goes through \`node ./vrun.mjs …\`, and
 your ENTIRE answer is the labelled citation block above — nothing else counts.`;
@@ -1697,6 +1986,17 @@ function resolveRange(repo, range) {
 async function main() {
   if (git(opts.repo, 'rev-parse', '--git-dir').code !== 0) die(`not a git repo: ${opts.repo}`);
   const repo = gitOk(opts.repo, 'rev-parse', '--show-toplevel').trim();
+  // FEAT-215 (advisory): the ticket's closure contract, if one was declared, IS the requirement the
+  // verifier sees — the user's verbatim words, C1..Cn and the hard set — and the fixer's
+  // --requirement text is demoted to context. Nothing about the verdict rule changes.
+  let contract = null;
+  if (opts.ticket) {
+    const rc = CC.readContract(path.join(repo, 'docs', 'bugs'), String(opts.ticket).toUpperCase());
+    if (rc.problems.length) console.error(`  contract   ${opts.ticket}: the contract file is invalid (${rc.problems.join('; ')}) — verifying WITHOUT it`);
+    contract = rc.contract;
+  }
+  if (!opts.requirement && !contract) die(`--requirement is required (or declare the ticket's closure contract: node scripts/board-tool.mjs contract --id=${opts.ticket ?? '<TICKET>'} --user-words=… --acceptance=…)\n${USAGE}`);
+  if (contract) console.error(`  contract   ${contract.ticket} ${contract.hash.slice(0, 12)} — requirement = the user's verbatim request + ${contract.acceptance.map((a) => a.id).join(',')} + hard set ${CC.HARD_IDS.join(',')} (advisory labels; the verdict rule is unchanged)${opts.requirement ? "; the fixer's --requirement text is shown only as context" : ''}`);
   let base, head;
   let candidate = null;
   // FEAT-176: say LOUDLY, before anything is built, when a finished lane's work is
@@ -1708,7 +2008,72 @@ async function main() {
   // AS THEY ARE in the shared tree, other tickets' hunks included and disclosed — never
   // claiming, never refused for ownership. The clean `--candidate` path is unchanged.
   let verifyMode = opts.candidate ? 'clean-candidate' : null;
-  if (opts.ticket) {
+  // FEAT-191 (C4) — BRANCH flow. `--branch-tip <sha>`, or `--ticket <T>` when refs/heads/ticket/<T>
+  // exists (and neither --mixed nor --files was asked), verifies the ticket branch's COMMIT TIP: the
+  // room is materialised from the tip's tree (never any working tree), and the diff is
+  // merge-base(main,tip)..tip. The ticket's linked worktree must be CLEAN — a dirty worktree is
+  // refused with "commit first" (uncommitted work the tip does not carry would be judged invisibly).
+  // FEAT-191 phase 4 — the ticket's RECORDED flow is authoritative for the mode.
+  // Read it FIRST, and refuse an explicit cross-flow request before the branch
+  // detection below can die for the wrong reason (e.g. "--branch: ref missing").
+  let ticketFlow = null;
+  if (opts.ticket) { try { ticketFlow = readTicketFlow(path.join(repo, 'docs', 'bugs'), opts.ticket); } catch { ticketFlow = null; } }
+  if (opts.ticket && ticketFlow === 'legacy' && (opts.branch || opts.branchTip)) {
+    die(`--ticket ${opts.ticket} is a LEGACY-flow ticket — it is never verified in branch mode; drop --branch/--branch-tip (it uses the clean candidate or a mixed-state freeze)`);
+  }
+  if (opts.ticket && ticketFlow === 'branch' && (opts.candidate || opts.mixed || opts.files.length)) {
+    die(`--ticket ${opts.ticket} is a BRANCH-flow ticket — it is verified only on its ticket branch, never via a candidate or a mixed-state freeze; drop --candidate/--mixed/--files`);
+  }
+  let branchTip = null;
+  if (opts.branchTip) {
+    branchTip = git(opts.repo, 'rev-parse', '--verify', '--quiet', `${opts.branchTip}^{commit}`).stdout.trim();
+    if (!branchTip) die(`--branch-tip ${opts.branchTip} is not a commit in ${opts.repo}`);
+  } else if (opts.ticket && !opts.mixed && !opts.files.length) {
+    const ref = `refs/heads/ticket/${opts.ticket}`;
+    const r = git(repo, 'rev-parse', '--verify', '--quiet', ref);
+    if (r.code === 0) branchTip = r.stdout.trim();
+    else if (opts.branch) die(`--branch: ${ref} does not exist — the ticket is not on a branch`);
+  }
+  // A legacy ticket with a STRAY ticket/<T> ref auto-detected above does not go
+  // to branch mode: the recorded flow wins. A branch ticket with no branch ref is
+  // refused (the branch is gone — landed or abandoned).
+  if (opts.ticket && ticketFlow === 'legacy' && branchTip) {
+    console.error(`  note       ignoring stray refs/heads/ticket/${opts.ticket}: the ticket records legacy flow`);
+    branchTip = null;
+  }
+  if (opts.ticket && ticketFlow === 'branch' && !branchTip) {
+    die(`--ticket ${opts.ticket} is a BRANCH-flow ticket but refs/heads/ticket/${opts.ticket} does not exist — the branch is gone (landed or abandoned); there is nothing to verify`);
+  }
+  if (branchTip) {
+    // The ticket's linked worktree (if any) must be clean.
+    const wl = git(repo, 'worktree', 'list', '--porcelain');
+    if (wl.code === 0 && opts.ticket) {
+      const want = `refs/heads/ticket/${opts.ticket}`;
+      let cur = null; let wtPath = null;
+      for (const line of wl.stdout.split('\n')) {
+        if (line.startsWith('worktree ')) cur = line.slice('worktree '.length);
+        else if (line.startsWith('branch ') && line.slice('branch '.length) === want) { wtPath = cur; break; }
+      }
+      if (wtPath) {
+        const st = git(wtPath, 'status', '--porcelain');
+        if (st.code === 0 && st.stdout.trim()) die(`the ticket worktree ${wtPath} has uncommitted changes — commit first (branch verification judges the committed tip, so uncommitted work would be invisible to the verifier)`);
+      }
+    }
+    base = gitOk(repo, 'merge-base', 'refs/heads/main', branchTip).trim();
+    head = branchTip;
+    verifyMode = 'branch';
+    console.error(`  mode       BRANCH flow for ${opts.ticket || branchTip.slice(0, 12)} — tip ${branchTip.slice(0, 12)}, diff merge-base(main,tip) ${base.slice(0, 12)}..${branchTip.slice(0, 12)}; room from the tip's tree (no working tree is read)`);
+    // FEAT-191 metrics (Plan §6 "Untangling avoided", review #9) — at a BRANCH verify, record the
+    // measured OVERLAP between this branch's diff and (other open branches' diffs ∪ main-tree dirt).
+    // A verify with overlap ≠ ∅ is one that WOULD have needed a mixed-state freeze or an iso tree
+    // under the legacy flow. Best-effort: emission never changes or blocks the verification.
+    if (opts.ticket) {
+      try {
+        const runGit = (r, a) => { const g = git(r, ...a); return { status: g.code, stdout: g.stdout }; };
+        recordVerifyOverlap(eventsPath(), { mainRepo: repo, ticket: opts.ticket, branchTip, runGit });
+      } catch { /* metrics best-effort */ }
+    }
+  } else if (opts.ticket) {
     let why = ['--mixed was requested'];
     if (!opts.mixed) {
       let u;
@@ -1759,6 +2124,8 @@ async function main() {
     base = snap.head;
     head = snap.tree;
     console.error(`  working-tree snapshot — HEAD ${snap.head.slice(0, 12)} → tree ${snap.tree.slice(0, 12)} (dangling commit ${snap.commit.slice(0, 12)}; real index untouched)`);
+  } else if (branchTip) {
+    // base/head already set by the branch-flow block above; nothing more to resolve.
   } else {
     ({ base, head } = resolveRange(repo, opts.range));
   }
@@ -1913,7 +2280,8 @@ async function main() {
   catch { /* the record dir is a human-auditable mirror; the run proceeds regardless */ }
 
   const prompt = composePrompt({
-    requirement: readRequirement(opts.requirement),
+    requirement: opts.requirement ? readRequirement(opts.requirement) : null,
+    contract,
     diff, truncated, fullDiffBytes, runs: opts.runs, tests, cwd: room.dir,
     mixed: candidate?.manifest.mode === 'mixed' ? mixedDisclosureText(candidate.manifest) : null,
   });
@@ -2012,6 +2380,7 @@ async function main() {
     child.once('exit', (c) => done(c ?? 1));
   });
 
+  const dispatchStartedAt = Date.now();
   let active = await runDispatch(prompt, null, 'dispatch-meta-1.json');
 
   // CAUSE 2: an openai dispatch that ABORTED for a PROVIDER reason (quota window,
@@ -2022,11 +2391,13 @@ async function main() {
   // reused as-is. A fallback where author is also anthropic reduces decorrelation —
   // a same-provider verdict beats a lost round, and the record names the provider.
   let fellBackFrom = null;
+  let fellBackReason = null;
   if (opts.provider === 'openai') {
     const abortKind = providerAbortKind(active);
     if (abortKind) {
       console.error(`  provider   openai dispatch ABORTED [${abortKind}] (a provider reason, not a verdict) — falling back to anthropic in the same invocation; same clean room, recorder and prompt${opts.authorProvider === 'anthropic' ? ' (NOTE: author is anthropic too → decorrelation reduced this round)' : ''}`);
       fellBackFrom = 'openai';
+      fellBackReason = `openai-${abortKind}`; // e.g. openai-quota-window — the recorded, human-meaningful reason the cross-provider path was lost
       opts.provider = 'anthropic';
       active = await runDispatch(prompt, null, 'dispatch-meta-openai-fallback.json');
     }
@@ -2050,21 +2421,27 @@ async function main() {
       // to slot them into FIXER-TEST/ADVERSARIAL and write the prose. (If it
       // recorded nothing, the list says so, which is itself the diagnosis.)
       const recorded = room.entries.map((e) => `  run ${e.id}  (exit ${e.exit})  ${e.cmd}`).join('\n');
+      const still = room.recorder.inflight();
+      // BUG-211: the dominant real failure (BUG-196 r6, both verifiers) was a turn
+      // that ended on "waiting for the matrix run…". Re-running or re-waiting in
+      // the corrective turn repeats it — so this turn ANSWERS, now, from records.
       const corrective = `Your previous answer was DISCARDED: it was not a citation block, so nothing
 in it counts — not as a pass, not as a fail. Evidence exists ONLY as runs the
 harness recorded through ./vrun.mjs in ${room.dir}.
 
+STOP. Do not start, re-run or wait on any run in this turn. Answer NOW, from
+the runs already recorded below. Anything you could not finish goes on
+UNTESTED: lines, saying what and why.
+
 Runs the harness has recorded for you so far (cite these by id):
 ${recorded || '  (none — you have not recorded a single run through ./vrun.mjs yet)'}
-If your evidence commands did not go through \`node ./vrun.mjs <cmd>\`, re-run
-them through it NOW and note the new MANIFEST ids it prints.
-Then answer with ONLY the labelled citation block — no markdown, no headings,
+${still.length ? `Still running (NOT citable yet — name them under UNTESTED: if they matter):\n${still.map((r) => `  ${r.id ? `run ${r.id}` : '(foreground)'}  ${Math.round(r.ms / 1000)}s so far  ${r.cmd}`).join('\n')}\n` : ''}Answer with ONLY the labelled citation block — no markdown, no headings,
 no explanation outside the labels. The case-slug after ADVERSARIAL: must be a
 SHORT tag (letters/digits/hyphen, ≤40 chars), e.g. \`ADVERSARIAL: empty-input run <id>\`:
 
 ${CITATION_CONTRACT}
 
-${REACH_RULE}`;
+${REACH_RULE}${contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : ''}`;
       const second = await runDispatch(corrective, sessionForReprompt, 'dispatch-meta-2.json');
       reprompted = true;
       if (second.code === 0) { active = second; cite = parseCitationReply(second.stdout); }
@@ -2079,8 +2456,41 @@ ${REACH_RULE}`;
   // which the verifier's process could have edited. An empty list is an EMPTY
   // manifest, not a skip: artifact checking is always on for a live run, so a
   // verifier that recorded nothing has, by definition, tested nothing.
-  room.recorder.close();
+  // BUG-210/211: a run still going when the verifier's turn ended is evidence the
+  // verifier asked for — collect it (bounded by what is left of the verifier's
+  // own budget, ≤10 min), then kill whatever is still alive, process group and
+  // all, so no run outlives its room.
+  if (room.recorder.inflight().length) {
+    const left = Math.min(10 * 60_000, Math.max(0, opts.timeoutMin * 60_000 - (Date.now() - dispatchStartedAt)));
+    console.error(`  runs       ${room.recorder.inflight().length} run(s) still in flight after the verifier's turn — collecting for up to ${Math.round(left / 1000)}s`);
+    await room.recorder.settle(left);
+  }
+  const killedRuns = room.recorder.close();
+  if (killedRuns.length) console.error(`  runs       killed ${killedRuns.length} unfinished run(s) at close (not evidence): ${killedRuns.map((r) => r.cmd.slice(0, 60)).join(' | ')}`);
   const manifest = room.entries;
+
+  // BUG-211 draft fallback: the final reply carries no usable citation block but
+  // the verifier FILED a draft (vrun --answer) — judge the latest draft, strictly,
+  // and say so. Never a guessed verdict: it is the verifier's own block, bound to
+  // the harness's own records like any reply. Refused when a run recorded AFTER
+  // the draft contradicts a HOLDS draft (a non-zero exit it does not account for).
+  let usedDraft = null;
+  const drafts = room.recorder.drafts;
+  if (active.code === 0 && cite && cite.violations.length && drafts.length) {
+    const d = drafts[drafts.length - 1];
+    const dc = parseCitationReply(d.text);
+    const later = manifest.filter((e) => e.seq >= d.afterSeq);
+    const cited = new Set([...(dc.fixerIds ?? []), ...(dc.supporting ?? []).map((x) => x.id), ...dc.adversarial.map((a) => a.id)]);
+    // BUG-211 round 2: one rule, in the contract lib (also refuses a draft whose
+    // verdict the final reply contradicts).
+    const refusal = draftFallbackRefusal(cite, dc, later);
+    if (refusal) console.error(`  draft      draft ${drafts.length}${dc.verdict ? ` (${dc.verdict})` : ''} NOT used: ${refusal}`);
+    else {
+      usedDraft = { n: drafts.length, at: new Date(d.ts).toISOString(), later: later.filter((e) => !cited.has(e.id)) };
+      cite = dc;
+      console.error(`  draft      final reply had no usable citation block — judging the verifier's filed draft ${drafts.length} (${usedDraft.at})`);
+    }
+  }
 
   if (!opts.keepCleanroom) {
     untrackScratch(room.dir); untrackScratch(room.recordDir);
@@ -2119,14 +2529,28 @@ ${REACH_RULE}`;
   // itself is never echoed: nothing the verifier types can appear in the
   // report as evidence, in any wording, because evidence text no longer
   // passes through the verifier at all.
+  // BUG-211: an INVALID result says WHICH failure it was and lists what the
+  // harness recorded, so the orchestrator can tell "no verdict at all" (a turn
+  // that ended mid-wait) from a malformed or unbacked one, and see what ran.
+  const runLines = () => [
+    ...manifest.map((e) => `  run ${e.id}  exit ${e.exit}  ${String(e.cmd).slice(0, 120)}`),
+    ...killedRuns.map((r) => `  (unfinished, killed at close after ${Math.round(r.ms / 1000)}s)  ${String(r.cmd).slice(0, 120)}`),
+  ];
   const bail = (headline, violations) => {
     console.log(`VERDICT-CONTRACT: INVALID — ${headline}`);
     for (const viol of violations) console.log(`  VIOLATION: ${viol}`);
     console.log('  (the reply is not echoed: evidence exists only as harness records, and an answer that does not cite them does not count)');
-    if (opts.verdictOut) fs.writeFileSync(opts.verdictOut, [`INVALID — ${headline}`, ...violations.map((x) => `- ${x}`)].join('\n') + '\n');
+    console.log(`  recorded runs (${manifest.length}; drafts filed: ${drafts.length}):`);
+    for (const l of runLines()) console.log(l);
+    if (opts.verdictOut) fs.writeFileSync(opts.verdictOut, [`INVALID — ${headline}`, ...violations.map((x) => `- ${x}`), `recorded runs (${manifest.length}; drafts filed: ${drafts.length}):`, ...runLines()].join('\n') + '\n');
     process.exit(3);
   };
-  if (cite.violations.length) bail('the verifier\'s answer is not a well-formed citation of recorded runs.', cite.violations);
+  if (cite.violations.length) {
+    const noVerdict = cite.verdict == null;
+    bail(noVerdict
+      ? `NO VERDICT — the verifier ended its turn without a citation block${drafts.length ? ' (and its filed draft could not be used)' : ' and filed no draft'}; the runs below were recorded but nothing cites them (BUG-211).`
+      : 'the verifier\'s answer is not a well-formed citation of recorded runs.', cite.violations);
+  }
 
   const composed = composeVerdict(cite, { manifest, knownRuns: opts.runs });
   if (composed.violations.length) bail('the citations do not check out against the harness\'s own records.', composed.violations);
@@ -2137,16 +2561,38 @@ ${REACH_RULE}`;
   const v = validateVerdict(composed.text, { manifest, knownRuns: opts.runs });
   if (!v.valid) bail('the harness-composed verdict failed its own contract (composition self-check; fail-closed).', v.violations);
 
-  if (opts.verdictOut) fs.writeFileSync(opts.verdictOut, composed.text);
+  // BUG-307: the verdict must state the decorrelation that actually happened. `opts.provider`
+  // is the provider that reviewed (after any cause-2 fallback). When it equals the AUTHOR
+  // provider, the cross-provider decorrelation the verdict implies did NOT happen — an
+  // OpenAI-quota fallback to anthropic, or an explicit same-provider run. Say so, loud, as the
+  // first line of the printout and the verdict-out file, so a same-provider check is never read
+  // as an independent cross-provider one.
+  const sameProvider = opts.provider === opts.authorProvider;
+  const fallbackReason = fellBackReason ?? (sameProvider ? 'same-provider-requested' : null);
+  const sameProviderNotice = sameProvider ? `SAME-PROVIDER (fallback: ${fallbackReason ?? 'unspecified'})` : null;
+  const draftNotice = usedDraft ? `DRAFT-VERDICT: the verifier's final reply carried no usable citation block; this is its own filed draft ${usedDraft.n} (${usedDraft.at})${usedDraft.later.length ? `; ${usedDraft.later.length} run(s) recorded after the draft are not cited by it: ${usedDraft.later.map((e) => `${e.id} exit ${e.exit}`).join(', ')}` : ''}` : null;
+  const supportingLines = (composed.supporting ?? []).map((x) => `SUPPORTING-RUN (${x.slug}): run ${x.id} exit ${x.exit} sha256=${x.sha256}  ${x.cmd.slice(0, 120)}`);
+  const preface = [sameProviderNotice, draftNotice].filter(Boolean);
+  if (opts.verdictOut) fs.writeFileSync(opts.verdictOut, [...preface, composed.text, ...supportingLines].join('\n') + (supportingLines.length ? '\n' : ''));
+  for (const l of preface) console.log(l);
   console.log(composed.text.trim());
+  for (const l of supportingLines) console.log(l);
   console.log('');
   const exit = reportValidation(v);
   if (v.valid && runId) {
     // FEAT-208 (advisory only): store the verifier's reach tags beside the verdict. The verdict
     // word is copied from the validation above; the tags decide nothing. Best-effort.
+    // FEAT-215 (advisory only): with a contract, each finding's labels are classified under the
+    // contract policy and the COUNT is printed and stored. The verdict above and the exit code
+    // below are not touched — this is measurement for the audit that must precede enforcement.
+    const policy = contract ? CC.contractPolicy(v.verdict, v.findings, contract) : null;
+    if (policy) {
+      console.log(`CONTRACT POLICY (advisory — the verdict above stands): ${CC.policyLine(policy)}`);
+      policy.findings.forEach((f, i) => console.log(`  #${i + 1} ${f.class === 'would_block' ? 'WOULD BLOCK' : 'deferred   '} ${f.reason} — ${f.text.slice(0, 120)}`));
+    }
     try {
       const file = appendReachRecord(buildReachRecord({ runId, ticket: opts.ticket ?? candidate?.manifest?.ticket ?? null, repo,
-        provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings }));
+        provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings, policy }));
       console.log(`  reach tags recorded (advisory) → ${file}`);
     } catch (e) { console.log(`  WARNING: reach tags not recorded (${e.message}) — the verdict is unaffected`); }
   }
@@ -2158,7 +2604,11 @@ ${REACH_RULE}`;
     console.log('in-process Task subagent cannot produce):');
     console.log(`  node scripts/board-tool.mjs verified --id=<TICKET> --provider=${opts.provider}` +
       `${opts.model ? ` --model=${opts.model}` : ''} --run=${runId ?? 'UNKNOWN-RUN-ID'} --verdict=${String(v.verdict ?? '').toUpperCase()}` +
-      `${candidate ? ` --candidate=${candidate.manifest.hash}` : ''}`);
+      `${candidate ? ` --candidate=${candidate.manifest.hash}` : ''}` +
+      // BUG-307: carry the same-provider provenance into the record the operator pastes, so the
+      // typed entry on the ticket states it too — not just this transient printout.
+      `${sameProvider ? ` --same-provider${fallbackReason ? ` --fallback-reason=${fallbackReason}` : ''}` : ''}`);
+    if (sameProvider) console.log(`  (this verdict is SAME-PROVIDER — ${fallbackReason ?? 'cross-provider decorrelation did not happen'}; keep the --same-provider/--fallback-reason flags so the ticket records it)`);
     if (candidate) console.log(`  (bound to ${candidate.manifest.mode === 'mixed' ? 'MIXED-STATE' : 'clean'} candidate ${candidate.manifest.hash.slice(0, 12)}: a later edit to its files makes a new candidate, which needs its own verdict; board-tool records the mode from the candidate itself)`);
     if (!runId) console.log('  WARNING: the dispatch printed no run id — the board tool will refuse the command above.');
   }

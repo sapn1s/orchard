@@ -342,6 +342,87 @@ const normCmd = (c) => (c ?? '').trim().replace(/\s+/g, ' ').replace(/^["']|["']
  * X`) is left alone conservatively: nothing after a flag is treated as a prefix.
  */
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/**
+ * BUG-211. A leading coreutils `timeout [opts] DURATION` wrapper is NOT part of a
+ * command's identity. Verifiers are told (correctly) that a tool call is capped,
+ * so they bound a long fixer test with `timeout 280 <supplied cmd>`; the recorded
+ * command then failed the stand-in check and a verifier that ran EXACTLY the
+ * supplied test was branded INVALID (BUG-198 run 751916d8, recorded fixer
+ * `timeout 280 npm run verify:bug-198`, exit 0). The wrapper bounds the run; it
+ * does not change what ran. Whether the wrapped run actually FINISHED is a
+ * separate question, decided on the exit code (`timedOutExit`, composeVerdict):
+ * a fixer run killed by its own timeout is not evidence of anything.
+ *
+ * Returns the token index just past a `timeout` wrapper at `toks[i]`, or `i` when
+ * there is none (an unparseable wrapper is left alone — conservative).
+ */
+const TIMEOUT_DUR_RE = /^\d+(?:\.\d+)?[smhd]?$/;
+function skipTimeoutWrapper(toks, i) {
+  if (toks[i] !== 'timeout') return i;
+  let j = i + 1;
+  while (j < toks.length && toks[j].startsWith('-')) {
+    const t = toks[j];
+    if (t === '--preserve-status' || t === '--foreground' || t === '-v' || t === '--verbose') { j += 1; continue; }
+    if (/^--(?:signal|kill-after)=\S+$/.test(t) || /^-[sk]\S+$/.test(t)) { j += 1; continue; }
+    if (t === '-s' || t === '-k' || t === '--signal' || t === '--kill-after') { j += 2; continue; }
+    return i; // an option this reader does not know — not a recognisable wrapper
+  }
+  if (j < toks.length - 1 && TIMEOUT_DUR_RE.test(toks[j])) return j + 1;
+  return i;
+}
+/** True when the command's (env-prefixed) head is a `timeout` wrapper. */
+export function isTimeoutWrapped(c) {
+  const toks = normCmd(c).split(' ');
+  let i = 0;
+  while (i < toks.length && (toks[i] === 'env' || ENV_ASSIGN_RE.test(toks[i]))) i += 1;
+  return skipTimeoutWrapper(toks, i) !== i;
+}
+/**
+ * Exit codes a `timeout`-wrapped command reports when the bound killed it.
+ *
+ * BUG-211 round 2: the set depends on the wrapper's own options, so it is read
+ * from the command, not assumed. coreutils `timeout` exits 124 when it fired;
+ * 137 when `-k` escalated to KILL; and under `--preserve-status` it exits with
+ * the command's status, which for a command killed by the bound's signal is
+ * 128+N (N = the `-s/--signal` value, default TERM → 143). So
+ * `timeout --preserve-status -s INT 60 <fixer>` killed by its bound exits 130,
+ * and `-s HUP` exits 129 — round 1 counted those as finished runs. Without a
+ * command the classic set {124,137,143} is returned (back-compat).
+ *
+ * Residual (documented, not detectable from an exit code): under
+ * `--preserve-status` a command that TRAPS the signal and exits with a code of
+ * its own choosing looks like a finished run. A test that lies about its exit
+ * can do that without any wrapper, so this opens nothing new.
+ */
+const SIGNUM = { HUP: 1, INT: 2, QUIT: 3, ILL: 4, TRAP: 5, ABRT: 6, BUS: 7, FPE: 8, KILL: 9, USR1: 10, SEGV: 11, USR2: 12, PIPE: 13, ALRM: 14, TERM: 15 };
+function signalNumber(v) {
+  const s = String(v ?? '').toUpperCase().replace(/^SIG/, '');
+  if (/^\d{1,2}$/.test(s)) return Number(s);
+  return SIGNUM[s] ?? null;
+}
+function timeoutSignal(c) {
+  const toks = normCmd(c).split(' ');
+  let i = 0;
+  while (i < toks.length && (toks[i] === 'env' || ENV_ASSIGN_RE.test(toks[i]))) i += 1;
+  if (toks[i] !== 'timeout') return 15;
+  let sig = 15;
+  for (let j = i + 1; j < toks.length && toks[j].startsWith('-'); j++) {
+    const t = toks[j];
+    let v = null;
+    if (t === '-s' || t === '--signal') v = toks[++j];
+    else if (/^--signal=/.test(t)) v = t.slice(9);
+    else if (/^-s\S+$/.test(t)) v = t.slice(2);
+    else if (t === '-k' || t === '--kill-after') { j++; continue; }
+    if (v != null) sig = signalNumber(v) ?? sig;
+  }
+  return sig;
+}
+export const timedOutExit = (exit, cmd) => {
+  if (exit === 124 || exit === 137) return true;
+  const sig = cmd == null ? 15 : timeoutSignal(cmd);
+  return exit === 128 + sig;
+};
+
 function canonCmd(c) {
   const s = normCmd(c);
   if (!s) return s;
@@ -351,6 +432,8 @@ function canonCmd(c) {
   while (i < toks.length) {
     if (toks[i] === 'env') { i += 1; continue; }
     if (ENV_ASSIGN_RE.test(toks[i])) { assigns.push(toks[i]); i += 1; continue; }
+    const k = skipTimeoutWrapper(toks, i);
+    if (k !== i) { i = k; continue; }
     break;
   }
   const rest = toks.slice(i).join(' ');
@@ -386,6 +469,9 @@ function bareCmd(c) {
   while (i < toks.length) {
     if (toks[i] === 'env') { i += 1; continue; }
     if (ENV_ASSIGN_RE.test(toks[i])) { i += 1; continue; }
+    // BUG-211: a `timeout` bound cannot make a run DISTINCT either.
+    const k = skipTimeoutWrapper(toks, i);
+    if (k !== i) { i = k; continue; }
     break;
   }
   const rest = toks.slice(i).join(' ');
@@ -809,6 +895,7 @@ VERDICT: HOLDS
 VERDICT: BROKEN
 CLAIM: <the requirement you tested, restated in your own words, on this ONE line>
 FIXER-TEST: run <id>
+SUPPORTING: <case-slug> run <id>
 ADVERSARIAL: <case-slug> run <id>
 WHY-UNCOVERED: <one line: what the existing test does NOT exercise, which this adversarial run does>
 UNTESTED: <what you could NOT test and why — concrete; "nothing" is not accepted>
@@ -821,8 +908,15 @@ Rules:
   re-cited id, or an exit code inconsistent with your verdict makes the answer
   INVALID.
 - FIXER-TEST must cite your run of the harness-supplied test command, exactly
-  as given under "HOW TO RUN THINGS". An ADVERSARIAL case must cite a run of a
-  DIFFERENT command (write your own scratch test and run it through ./vrun.mjs).
+  as given under "HOW TO RUN THINGS" (a leading \`timeout <secs>\` bound is
+  fine — but a fixer run the bound KILLED, exit 124/137/143, proves nothing).
+  An ADVERSARIAL case must cite a run of a DIFFERENT command (write your own
+  scratch test and run it through ./vrun.mjs).
+- Exactly ONE run is THE fixer test. Further recorded runs that back your
+  verdict (a second slice of a multi-part fixer suite, a repeat) go on
+  SUPPORTING lines, one run each — optional, never required. They are listed
+  beside the verdict, must be distinct recorded runs, and under HOLDS must
+  exit 0 like every other cited run.
 - Repeat the ADVERSARIAL + WHY-UNCOVERED pair (in that order) for each extra
   adversarial case. At least one is required. Each cites its OWN recorded run.
 - UNTESTED may span several lines; put the UNTESTED: label on EVERY line.
@@ -831,9 +925,12 @@ Rules:
   adversarial test to exit 0 when the code survives it, because a HOLDS verdict
   citing any run with a non-zero exit is inconsistent and INVALID.
 - Every non-empty line of your answer MUST start with one of the labels above.
-  No preamble, no headings, no === sections, no output excerpts, no epilogue.`;
+  No preamble, no headings, no === sections, no output excerpts, no epilogue.
+  The block must be the LAST thing you write, as bare text: never inside a
+  code fence, and nothing after it (an answer that goes on after its block is
+  read as unfinished and is INVALID).`;
 
-const CITE_LINE_RE = /^(VERDICT|CLAIM|FIXER-TEST|ADVERSARIAL|WHY-UNCOVERED|UNTESTED|FINDING):\s*(.*)$/i;
+const CITE_LINE_RE = /^(VERDICT|CLAIM|FIXER-TEST|SUPPORTING|ADVERSARIAL|WHY-UNCOVERED|UNTESTED|FINDING):\s*(.*)$/i;
 const CITE_ID_RE = /^run\s+([A-Fa-f0-9]{6,64})$/i;
 const CITE_ADV_RE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,39})\s+run\s+([A-Fa-f0-9]{6,64})$/i;
 // LENIENT id extraction (BUG-097): the SUBSTANCE bar is "this line cites a run
@@ -843,6 +940,12 @@ const CITE_ADV_RE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,39})\s+run\s+([A-Fa-f0-9]{6,64
 // consistent. Missing id ⇒ still a violation (no evidence); ugly shape ⇒
 // normalised, not discarded.
 const CITE_ID_ANYWHERE_RE = /\brun\s+([A-Fa-f0-9]{6,64})\b/i;
+// BUG-211 round 2: a code-fence opener (CommonMark: ≥3 backticks or tildes), and a
+// verdict STATED on any line in any markdown decoration (`> VERDICT: BROKEN`,
+// `**VERDICT:** HOLDS`, `## VERDICT: BROKEN`), fenced or not.
+const FENCE_OPEN_RE = /^(`{3,}|~{3,})/;
+const LABELISH_RE = /^[A-Z][A-Z0-9-]{2,40}:/;
+const VERDICT_MENTION_RE = /^[\s>*_#`|-]*VERDICT[\s*_`]*:[\s*_`]*(HOLDS|BROKEN)\b/i;
 
 /**
  * Normalise a free-text adversarial case tag into a valid short slug
@@ -886,13 +989,41 @@ export function parseCitationReply(text) {
   const adversarial = [];
   const untested = [];
   const findings = [];
+  // BUG-211: every FIXER-TEST id, in order (multi-run fixer evidence), plus
+  // explicitly labelled SUPPORTING runs. composeVerdict picks THE canonical fixer
+  // run against the harness-supplied command and lists the rest as supporting.
+  const fixerIds = [];
+  const supporting = [];
   let verdict = null, claim = null, fixerId = null;
   let verdicts = 0, fixers = 0, extraClaims = 0, stray = 0;
+  // BUG-211 round 2 — POSITION. Leniency about prose (BUG-097) must not mean
+  // "citations count wherever they appear": a reply whose citation lines sit
+  // inside a code fence is QUOTING a block, and a reply that goes on after its
+  // block ("Still waiting for the run.") did not finish. So the citation block is
+  // a well-defined element: the LAST non-blank content of the reply, contiguous
+  // (blank lines allowed, no prose inside it), and never inside a fence.
+  // Preamble prose before the block stays allowed (55 of 911 real final answers
+  // carry one; 0 of 911 fence their block, 1 has trailing text — measured
+  // 2026-11-28 over every clean-room verifier transcript on this machine).
+  const kinds = []; // per line: 'blank' | 'cite' | 'other' (fenced lines are 'other')
+  const statedVerdicts = []; // every verdict the reply STATES, anywhere, in any decoration
+  let fence = null, fencedCites = 0;
   const lines = String(text ?? '').split('\n');
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
-    if (!t) continue;
+    const vm = VERDICT_MENTION_RE.exec(t);
+    if (vm) statedVerdicts.push(vm[1].toUpperCase());
+    if (fence) {
+      kinds.push(t ? 'other' : 'blank');
+      if (new RegExp(`^${fence.ch === '`' ? '`' : '~'}{${fence.n},}\\s*$`).test(t)) fence = null;
+      else if (CITE_LINE_RE.test(t)) fencedCites++;
+      continue;
+    }
+    const fo = FENCE_OPEN_RE.exec(t);
+    if (fo) { fence = { ch: fo[1][0], n: fo[1].length }; kinds.push('other'); stray++; continue; }
+    if (!t) { kinds.push('blank'); continue; }
     const m = CITE_LINE_RE.exec(t);
+    kinds.push(m ? 'cite' : LABELISH_RE.test(t) ? 'labelish' : 'other');
     if (!m) {
       // Unlabelled free text. It can never become evidence (the harness composes
       // the verdict from its own records, and never echoes the reply), so it is
@@ -917,15 +1048,19 @@ export function parseCitationReply(text) {
       else extraClaims++;
     } else if (label === 'FIXER-TEST') {
       fixers++;
-      if (fixers === 1) {
-        const idm = CITE_ID_ANYWHERE_RE.exec(rest);
-        if (idm) {
-          fixerId = idm[1].toLowerCase();
-          if (!CITE_ID_RE.test(rest)) normalized.push(`FIXER-TEST line ${i + 1}: extra text around the citation ignored (cited run ${fixerId})`);
-        } else {
-          violations.push('`FIXER-TEST:` must cite the recorder id of your run of the supplied test command, as `run <id>`');
-        }
+      const idm = CITE_ID_ANYWHERE_RE.exec(rest);
+      if (idm) {
+        const id = idm[1].toLowerCase();
+        fixerIds.push(id);
+        if (fixerId == null) fixerId = id;
+        if (!CITE_ID_RE.test(rest)) normalized.push(`FIXER-TEST line ${i + 1}: extra text around the citation ignored (cited run ${id})`);
+      } else {
+        violations.push('`FIXER-TEST:` must cite the recorder id of your run of the supplied test command, as `run <id>`');
       }
+    } else if (label === 'SUPPORTING') {
+      const idm = CITE_ID_ANYWHERE_RE.exec(rest);
+      if (!idm) violations.push(`\`SUPPORTING:\` line ${i + 1} cites no recorded run — it must reference a run you made through ./vrun.mjs as \`run <id>\``);
+      else supporting.push({ slug: slugifyCaseTag(rest.slice(0, idm.index).trim() || 'supporting', supporting.length), id: idm[1].toLowerCase() });
     } else if (label === 'ADVERSARIAL') {
       const idm = CITE_ID_ANYWHERE_RE.exec(rest);
       if (!idm) {
@@ -948,12 +1083,31 @@ export function parseCitationReply(text) {
     }
   }
   if (stray) normalized.push(`${stray} unlabelled line(s) ignored — free text is not parsed, not counted and never echoed`);
+  // BUG-211 round 2 — position violations (see the loop head).
+  if (fencedCites) violations.push(`${fencedCites} citation line(s) inside a code fence — a fenced block is a quotation, not an answer; the citation block must be bare text`);
+  const firstCite = kinds.indexOf('cite');
+  const lastCite = kinds.lastIndexOf('cite');
+  if (lastCite >= 0) {
+    const after = kinds.slice(lastCite + 1).filter((k) => k !== 'blank').length;
+    if (after) violations.push(`${after} non-blank line(s) after the citation block — the block must be the LAST thing in the answer (a reply that goes on after its citations, e.g. "still waiting for the run…", did not finish)`);
+    // A mis-spelled LABEL inside the block (real: `WHY-UNCOUVERED-NOTE-SEE-NEXT-LINE:`
+    // in an otherwise valid answer) is cosmetic and stays ignored; PROSE inside it is not.
+    const inside = kinds.slice(firstCite, lastCite).filter((k) => k === 'other').length;
+    if (inside) violations.push(`${inside} unlabelled line(s) inside the citation block — the block is one contiguous run of labelled lines (put the label on every line)`);
+  }
+  if (new Set(statedVerdicts).size > 1) violations.push(`the answer states conflicting verdicts (${statedVerdicts.join(' / ')}) — one answer, one verdict`);
   if (verdicts === 0) violations.push('no `VERDICT:` line (static prose is not a verdict)');
   if (verdicts > 1) violations.push(`${verdicts} \`VERDICT:\` lines — exactly one is allowed`);
   if (extraClaims) violations.push(`${extraClaims + 1} \`CLAIM:\` lines — CLAIM is a single line and only the first could count; extras are rejected (0322f40e lineage)`);
   if (!claim || claim.length < 20) violations.push('missing/too-short `CLAIM:` line (restate the requirement you tested)');
   if (fixers === 0) violations.push('no `FIXER-TEST: run <id>` citation — the fixer\'s own test must be re-run through the recorder and cited');
-  if (fixers > 1) violations.push(`${fixers} \`FIXER-TEST:\` lines — exactly one is allowed`);
+  // BUG-211: more than one FIXER-TEST line is no longer a parse violation. A
+  // multi-slice fixer suite legitimately yields several recorded runs (BUG-196
+  // round 7: three, all exit 0, verdict discarded for the count alone). The
+  // substance bar is unchanged — composeVerdict still requires that exactly one
+  // of them is a run of THE supplied command when one is pinned, and binds,
+  // de-duplicates and exit-checks every one of them against the manifest.
+  if (fixerIds.length > 1) normalized.push(`${fixerIds.length} FIXER-TEST lines — the harness picks the canonical fixer run and lists the rest as supporting`);
   if (!adversarial.length) violations.push('no `ADVERSARIAL: <case-slug> run <id>` citation — a verdict that only re-runs the fixer\'s fixture inherits the fixer\'s blind spot');
   for (const a of adversarial) {
     if (a.why == null || a.why.length < 10) violations.push(`adversarial case "${a.slug}" has no substantive \`WHY-UNCOVERED:\` line`);
@@ -968,7 +1122,35 @@ export function parseCitationReply(text) {
       break;
     }
   }
-  return { verdict, claim, fixerId, adversarial, untested, findings, violations, normalized };
+  return { verdict, claim, fixerId, fixerIds, supporting, adversarial, untested, findings, violations, normalized, statedVerdicts };
+}
+
+/**
+ * BUG-211 draft fallback — may the verifier's filed draft be judged in place of
+ * its final reply? Returns null when it may, else the reason it may not.
+ *
+ *  - the draft must itself be well-formed;
+ *  - the FINAL reply must not state a different verdict (round 2: round 1 judged
+ *    a HOLDS draft even when the verifier's final word said BROKEN — the final
+ *    reply was malformed, so its verdict was silently replaced by an older one);
+ *  - a HOLDS draft must not be contradicted by a LATER run that exited non-zero
+ *    and that it does not cite (round 1, unchanged).
+ *
+ * @param {object} finalCite  parseCitationReply(final reply)
+ * @param {object} draftCite  parseCitationReply(draft text)
+ * @param {object[]} later    manifest entries recorded after the draft
+ */
+export function draftFallbackRefusal(finalCite, draftCite, later = []) {
+  if (draftCite.violations.length) return 'the draft is not well-formed either';
+  const stated = [...new Set(finalCite?.statedVerdicts ?? [])];
+  const disagree = stated.filter((v) => v !== draftCite.verdict);
+  if (disagree.length) return `the final reply states VERDICT ${disagree.join('/')} but the draft says ${draftCite.verdict} — the verifier's last word disagrees with its draft`;
+  if (draftCite.verdict === 'HOLDS') {
+    const cited = new Set([...(draftCite.fixerIds ?? []), ...(draftCite.supporting ?? []).map((x) => x.id), ...draftCite.adversarial.map((a) => a.id)]);
+    const contradicting = later.filter((e) => e.exit !== 0 && !cited.has(e.id));
+    if (contradicting.length) return `${contradicting.length} later run(s) exited non-zero (${contradicting.map((e) => `${e.id} exit ${e.exit}`).join(', ')})`;
+  }
+  return null;
 }
 
 // The ONE closed vocabulary of structure-shaped lines the composed document
@@ -979,7 +1161,7 @@ export function parseCitationReply(text) {
 // OUTPUT excerpts (`excerptOutput`) derive from `isStructureShaped`, so a new
 // slot added to the contract is automatically covered by both. `MANIFEST:` and
 // friends are in the set, so a MANIFEST-shaped citation is caught either way.
-const STRUCTURE_SHAPED_RE = /^\s*(VERDICT|CLAIM|FIXER-TEST|ADVERSARIAL|WHY-UNCOVERED|UNTESTED|FINDING|RAN|EXIT|MANIFEST|OUTPUT)\s*:/i;
+const STRUCTURE_SHAPED_RE = /^\s*(VERDICT|CLAIM|FIXER-TEST|SUPPORTING|ADVERSARIAL|WHY-UNCOVERED|UNTESTED|FINDING|RAN|EXIT|MANIFEST|OUTPUT)\s*:/i;
 const isStructureShaped = (l) => SECTION_RE.test(String(l).trim()) || STRUCTURE_SHAPED_RE.test(String(l));
 
 /**
@@ -1052,11 +1234,31 @@ export function composeVerdict(cite, opts = {}) {
     used.add(e.id);
     return e;
   };
-  const fixer = cite.fixerId ? lookup(cite.fixerId, '`=== FIXER-TEST ===`') : null;
-  if (!cite.fixerId) violations.push('no fixer-test citation to compose evidence from');
   const known = (Array.isArray(opts.knownRuns) ? opts.knownRuns : []).map(normCmd).filter(Boolean);
+  // BUG-211: choose THE canonical fixer run. With a pinned (harness-supplied)
+  // command it is the first FIXER-TEST id whose RECORDED command is that command;
+  // without one it is the first FIXER-TEST id (exactly as unpinned as before).
+  // Every other FIXER-TEST id is demoted to a supporting run — still bound,
+  // de-duplicated and exit-checked; never silently dropped.
+  const fixerIds = Array.isArray(cite.fixerIds) && cite.fixerIds.length ? cite.fixerIds : (cite.fixerId ? [cite.fixerId] : []);
+  const findEntry = (id) => entries.find((x) => String(x.id).toLowerCase() === String(id ?? '').toLowerCase());
+  let canonicalId = fixerIds[0] ?? null;
+  if (known.length && fixerIds.length > 1) {
+    const hit = fixerIds.find((id) => { const e = findEntry(id); return e && known.some((k) => sameCmd(k, e.cmd)); });
+    if (hit) canonicalId = hit;
+  }
+  const fixer = canonicalId ? lookup(canonicalId, '`=== FIXER-TEST ===`') : null;
+  if (!canonicalId) violations.push('no fixer-test citation to compose evidence from');
   if (fixer && known.length && !known.some((k) => sameCmd(k, fixer.cmd))) {
     violations.push(`\`=== FIXER-TEST ===\` cites run ${fixer.id}, whose recorded command (${normCmd(fixer.cmd).slice(0, 80)}) is not the harness-supplied fixer test command — "the fixer's own test" means THE fixer's test, not a stand-in`);
+  }
+  if (fixer && isTimeoutWrapped(fixer.cmd) && timedOutExit(fixer.exit, fixer.cmd)) {
+    violations.push(`\`=== FIXER-TEST ===\` cites run ${fixer.id}, which its own \`timeout\` bound killed (exit ${fixer.exit}) — a fixer test that did not finish is not evidence either way; re-run it to completion (vrun --bg / --wait) or cite a run that finished`);
+  }
+  const supporting = [];
+  for (const s of [...fixerIds.filter((id) => id !== canonicalId).map((id, k) => ({ slug: `fixer-test-${k + 2}`, id })), ...(cite.supporting ?? [])]) {
+    const e = lookup(s.id, `supporting run "${s.slug}"`);
+    if (e) supporting.push({ ...s, entry: e });
   }
   const advs = [];
   for (const a of cite.adversarial ?? []) {
@@ -1067,13 +1269,13 @@ export function composeVerdict(cite, opts = {}) {
     if (e) advs.push({ ...a, entry: e });
   }
   if (cite.verdict === 'HOLDS') {
-    for (const e of [fixer, ...advs.map((x) => x.entry)]) {
+    for (const e of [fixer, ...advs.map((x) => x.entry), ...supporting.map((x) => x.entry)]) {
       if (e && e.exit !== 0) violations.push(`\`VERDICT: HOLDS\` is inconsistent with cited run ${e.id} exiting ${e.exit} — HOLDS means every break attempt failed, and a failed break attempt exits 0`);
     }
   }
   if (violations.length || !fixer || !advs.length) {
     if (!violations.length) violations.push('nothing composable — no usable citations');
-    return { text: null, violations };
+    return { text: null, violations, supporting: [] };
   }
   const section = (banner, why, e) => [
     banner,
@@ -1097,7 +1299,9 @@ export function composeVerdict(cite, opts = {}) {
     ...cite.findings.map(composeFinding),
     '',
   ].join('\n');
-  return { text, violations: [] };
+  // Supporting runs are returned for the harness to list BESIDE the verdict
+  // (outside its closed banner set, so validateVerdict is unchanged).
+  return { text, violations: [], supporting: supporting.map((x) => ({ slug: x.slug, id: x.entry.id, cmd: normCmd(x.entry.cmd), exit: x.entry.exit, sha256: x.entry.sha256 })) };
 }
 
 /**

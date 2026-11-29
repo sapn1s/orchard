@@ -378,6 +378,14 @@ function readPushUpdates() {
  * Only a genuinely unreadable object throws (fail-closed); every pushed tip was checked to exist.
  */
 const tipNotes = new Set();
+/**
+ * ARCH-023 r11 (IV mx1ofyqg F1, option C) — actionable hints that MUST survive the bounded
+ * refusal (printed as `required` lines, never folded into the elidable notes). Today: the
+ * "fetch first" hint, set when the destination advertises tips this clone does not have, i.e.
+ * the remote moved since the last fetch and commits it already contains may be judged as new.
+ * The refusal itself is kept (a safe over-scan); the hint names the one-step way out.
+ */
+const pushHints = [];
 function allowlistBlobAt(tip) {
   const opts = { cwd: scanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
   const type = execFileSync('git', ['cat-file', '-t', `${tip}^{}`], opts).trim();
@@ -421,10 +429,16 @@ function destinationAdvertisedTips() {
   }
   const HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
   const cand = [...new Set(out.split('\n').map((l) => l.split('\t')[0]).filter((s) => HEX.test(s)))];
-  if (!cand.length) return { shas: [], listed: true, note: null };
+  if (!cand.length) return { shas: [], listed: true, note: null, missing: 0 };
   const have = gitIn(['cat-file', '--batch-check=%(objectname) %(objecttype)'], `${cand.join('\n')}\n`).toString('utf8').split('\n')
     .map((l) => l.split(' ')).filter((f) => f.length === 2 && HEX.test(f[0]) && f[1] !== 'missing').map((f) => f[0]);
-  return { shas: have, listed: true, note: null };
+  // r11: "missing" counts only advertised BRANCH tips (refs/heads/*) absent here — the case of a
+  // remote branch that moved since the last fetch. Hosts also advertise refs a fetch never brings
+  // (GitHub refs/pull/*), so counting every absent tip would print the hint on nearly every push.
+  const haveSet = new Set(have);
+  const branchTips = new Set(out.split('\n').map((l) => l.split('\t')).filter((f) => f.length === 2 && HEX.test(f[0]) && f[1].startsWith('refs/heads/')).map((f) => f[0]));
+  const missing = [...branchTips].filter((s) => !haveSet.has(s)).length;
+  return { shas: have, listed: true, note: null, missing };
 }
 function enumeratePushRange(updates) {
   const ZERO = ZERO_SHA;
@@ -435,6 +449,9 @@ function enumeratePushRange(updates) {
   push.published = published.length;
   push.advertisedListed = adv.listed;
   if (adv.note) tipNotes.add(adv.note);
+  if (adv.listed && adv.missing > 0) {
+    pushHints.push(`LEAK GATE: FETCH FIRST — the push destination advertises ${adv.missing} branch tip(s) this clone does not have (it moved since your last fetch), so commits it may already contain could not be subtracted and are judged here as new. If this refuses on old, already-published commits, run \`git fetch\` for that remote and push again: the gate then judges only what is really new.`);
+  }
   for (const s of published) push.nots.push(s);
   for (const u of push.updates) {
     if (ZERO.test(u.local)) continue; // a ref deletion transmits no objects
@@ -693,7 +710,7 @@ if (TREE_MODE) {
           const imgN = sum((r) => r.imgHits);
           const failLine = `LEAK GATE: FAIL — ${hitList.length} hit(s)${imgN ? ` (incl. ${imgN} non-allowlisted image(s))` : ''} in ${filesHit} file(s) across ${groups.size} push group(s) [PUSH ${updates.length} ref update(s); ${failing.length} of ${groups.size} allowlist group(s) failed].`;
           emitSummaryFail({
-            hitList, noteLines, failLine,
+            hitList, noteLines, failLine, hintLines: [...new Set(failing.flatMap((x) => x.report.hints || []))],
             waived: { own: sum((r) => r.waived.own), list: sum((r) => r.waived.list), sanctioned: sum((r) => r.waived.sanctioned) },
           });
         }
@@ -1295,6 +1312,7 @@ const summaryFail = SUMMARY && hits > 0;
 if (!summaryFail) {
   console.log(RAN_LINE);
   for (const n of notes) console.log(n);
+  if (hits > 0) for (const h of pushHints) console.log(h); // a hint for a refusal; noise on a PASS
   for (const l of allowedHits) console.log(`LEAK GATE: waived ${l}`);
   for (const l of ownWaived) console.log(`LEAK GATE: waived ${l}`);
   for (const l of listWaived) console.log(`LEAK GATE: waived ${l}`);
@@ -1361,7 +1379,7 @@ function agentFixBlock() {
  * whole or counted in "+N more", an over-long hit is shortened in its MIDDLE here (location and
  * label kept) rather than cut by the host, and no cut splits a multi-byte character.
  */
-function emitSummaryFail({ hitList, noteLines, waived, failLine }) {
+function emitSummaryFail({ hitList, noteLines, waived, failLine, hintLines = [] }) {
   const waiverTotal = waived.own + waived.list + waived.sanctioned;
   // The collapsed count MUST contain the word "waived" so the host's PASS-with-waivers
   // detector (/\bwaived\b/ in claude-runtime.ts + git.ts) still fires (BUG-268 P8).
@@ -1377,6 +1395,7 @@ function emitSummaryFail({ hitList, noteLines, waived, failLine }) {
   ];
   const items = [
     ...agentFixBlock().map((text) => ({ text, stream: 'out', kind: 'required' })),
+    ...hintLines.map((text) => ({ text, stream: 'out', kind: 'required' })),
     ...hitList.map((h) => ({ text: `${h.at}: [${h.token}]`, stream: 'out', kind: 'entry' })),
     { text: RAN_LINE, stream: 'out', kind: 'required' },
     ...noteLines.map((text) => ({ text, stream: 'out', kind: 'optional' })),
@@ -1398,14 +1417,14 @@ if (hits > 0) {
     // BUG-272 r7 — a child of a multi-group push: hand the parent the STRUCTURED verdict so ONE
     // bounded refusal is printed for the whole push (BUG-300), instead of printing its own.
     fs.writeFileSync(PUSH_GROUP_REPORT, JSON.stringify({
-      hits: jsonHits, notes, hitCount: hits, imgHits, scanned: files.length, files: [...perFile.keys()], mode,
+      hits: jsonHits, notes, hints: pushHints, hitCount: hits, imgHits, scanned: files.length, files: [...perFile.keys()], mode,
       waived: { own: ownWaived.length, list: listWaived.length, sanctioned: allowedHits.length },
     }));
     process.exit(1);
   }
   if (summaryFail) {
     emitSummaryFail({
-      hitList: jsonHits, noteLines: notes, failLine,
+      hitList: jsonHits, noteLines: notes, failLine, hintLines: pushHints,
       waived: { own: ownWaived.length, list: listWaived.length, sanctioned: allowedHits.length },
     });
   }

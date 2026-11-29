@@ -673,3 +673,43 @@ worth its risk.
 
 ### 2026-11-29 — drain-r4-lane
 - **Verification recorded:** dispatch anthropic run 97adc2f6-51c3-4f89-8eb6-4d3cebbc57e5 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r10 IV re-run mx1ofyqg-3ae1b2b5 (confined run, 19/0). No unjudged object. BROKEN on 2 reachable non-leak findings: unfetched-remote over-scan false refusal; preflight ignores pushRemote.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — orchestrator
+- **Orchestrator decision (r11, option C):** ORCHESTRATOR DECISION (relayed by the drain r5 lane, 2026-11-29; reopenable from this ticket): option C. Keep the safe over-scan refusal for F1 and add an actionable "fetch first" hint when the destination advertises tips this clone does not have, i.e. when the scan may cover commits the un-fetched remote already contains. Fix F2: the host preflight resolves the push remote the way git does (the branch pushRemote, then remote.pushDefault, then the branch remote). Add must-FAIL tests for both findings, then ONE clean-room IV through the Docker sandbox wrapper, printing the suite non-zero check count first.
+
+### 2026-11-29 — drain-r5-lane
+- **r11 build (option C): fetch-first hint + push-remote resolution:** r11 build, orchestrator option C (IV mx1ofyqg-3ae1b2b5 F1/F2).
+
+  F1, GATE (scripts/leak-gate.mjs): the refusal is KEPT (safe over-scan). destinationAdvertisedTips now also counts advertised BRANCH tips (refs/heads/*) that are absent locally; refs a fetch never brings (refs/pull/*) are not counted. When that count is above 0, a "LEAK GATE: FETCH FIRST" hint names `git fetch` and explains that commits the remote may already contain were judged as new. The hint is a REQUIRED line of the bounded --summary refusal, placed right after the AGENT block, so it survives an over-cap refusal. It travels in the multi-group child report (hints[]) and is printed once in the combined refusal. It also reaches the runtime preflight text. It is printed only on a refusal, never on a PASS. Subtraction semantics are unchanged.
+
+  F2, PREFLIGHT (src/server/runtime/claude-runtime.ts runPushLeakCheckForRepoAsync): the push remote is resolved the way git does it: the branch pushRemote, then remote.pushDefault, then the branch remote. When the push remote differs from the upstream remote (a triangular workflow), the branch is judged under its own name on the push remote. With no upstream, a pushRemote now decides, instead of producing a "no upstream / N remotes" error. The upstream remote name is read from config, so a remote whose name contains a slash resolves correctly (before, the name was cut at the first slash and get-url failed).
+
+  SUITE scripts/verify-arch-023-r11.mjs (real git, run confined): 17/0.
+  Must-FAIL, the same file run from an export of HEAD 46b7985: 8 passed, 9 failed.
+  - No hint: A2, A2b, A4, A5 and A7 fail.
+  - The preflight said PASS or error while the real push refused: B1, B2 and B4 fail.
+  - Slash in the remote name gives an error: B5 fails.
+  Controls that pass on both trees:
+  - A1: the refusal is kept.
+  - A3: after a fetch, 1 commit is judged and the push passes.
+  - A6, A6b, A6c: no hint on an up-to-date clone, on a PASS, or for refs/pull/*.
+  - B3: precedence.
+  - B6, B7: no push config, or a pushRemote equal to the upstream remote.
+
+  Anti-regressions (all confined):
+  - verify-arch-023-r10 19/0
+  - push-range 77/0
+  - r9 15/0
+  - bug-272-r7 49/0
+  - bug-272-r8 39/0
+  - verify-bug-272 47/0
+  - bug-272-r3 27/27
+  - bug-268-leak-check 19/0
+  - bug-268-leak-check-client 43/0
+  tsc is clean.
+
+  The fixtures are SYNTHETIC scratch repos built to mirror real use: a teammate clone pushing, a fork remote, 60 old hit files to force the cap, and a refs/pull ref.
+
+  regressed-from: ARCH-023 r10 (the F1 over-scan without guidance). F2 is pre-existing.
+  Bucket: SECURITY, so ONE clean-room IV follows.
+  Evidence: drain-2026-11-29/r5/ (a023-after.txt, a023-mustfail.txt, ar-*.txt).

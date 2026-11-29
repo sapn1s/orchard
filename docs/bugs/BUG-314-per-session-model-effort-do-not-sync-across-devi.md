@@ -92,3 +92,6 @@ BUG-313 made the per-session **permissionMode** have one server-owned, HMAC-seal
 
 ### 2026-11-25 — agent
 - **Filed:** through the board tool; the record was validated before it was written.
+
+### 2026-11-29 — worker
+- **parked: never independently verified:** Drain 2026-11-29 finish lane: parked, no independent verdict recorded on any bytes. The code is committed in the drain commits (afdb2e3/d2dd8b9), unverified, so it blocks pushing origin/main..main. Next step: independent-verify --range over the committing commit (the --ticket mode cannot see committed bytes). Not run this round to keep quota (grey 5h near the stop).

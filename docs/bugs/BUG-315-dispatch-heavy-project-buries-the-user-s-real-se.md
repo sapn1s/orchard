@@ -723,3 +723,6 @@
 
 ### 2026-11-26 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic/opus-4-8 run 43c85b52-10a4-4d8c-ab62-901b146c0aac — VERDICT: BROKEN — mixed-state candidate 9b42ece61606. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker
+- **parked: multi-round BROKEN, needs dedicated lane:** Drain 2026-11-29 finish lane: parked, not worked this round. Latest typed verdict is BROKEN after a multi-round history; the code is committed in the drain's server-core/web-UI commits (afdb2e3/d2dd8b9) with that BROKEN standing, so it blocks pushing origin/main..main. It is beyond a drain's 2-fix-round cap and needs a dedicated lane or design review. Committed bytes can be verified with independent-verify --range (not --ticket, which only sees uncommitted diffs).

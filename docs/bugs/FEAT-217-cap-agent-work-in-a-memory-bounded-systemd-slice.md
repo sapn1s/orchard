@@ -177,3 +177,6 @@ Agent work runs inside a capped systemd user slice. A runaway agent is throttled
 - **regressed-from:** the argv-expansion corruption (defect 1) is a latent hole in the round-1 scope formation (`agentSpawnArgs`) and the round-4 bashrc wrapper; the glob injection (defect 2) is a gap in the round-5 `stopScopeUnit`; the probe-hang (defect 4) is a gap in the round-5 bashrc bus probe.
 - **Risk bucket:** session-lifecycle + regression-prone — independent clean-room verify WARRANTED before VERIFIED (verify-feat-217-slice.mjs + verify-feat-217-pathways.mjs + verify-feat-217-bashrc.mjs + verify-feat-199-r12-priority.mjs).
 - **Open / handoff:** the Orchard server must be RESTARTED by the user for the agentSpawnArgs / release / land changes to take effect on new spawns; the ~/.bashrc change applies to new login shells.
+
+### 2026-11-29 — worker
+- **parked: never independently verified:** Drain 2026-11-29 finish lane: parked, no independent verdict recorded on any bytes. The code is committed in the drain commits (afdb2e3/d2dd8b9), unverified, so it blocks pushing origin/main..main. Next step: independent-verify --range over the committing commit (the --ticket mode cannot see committed bytes). Not run this round to keep quota (grey 5h near the stop).

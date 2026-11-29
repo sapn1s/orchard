@@ -3956,3 +3956,6 @@ UNREACHABLE. Round 27's two edits behave as specified and compose with the bound
 
 ### 2026-11-25 — orchestrator
 - **close:** Orchestrator: closed on HOLDS run 2ff12a26. Live server needs a restart to pick up rounds 23-27.
+
+### 2026-11-29 — worker
+- **HOLDS on older bytes, re-verify owed:** Drain 2026-11-29 finish lane: the latest verdict is HOLDS, but on OLDER bytes. Shared files in its candidate changed since (mostly public/app.js, src/server/index.ts and agent-bridge.ts, through other drained tickets). So the HOLDS does not cover HEAD, and the ticket blocks pushing origin/main..main until re-verified with independent-verify --range over the drain commits. Not re-dispatched this round (quota). Own suites on HEAD: verify-feat-126-r26 21/0, verify-feat-126-requests-store 70/0.

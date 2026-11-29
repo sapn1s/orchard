@@ -397,3 +397,6 @@ Scope stays NARROWED to permissionMode. Security invariant unchanged: the push c
   - ui-M0 guard fix: U5 removed from the M0 must-fail set `['U1','U2','U5']`→`['U1','U2']` (+ legs list + banner/summary text). Rationale: M0 is the BUG-293-era mutant that removes the follower-poll read; the new POST path reaches B via the LIVE permission-mode fanout, so U5 correctly HOLDS under M0 (observed `pressed:'true'`) and no longer belongs in that must-fail set. Re-run `--only=ui-M0`: **U1/U2 FAILED as required** (non-vacuous). U5's own must-fail is skip-the-POST above.
   - `node --check` clean; no `A.send({type:'set-permission-mode'...})` remains (two residual matches are comments only).
 - Scope: edited ONLY the verify script. public/app.js, src/server/index.ts, public/lib/api.js untouched (concurrent lane owns them). No git writes.
+
+### 2026-11-29 — worker
+- **HOLDS on older bytes, re-verify owed:** Drain 2026-11-29 finish lane: the latest verdict is HOLDS, but on OLDER bytes. Shared files in its candidate changed since (mostly public/app.js, src/server/index.ts and agent-bridge.ts, through other drained tickets). So the HOLDS does not cover HEAD, and the ticket blocks pushing origin/main..main until re-verified with independent-verify --range over the drain commits. Not re-dispatched this round (quota). Own suites not re-run this round.

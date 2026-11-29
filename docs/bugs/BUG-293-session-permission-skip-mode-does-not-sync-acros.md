@@ -121,3 +121,6 @@ Trade-off: A is the smallest honest fix for the safety-relevant live case; B is 
 
 ### 2026-11-11 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic/claude-opus-5-5 run 5f607b5b-9569-456c-9acc-3f4d0ddc3013 — VERDICT: HOLDS — mixed-state candidate 6251abd5a3c1. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker
+- **HOLDS on older bytes, re-verify owed:** Drain 2026-11-29 finish lane: the latest verdict is HOLDS, but on OLDER bytes. Shared files in its candidate changed since (mostly public/app.js, src/server/index.ts and agent-bridge.ts, through other drained tickets). So the HOLDS does not cover HEAD, and the ticket blocks pushing origin/main..main until re-verified with independent-verify --range over the drain commits. Not re-dispatched this round (quota). Own suites not re-run this round.

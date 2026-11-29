@@ -425,3 +425,6 @@
       - Chromium emulation only.
     - **Decision for the orchestrator:** r6/r7 logged P1l (same-count identity) and P1i (rotation) as "stays open, never opens without a tap": by design, not judged. This round's charter treats them as failures. Either confirm that strict reading (close on any non-tap event) or rescope P1l/P1h/P1i. P1a/P1b history and P1f are breaks under either reading: the sheet carries across a view change.
     - **Artifacts:** run log `scratch/feat171-verify-r10/run-anthropic.log`; full probe output `scratch/cleanroom-record-TVr5gB/85f64927b9a9.out` and `89aba4439c20.out`; kept room `scratch/cleanroom-verify-C4mNM6`.
+
+### 2026-11-29 — worker
+- **parked: multi-round BROKEN, needs dedicated lane:** Drain 2026-11-29 finish lane: parked, not worked this round. Latest typed verdict is BROKEN after a multi-round history; the code is committed in the drain's server-core/web-UI commits (afdb2e3/d2dd8b9) with that BROKEN standing, so it blocks pushing origin/main..main. It is beyond a drain's 2-fix-round cap and needs a dedicated lane or design review. Committed bytes can be verified with independent-verify --range (not --ticket, which only sees uncommitted diffs).

@@ -775,3 +775,6 @@
 
 ### 2026-11-28 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic run 7887673d-8d7c-4712-95df-298811a9b0e3 — VERDICT: HOLDS — mixed-state candidate 57234e4f1a69. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker
+- **HOLDS stands on current bytes:** Drain 2026-11-29 finish lane: the latest HOLDS candidate 57234e4f (run 7887673d, same-provider) matches HEAD byte-for-byte for every frozen file (public/app.js, public/index.html), so the HOLDS covers the committed bytes. Cross-provider verify owed.

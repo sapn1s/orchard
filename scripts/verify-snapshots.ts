@@ -867,6 +867,104 @@ async function s4cRestoreKeepsUnreadable(): Promise<void> {
 
 let server: ChildProcess | null = null;
 
+/**
+ * BUG-318: a project holding a READ-ONLY (0555) directory. `cp -a` copies the
+ * mode, so every snapshot and staging tree has one too; plain rmSync then fails
+ * on its children. Before the fix: restore threw a raw EACCES after a completed
+ * swap (or mid-rollback) and stranded a staging dir, and prune left a still-
+ * LISTED snapshot with a gutted tree. Also F2: a 0644 project root (lists, not
+ * searchable) gave an empty "successful" snapshot.
+ */
+async function s4dReadOnlyDirs(): Promise<void> {
+  section('4d. read-only directories: restore, prune and remove still work (BUG-318)');
+  const openAll = (d: string): void => {
+    let st: fs.Stats;
+    try { st = fs.lstatSync(d); } catch { return; }
+    if (!st.isDirectory()) return;
+    try { fs.chmodSync(d, 0o755); } catch { /* not ours */ }
+    for (const n of fs.readdirSync(d)) openAll(path.join(d, n));
+  };
+  for (const nested of [false, true]) {
+    const tag = nested ? 'nested' : 'top-level';
+    const id = nested ? 'p4dn' : 'p4dt';
+    const proj = path.join(SCRATCH, id);
+    const ro = nested ? path.join(proj, 'a', 'ro') : path.join(proj, 'ro');
+    fs.mkdirSync(ro, { recursive: true });
+    fs.writeFileSync(path.join(ro, 'f.txt'), 'ro content\n');
+    fs.writeFileSync(path.join(proj, 'k.txt'), 'K1\n');
+    fs.chmodSync(ro, 0o555);
+    const p = makeProject(id, proj);
+    const target = snaps.create(p, { reason: 'manual', dedupe: false }).meta;
+    fs.writeFileSync(path.join(proj, 'k.txt'), 'K2\n');
+    fs.writeFileSync(path.join(proj, 'extra.txt'), 'later\n');
+    let code: string | null = null;
+    let report: snaps.RestoreReport | null = null;
+    try { report = snaps.restore(p, target.id); } catch (err) { code = err instanceof snaps.SnapshotError ? err.code : `raw:${(err as NodeJS.ErrnoException).code ?? 'other'}`; }
+    check(`[${tag} 0555 dir] restore of a fully readable tree SUCCEEDS (no raw EACCES)`, report !== null && code === null, `code=${code}`);
+    check(`[${tag} 0555 dir] the tree really is restored (k.txt = K1, extra.txt removed)`,
+      fs.readFileSync(path.join(proj, 'k.txt'), 'utf8') === 'K1\n' && !fs.existsSync(path.join(proj, 'extra.txt')),
+      `k=${fs.readFileSync(path.join(proj, 'k.txt'), 'utf8').trim()} extra=${fs.existsSync(path.join(proj, 'extra.txt'))}`);
+    const mode = fs.existsSync(ro) ? (fs.statSync(ro).mode & 0o777).toString(8) : 'missing';
+    check(`[${tag} 0555 dir] the read-only dir is back with its content AND its 0555 mode`,
+      mode === '555' && fs.readFileSync(path.join(ro, 'f.txt'), 'utf8') === 'ro content\n', `mode=${mode}`);
+    const strays = fs.readdirSync(SCRATCH).filter((n) => n.startsWith('.claude-station-restore-'));
+    check(`[${tag} 0555 dir] no staging dir is left beside the project, no cleanup warning`,
+      strays.length === 0 && !report?.cleanupWarning, `strays=${JSON.stringify(strays)} warning=${report?.cleanupWarning ?? null}`);
+  }
+
+  // Prune at the keep limit over snapshots that each hold a 0555 dir.
+  const pid = 'p4dp';
+  const proj = path.join(SCRATCH, pid);
+  fs.mkdirSync(path.join(proj, 'aa'), { recursive: true });
+  fs.mkdirSync(path.join(proj, 'zz', 'ro'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'zz', 'ro', 'ok.txt'), 'x\n');
+  fs.chmodSync(path.join(proj, 'zz', 'ro'), 0o555);
+  const p = makeProject(pid, proj, 'direct', { snapshots: { enabled: null, keep: 2, exclude: ['node_modules'] } });
+  for (let i = 0; i < 4; i++) {
+    fs.writeFileSync(path.join(proj, 'aa', 'work.txt'), `v${i}\n`);
+    snaps.create(p, { reason: 'manual', dedupe: false });
+    await sleep(3);
+  }
+  const listed = snaps.list(pid);
+  const gutted = listed.filter((m) => !fs.existsSync(path.join(snaps.snapshotTree(pid, m.id), 'aa', 'work.txt')));
+  check('prune at keep=2 over trees with a 0555 dir really deletes: exactly 2 listed', listed.length === 2, `listed=${listed.length}`);
+  check('no LISTED snapshot has a gutted tree (every listed one still holds aa/work.txt)', gutted.length === 0, `gutted=${gutted.map((m) => m.id).join(',') || 'none'}`);
+  const store = snaps.projectSnapshotDir(pid);
+  const litter = fs.readdirSync(store).filter((n) => n.startsWith('.'));
+  check('no half-deleted litter left in the store', litter.length === 0, JSON.stringify(litter));
+  // A listed snapshot restored afterwards must restore the work file, not drop it.
+  const oldest = listed[listed.length - 1];
+  fs.writeFileSync(path.join(proj, 'aa', 'work.txt'), 'live\n');
+  let rcode: string | null = null;
+  try { snaps.restore(p, oldest.id); } catch (err) { rcode = err instanceof snaps.SnapshotError ? err.code : 'raw'; }
+  check('restoring the oldest kept snapshot brings aa/work.txt back (no live file dropped)',
+    rcode === null && fs.existsSync(path.join(proj, 'aa', 'work.txt')) && fs.readFileSync(path.join(proj, 'aa', 'work.txt'), 'utf8') === 'v2\n',
+    `code=${rcode} work=${fs.existsSync(path.join(proj, 'aa', 'work.txt')) ? fs.readFileSync(path.join(proj, 'aa', 'work.txt'), 'utf8').trim() : 'MISSING'}`);
+  // Direct remove() of one holding a 0555 dir.
+  const victim = snaps.list(pid)[0];
+  let removed: boolean | string = false;
+  try { removed = snaps.remove(pid, victim.id); } catch (err) { removed = `threw ${(err as Error).message.slice(0, 60)}`; }
+  check('remove() of a snapshot holding a 0555 dir returns true and leaves nothing behind',
+    removed === true && !fs.existsSync(snaps.snapshotDir(pid, victim.id)) && fs.readdirSync(store).filter((n) => n.startsWith('.')).length === 0,
+    `removed=${removed} exists=${fs.existsSync(snaps.snapshotDir(pid, victim.id))}`);
+
+  // F2: a 0644 project root (readable listing, not searchable).
+  const rid = 'p4dr';
+  const rproj = path.join(SCRATCH, rid);
+  fs.mkdirSync(rproj);
+  fs.writeFileSync(path.join(rproj, 'precious.txt'), 'data\n');
+  fs.chmodSync(rproj, 0o644);
+  let ccode: string | null = null;
+  let cfiles = -1;
+  try { cfiles = snaps.create(makeProject(rid, rproj), { reason: 'manual' }).meta.fileCount; } catch (err) { ccode = err instanceof snaps.SnapshotError ? err.code : 'raw'; }
+  fs.chmodSync(rproj, 0o755);
+  check('a 0644 (unsearchable) project root is a LOUD failure, not an empty "successful" snapshot',
+    ccode === 'copy-failed' && snaps.list(rid).length === 0, `code=${ccode} fileCount=${cfiles} listed=${snaps.list(rid).length}`);
+
+  openAll(SCRATCH);
+  openAll(DATA);
+}
+
 async function req(method: string, p: string, body?: unknown): Promise<{ status: number; body: any }> {
   const res = await fetch(BASE + p, {
     method,
@@ -1049,6 +1147,7 @@ async function main(): Promise<void> {
   await s4Failures();
   await s4bUnreadable();
   await s4cRestoreKeepsUnreadable();
+  await s4dReadOnlyDirs();
   await s5Http();
   await s6Live();
 }

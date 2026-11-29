@@ -298,6 +298,20 @@ try {
     check('R5b same, after fetch (git rejects locally, the hook gets no update): nothing-to-push does NOT claim "everything is up to date" alone; it names the rejection case',
       pf2.verdict === 'nothing-to-push' && /rejects the refs, e\.g\. non-fast-forward/.test(pf2.reason ?? ''), pfs(pf2));
   }
+  {
+    // R6 (r12 fallback IV mx1qi39e B): remote `a` has url `b` (a relative path) and another remote is
+    // NAMED `b` (the fully published origin). `git ls-remote b` would list the NAMED remote's tips,
+    // subtract them, and let the secret-bearing history reach ./b unscanned.
+    const r = publishedRepo('r6');
+    gitf(r.dir, 'remote', 'add', 'b', r.remote);
+    const ib = spawnSync('git', ['init', '-q', '--bare', '-b', 'main', path.join(r.dir, 'b')], { encoding: 'utf8' });
+    if (ib.status !== 0) throw new Error(`r6 init ./b: ${ib.stderr}`);
+    fs.appendFileSync(path.join(r.dir, '.git', 'info', 'exclude'), '/b/\n');
+    gitf(r.dir, 'remote', 'add', 'a', 'b');
+    const p = send(r.dir, 'a', 'main');
+    check('R6 must-FAIL: url `b` equal to another remote NAME `b` — the hook lists the PATH ./b, so the old published secret is new there and the push is REFUSED (nothing reaches ./b)',
+      p.code !== 0 && /LEAK GATE: FAIL/.test(p.err) && remoteRef(path.join(r.dir, 'b'), 'refs/heads/main') === null, `${brief(p)}; ./b main ${remoteRef(path.join(r.dir, 'b'), 'refs/heads/main')}`);
+  }
   void ZERO; void runHook;
 } catch (e) {
   failN++;

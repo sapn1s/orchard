@@ -416,9 +416,14 @@ function destinationAdvertisedTips() {
   const fallback = (why) => ({ shas: [], listed: false, note: `LEAK GATE: push destination — ${why}; only the per-ref remote tips git handed this hook are subtracted (a new ref scans its full history).` });
   if (PUSH_URL === null) return fallback(LEGACY_PUSH_REMOTE ? 'an older pre-push hook passed --push-remote (a remote NAME, ignored since ARCH-023 r10); reinstall it with scripts/install-hooks.mjs' : 'no --push-url given');
   if (!PUSH_URL || PUSH_URL.startsWith('-') || /[\0\n\r]/.test(PUSH_URL)) return fallback('the --push-url value is not a usable location');
+  // ARCH-023 r12 (IV mx1qi39e B): `git ls-remote X` resolves X as a remote NAME first, but `$2` is
+  // the push LOCATION. A bare relative path (no ':', not absolute, not already ./ or ../) such as
+  // `b` would list a remote that happens to be NAMED `b`, so it is spelled `./b`, which no remote
+  // name can be. The hook runs at the work-tree top, as git push resolves it.
+  const lsTarget = !PUSH_URL.includes(':') && !path.isAbsolute(PUSH_URL) && !/^\.\.?\//.test(PUSH_URL) ? `./${PUSH_URL}` : PUSH_URL;
   let out;
   try {
-    out = execFileSync('git', ['ls-remote', PUSH_URL], {
+    out = execFileSync('git', ['ls-remote', lsTarget], {
       cwd: scanRoot, encoding: 'utf8', maxBuffer: GIT_MAX, timeout: LS_REMOTE_TIMEOUT_MS, killSignal: 'SIGKILL',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },

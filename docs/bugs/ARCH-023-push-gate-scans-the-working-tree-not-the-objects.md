@@ -349,6 +349,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r12 IV mx1q2kp3-d67c1f17 (confined, 19/0). No unjudged object. BROKEN: preflight vs real push on non-fast-forward (3rd agreement break, fallback C); URL echo in range/git stderr; FETCH FIRST names a remote whose url != pushurl."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "ec0dc8a1-fe3b-41b2-b0c1-75000f6c3984",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T11:12:22.231Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1qi39e (fallback-C charter, a1b5256): fixer 25/0. BROKEN on P: url 'b' equal to another remote NAME 'b', ls-remote listed the named remote, history reached ./b unscanned. Tagged UNREACHABLE; fixed anyway."
     }
   ],
   "verification_class": "arch",
@@ -854,3 +868,26 @@ worth its risk.
 
   regressed-from: ARCH-023 r12 build 88e87e9 (findings 3 and C1).
   Evidence: drain-2026-11-29/r6/ (a023-iv1.out, a023-req-c.md, ar2-*.txt, a023-mustfail-*.txt).
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run ec0dc8a1-fe3b-41b2-b0c1-75000f6c3984 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1qi39e (fallback-C charter, a1b5256): fixer 25/0. BROKEN on P: url 'b' equal to another remote NAME 'b', ls-remote listed the named remote, history reached ./b unscanned. Tagged UNREACHABLE; fixed anyway.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — drain-r6-lane
+- **fix IV mx1qi39e B: ls-remote resolves a relative $2 as a remote name:** Fix for IV mx1qi39e-73a0d03f, finding B (property P; tagged REACH: UNREACHABLE, fixed because the fix is cheap and P is the one property).
+  - Cause: destinationAdvertisedTips ran `git ls-remote <$2>` on the raw $2. git resolves that argument as a remote NAME first. With remote `a` url `b` (a relative path) and another remote NAMED `b` (the published origin), the hook subtracted origin's tips, judged 0 commits, and `git push a main` delivered the secret-bearing history to ./b.
+  - Fix (the gate script, scripts/): a bare relative $2 (no ':', not absolute, not already ./ or ../) is listed as `./<path>`. No remote name can have that form, and the path resolves from the work-tree top, the same place the push resolves it.
+  - Must-FAIL: new R6 in verify-arch-023-r12, 25 passed and 1 failed before the fix (R6). After the fix, 26/0.
+  - Anti-regressions (confined), all pass:
+    - r11 17/0
+    - r10 19/0
+    - push-range 77/0
+    - r9 15/0
+    - bug-272-r7 49/0
+    - bug-272-r8 39/0
+    - bug-272 47/0
+    - bug-272-r3 27/27
+    - bug-268-leak-check 19/0
+    - bug-268-leak-check-client 43/0
+  - tsc is clean.
+  - regressed-from: none. The raw-$2 ls-remote dates from r10.
+  - Evidence: drain-2026-11-29/r6/a023-iv2.out, a023-mustfail-r6.txt.

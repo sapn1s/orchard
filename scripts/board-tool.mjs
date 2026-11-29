@@ -817,26 +817,43 @@ async function verbVerified(root, flags) {
   if (!VS.RUN_ID_RE.test(runId)) {
     throw new Refusal('bad-run-id', `verified: --run ${JSON.stringify(flags.get('run'))} is not a run id (expected ${VS.RUN_ID_RE.source})`);
   }
-  // BUG-307 r2: cross-check the run's OWN record (independent-verify writes one per composed
-  // verdict to the reach log, carrying same_provider since r2). A record of a same-provider run
-  // that omits --same-provider would read as cross-provider for good — refuse it, naming the
-  // exact flags. Runs with no local record (another machine, or pre-r2) are not checked.
+  // BUG-307 r4 (WA §N redesign): the decorrelation fact is taken from the run's OWN record
+  // (independent-verify writes one per composed verdict to the reach log, same_provider boolean
+  // since r2) — never from an operator flag alone. Stored on EVERY entry:
+  //   · false ONLY when the run's record says cross-provider (no flag can claim it);
+  //   · true when the record says same-provider, or --same-provider is given and no record exists;
+  //   · null (provenance unknown) when there is no record and no flag — never refused, so a verdict
+  //     from another machine is not lost, and never read as cross-provider (decorrelation()).
+  // The record is matched by run id ALONE: decorrelation is a property of the run, and one run may
+  // judge several tickets. A reach log that exists but cannot be read is a refusal, not a skip.
+  let storedSame = sameProvider ? true : null;
+  let storedReason = sameProvider ? fallbackReason : null;
   {
-    let runRec = null;
+    let recs;
     try {
       const RT = await import('./lib/reach-tags.mjs');
-      runRec = RT.readReachLog().records.filter((r) => r.run_id === runId && (r.ticket == null || String(r.ticket).toUpperCase() === id)).pop() ?? null;
-    } catch { runRec = null; }
-    if (runRec && runRec.provider && runRec.provider !== provider) {
-      throw new Refusal('provider-mismatch', `verified: run ${runId} was reviewed by ${runRec.provider}, not ${provider} — --provider must name the provider that actually reviewed`);
+      recs = RT.readReachLog().records.filter((r) => r.run_id === runId);
+    } catch (e) {
+      throw new Refusal('reach-log-unreadable', `verified: cannot read the reach log to look up run ${runId}'s own provenance record (${e.message}) — fix the log (or ORCHARD_REACH_LOG) and retry; nothing was written`);
     }
-    if (runRec && runRec.same_provider === false && sameProvider) {
+    const providers = [...new Set(recs.map((r) => r.provider).filter(Boolean))];
+    const facts = [...new Set(recs.map((r) => r.same_provider).filter((v) => typeof v === 'boolean'))];
+    if (providers.length > 1 || facts.length > 1) {
+      throw new Refusal('run-record-conflict', `verified: run ${runId} has ${recs.length} reach records that disagree (provider ${providers.join('/') || '?'}, same_provider ${facts.join('/') || '?'}) — its provenance cannot be stated; nothing was written`);
+    }
+    const runRec = recs.length ? recs[recs.length - 1] : null;
+    if (providers.length && providers[0] !== provider) {
+      throw new Refusal('provider-mismatch', `verified: run ${runId} was reviewed by ${providers[0]}, not ${provider} — --provider must name the provider that actually reviewed`);
+    }
+    if (facts[0] === false && sameProvider) {
       throw new Refusal('same-provider-contradicts-run', `verified: run ${runId} was a CROSS-PROVIDER verification by its own record — do not mark it --same-provider`);
     }
-    if (runRec && runRec.same_provider === true && !sameProvider) {
-      const why = runRec.fallback_reason ? ` --fallback-reason=${runRec.fallback_reason}` : '';
-      throw new Refusal('same-provider-missing', `verified: run ${runId} was a SAME-PROVIDER verification (${runRec.fallback_reason ?? 'no cross-provider decorrelation'}); record it with --same-provider${why} so the ticket does not read it as cross-provider`);
+    if (facts[0] === true && !sameProvider) {
+      const why = runRec?.fallback_reason ? ` --fallback-reason=${runRec.fallback_reason}` : '';
+      throw new Refusal('same-provider-missing', `verified: run ${runId} was a SAME-PROVIDER verification (${runRec?.fallback_reason ?? 'no cross-provider decorrelation'}); record it with --same-provider${why} so the ticket does not read it as cross-provider`);
     }
+    if (facts[0] === false) { storedSame = false; storedReason = null; }
+    if (facts[0] === true) { storedSame = true; storedReason = fallbackReason ?? runRec?.fallback_reason ?? null; }
   }
   const verdictRaw = String(flags.get('verdict') ?? '').trim();
   if (!verdictRaw) throw new Refusal('missing-arg', 'verified: --verdict=HOLDS|BROKEN|INVALID is required — an entry without a verdict proves nothing');
@@ -914,7 +931,8 @@ async function verbVerified(root, flags) {
     harness: 'scripts/independent-verify.mjs',
     ...(candidate ? { candidate, verify_mode: verifyMode } : {}),
     ...(branchTip ? { verify_mode: verifyMode, branch_tip: branchTip, base: branchBase, tree: branchTree, cases: cases || [] } : {}),
-    ...(sameProvider ? { same_provider: true, ...(fallbackReason ? { fallback_reason: fallbackReason } : {}) } : {}),
+    same_provider: storedSame,
+    ...(storedSame === true && storedReason ? { fallback_reason: storedReason } : {}),
     ...(note ? { note } : {}),
   };
   const probs = VS.entryProblems(entry);
@@ -988,7 +1006,12 @@ async function verbVerified(root, flags) {
     `${branchTip ? ` — branch tip ${branchTip.slice(0, 12)} (base ${String(branchBase).slice(0, 12)} → tree ${String(branchTree).slice(0, 12)}, ${(cases || []).length} case(s))` : ''}` +
     // BUG-307 r2: the prose echo states the decorrelation too, so a reader skimming the ticket
     // body never reads a same-provider check as a cross-provider one.
-    `${sameProvider ? ` — SAME-PROVIDER (fallback: ${fallbackReason ?? 'unspecified'}; cross-provider decorrelation did not happen)` : ''}` +
+    // r4: EVERY echo states it, from the one classifier (decorrelationLabel).
+    (storedSame === true
+      ? ` — SAME-PROVIDER (fallback: ${storedReason ?? 'unspecified'}; cross-provider decorrelation did not happen)`
+      : storedSame === false
+        ? ` — ${VS.decorrelationLabel(entry)} (per the run's own record)`
+        : ` — ${VS.decorrelationLabel(entry)} (no local record of this run; NOT claimed cross-provider)`) +
     `${note ? ` — ${note}` : ''}. Typed entry in ${where}; this line is an echo, not proof.`;
   const appended = appendNote(root, id, echo, currentRev(file), {
     author: entry.author,

@@ -46,6 +46,8 @@ try {
   const recOf = (id) => { const m = /^```orchard-ticket\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(BD, fileOf(id)), 'utf8')); return m ? JSON.parse(m[1]) : null; };
   const lastV = (id) => (recOf(id)?.verification ?? []).slice(-1)[0] ?? null;
 
+  // Hermetic: section A must not read THIS machine's real reach log (r4 looks records up by run id).
+  process.env.ORCHARD_REACH_LOG = path.join(scratch, 'reach-empty.jsonl');
   const { boardTool } = await imp('board-tool.mjs');
   const T = 'BUG-307';
   check('P0 the real board (copied) carries the ticket in record format', !!recOf(T));
@@ -67,7 +69,10 @@ try {
   {
     const r = await boardTool(['verified', `--id=${T}`, '--provider=openai', '--verdict=BROKEN', '--author=bug-307 probe', '--run=probe-run-0003'], { root });
     const v = lastV(T);
-    check('A5 a cross-provider entry carries NEITHER field (additive; old readers unchanged)', r.ok !== false && v?.run_id === 'probe-run-0003' && !('same_provider' in v) && !('fallback_reason' in v), JSON.stringify(v));
+    // r4 (redesign): with no run record and no flag, nothing can PROVE cross-provider, so the
+    // entry stores same_provider:null — provenance unknown — instead of an absent field that every
+    // reader took for cross-provider (r1-r3 asserted absence here; that was the hole).
+    check('A5 an entry with no run record and no flag stores same_provider:null (unknown), not a cross-provider claim', r.ok !== false && v?.run_id === 'probe-run-0003' && v?.same_provider === null && !('fallback_reason' in v), JSON.stringify(v));
   }
   const refused = async (extra, code) => {
     const before = (recOf(T)?.verification ?? []).length;
@@ -84,7 +89,7 @@ try {
     check('A8 a multi-line fallback reason (spoofed verdict line) is refused and writes nothing', c.ok, JSON.stringify(c.r).slice(0, 300));
     const d = await call(['--run=probe-run-0007', '--same-provider=false']);
     const v = lastV(T);
-    check('A9 --same-provider=false records no same-provider flag', d.ok !== false && v?.run_id === 'probe-run-0007' && !('same_provider' in v), JSON.stringify(v));
+    check('A9 --same-provider=false cannot claim cross-provider: with no run record it stores null (unknown)', d.ok !== false && v?.run_id === 'probe-run-0007' && v?.same_provider === null, JSON.stringify(v));
   }
 
   console.log('\n── B. entryProblems validates the fields');
@@ -141,7 +146,7 @@ try {
     const full = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0201', '--verdict=HOLDS', '--same-provider', '--fallback-reason=openai-quota-window'], { root });
     check('D4 …the recommended form is accepted and records same_provider:true', full.ok !== false && lastV(T)?.run_id === 'probe-run-0201' && lastV(T)?.same_provider === true, JSON.stringify(full).slice(0, 300));
     const cross = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0202', '--verdict=HOLDS'], { root });
-    check('D5 a run whose record says cross-provider needs no flag (no over-block)', cross.ok !== false && lastV(T)?.run_id === 'probe-run-0202', JSON.stringify(cross).slice(0, 300));
+    check('D5 a run whose record says cross-provider needs no flag (no over-block) and stores same_provider:false', cross.ok !== false && lastV(T)?.run_id === 'probe-run-0202' && lastV(T)?.same_provider === false, JSON.stringify(cross).slice(0, 300));
     const mism = await boardTool(['verified', `--id=${T}`, '--provider=openai', '--run=probe-run-0201', '--verdict=BROKEN'], { root });
     check('D6 --provider that differs from the provider the run record names is refused (provider-mismatch)', mism.ok === false && mism.refusal?.code === 'provider-mismatch', JSON.stringify(mism).slice(0, 300));
 
@@ -157,6 +162,50 @@ try {
     // r3: --same-provider against a run whose own record says cross-provider is refused (finding 3).
     const contra = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0202', '--verdict=BROKEN', '--same-provider', '--fallback-reason=x'], { root });
     check('D8b --same-provider for a run whose record says cross-provider is refused', contra.ok === false && contra.refusal?.code === 'same-provider-contradicts-run', JSON.stringify(contra).slice(0, 300));
+
+    console.log('\n── E. r4 redesign: one classifier, no fail-open lookup, every renderer labels');
+    // E1: a record filed under ANOTHER ticket id (one run judging several tickets) still binds.
+    RT.appendReachRecord({ ...rec('probe-run-0401', { sameProvider: true, fallbackReason: 'same-provider-requested' }), ticket: 'FEAT-999' }, log);
+    const nE1 = n();
+    const e1 = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0401', '--verdict=BROKEN'], { root });
+    check('E1 a same-provider run whose record names a DIFFERENT ticket is still refused without --same-provider', e1.ok === false && e1.refusal?.code === 'same-provider-missing' && n() === nE1, JSON.stringify(e1).slice(0, 300));
+    // E2: conflicting records for one run cannot be stated.
+    RT.appendReachRecord(rec('probe-run-0402', { sameProvider: true, fallbackReason: 'x' }), log);
+    RT.appendReachRecord(rec('probe-run-0402', { sameProvider: false }), log);
+    const e2 = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0402', '--verdict=BROKEN', '--same-provider'], { root });
+    check('E2 a run with conflicting same_provider records is refused (run-record-conflict), nothing written', e2.ok === false && e2.refusal?.code === 'run-record-conflict' && n() === nE1, JSON.stringify(e2).slice(0, 300));
+    // E3: a reach log that exists but cannot be read is a refusal, not a silent skip.
+    const dirLog = path.join(scratch, 'reach-is-a-dir');
+    fs.mkdirSync(dirLog);
+    process.env.ORCHARD_REACH_LOG = dirLog;
+    const e3 = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0403', '--verdict=BROKEN'], { root });
+    check('E3 an unreadable reach log refuses (reach-log-unreadable) instead of skipping the check', e3.ok === false && e3.refusal?.code === 'reach-log-unreadable' && n() === nE1, JSON.stringify(e3).slice(0, 300));
+    process.env.ORCHARD_REACH_LOG = log;
+    // E4: the one classifier.
+    const TR = await import(pathToFileURL(path.join(SCRIPTS, '..', 'public', 'lib', 'ticket-record.js')).href);
+    const VS4 = await imp('lib/verification-source.mjs');
+    const cls = [{ same_provider: false }, { same_provider: true }, { same_provider: null }, {}].map((e) => TR.decorrelation?.(e));
+    check('E4 decorrelation(): cross ONLY for stored false; true=same; null/absent=unknown', JSON.stringify(cls) === JSON.stringify(['cross-provider', 'same-provider', 'unknown', 'unknown']), JSON.stringify(cls));
+    check('E4b verification-source re-exports the SAME classifier (not a second rule)', VS4.decorrelationLabel === TR.decorrelationLabel && typeof TR.decorrelationLabel === 'function');
+    // E5: board-status (the orchestrator's reader) prints the label on every verdict line.
+    const { spawnSync } = await import('node:child_process');
+    const bs = spawnSync(process.execPath, [path.join(SCRIPTS, 'board-status.mjs'), T, '--entries=1'], { cwd: root, encoding: 'utf8' });
+    const vlines = String(bs.stdout).split('\n').filter((l) => /^\s+(HOLDS|BROKEN|INVALID) — dispatch /.test(l));
+    const lineFor = (run) => vlines.find((l) => l.includes(`run ${run} `)) ?? '';
+    check('E5 board-status labels a same-provider verdict SAME-PROVIDER', /· SAME-PROVIDER\b/.test(lineFor('probe-run-0001')), lineFor('probe-run-0001') || bs.stdout.slice(0, 300));
+    check('E5b board-status labels a record-backed cross-provider verdict cross-provider', /· cross-provider\b/.test(lineFor('probe-run-0202')), lineFor('probe-run-0202'));
+    check('E5c board-status labels a no-record verdict "provenance unknown", never cross-provider', /· provenance unknown\b/.test(lineFor('probe-run-0003')) && !/cross-provider/.test(lineFor('probe-run-0003')), lineFor('probe-run-0003'));
+    check('E5d EVERY verdict line board-status prints carries a label (incl. the real pre-r4 entries)', vlines.length > 0 && vlines.every((l) => /· (SAME-PROVIDER|cross-provider|provenance unknown)\b/.test(l)), vlines.filter((l) => !/· (SAME-PROVIDER|cross-provider|provenance unknown)/.test(l)).join(' | ') || `${vlines.length} lines`);
+    // E6: the ticket-body echo states it for every class.
+    const body2 = fs.readFileSync(path.join(BD, fileOf(T)), 'utf8');
+    const echoOf = (run) => body2.split('\n').find((l) => l.includes(`run ${run} `)) ?? '';
+    check('E6 the echo of a no-record verdict says provenance unknown and NOT claimed cross-provider', /provenance unknown \(no local record of this run; NOT claimed cross-provider\)/.test(echoOf('probe-run-0003')), echoOf('probe-run-0003'));
+    check('E6b the echo of a record-backed cross-provider verdict says so, citing the run record', /cross-provider \(per the run's own record\)/.test(echoOf('probe-run-0202')), echoOf('probe-run-0202'));
+    // E7: the UI Proof slot renders the label from the classifier (source-level; the rendered
+    // check is the headless-browser pass in the ticket log).
+    const appSrc = fs.readFileSync(path.join(SCRIPTS, '..', 'public', 'app.js'), 'utf8');
+    const proof = appSrc.slice(appSrc.indexOf("slot('Proof'"), appSrc.indexOf("slot('Proof'") + 1400);
+    check('E7 the UI Proof slot renders decorrelationLabel(e) on each verdict row', /decorrelationLabel\(e\)/.test(proof) && !/same_provider/.test(proof), proof.slice(0, 200));
     delete process.env.ORCHARD_REACH_LOG;
 
     const src = fs.readFileSync(path.join(SCRIPTS, 'independent-verify.mjs'), 'utf8');

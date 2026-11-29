@@ -10,7 +10,14 @@
  * a regex is enumeration by construction (WA §N). So proof is now a TYPED ENTRY:
  *
  *   { provider, model, run_id, verdict: holds|broken|invalid, verdict_on,
- *     recorded_at, author, recorded_by: "board-tool", harness, note? }
+ *     recorded_at, author, recorded_by: "board-tool", harness, note?,
+ *     same_provider?, fallback_reason? }
+ *
+ * `provider` is the provider that ACTUALLY reviewed. BUG-307: when the verifier is the SAME
+ * provider that authored the change (an OpenAI-quota fallback to anthropic, or an explicit
+ * same-provider run), `same_provider: true` records that the cross-provider decorrelation the
+ * verdict implies did not happen, and `fallback_reason` says why — so a same-provider check is
+ * never silently read as an independent cross-provider one.
  *
  * WHERE IT LIVES — exactly one place per ticket, read by one function:
  *   - a record-format ticket: its record's `verification[]` (ARCH-009);
@@ -244,8 +251,27 @@ export function entryProblems(e) {
   if (e.model !== null && e.model !== undefined && (typeof e.model !== 'string' || !MODEL_RE.test(e.model))) p.push(`model ${JSON.stringify(e.model)} is not one token`);
   if (typeof e.run_id !== 'string' || !RUN_ID_RE.test(e.run_id)) p.push(`run_id ${JSON.stringify(e.run_id)} is not a run id`);
   if (!VERDICTS.includes(e.verdict)) p.push(`verdict ${JSON.stringify(e.verdict)} not in ${VERDICTS.join('|')}`);
-  for (const k of ['author', 'note', 'harness', 'recorded_at', 'verdict_on']) {
+  for (const k of ['author', 'note', 'harness', 'recorded_at', 'verdict_on', 'fallback_reason']) {
     if (e[k] !== undefined && e[k] !== null && (typeof e[k] !== 'string' || /[\r\n\u2028\u2029]/.test(e[k]))) p.push(`${k} must be a single-line string`);
+  }
+  // BUG-307: provenance of the decorrelation. `provider` already names the provider that
+  // ACTUALLY reviewed. `same_provider: true` records that it was the SAME provider that authored
+  // the change \u2014 so the cross-provider decorrelation the verdict implies did NOT happen (an
+  // OpenAI-quota fallback to anthropic, or an explicit same-provider run). `fallback_reason` (a
+  // single-line string, checked above) says why. Additive: absent on a genuine cross-provider
+  // verdict; no migration, old entries read unchanged.
+  if (e.same_provider !== undefined && e.same_provider !== null && typeof e.same_provider !== 'boolean') p.push('same_provider must be a boolean');
+  // FEAT-191: a branch-flow verdict (verify_mode:"branch") binds to a ticket/<ID> tip, not a
+  // candidate. It must carry branch_tip/base/tree as git object ids and a (possibly empty) cases[].
+  if (e.verify_mode === 'branch') {
+    const HEX = /^[0-9a-f]{40,64}$/;
+    for (const k of ['branch_tip', 'base', 'tree']) {
+      if (typeof e[k] !== 'string' || !HEX.test(e[k])) p.push(`${k} must be a git object id for a branch verdict`);
+    }
+    if (e.cases !== undefined && (!Array.isArray(e.cases) || e.cases.some((c) => typeof c !== 'string' || /[\r\n\u2028\u2029]/.test(c)))) p.push('cases must be an array of single-line command strings');
+    if (e.candidate !== undefined) p.push('a branch verdict must not also carry a candidate hash');
+  } else if (e.verify_mode !== undefined && e.verify_mode !== null && !['clean-candidate', 'mixed-state', 'branch'].includes(e.verify_mode)) {
+    p.push(`verify_mode ${JSON.stringify(e.verify_mode)} is not one of clean-candidate|mixed-state|branch`);
   }
   return p;
 }

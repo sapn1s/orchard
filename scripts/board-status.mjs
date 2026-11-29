@@ -47,6 +47,10 @@ import { readTickets, readIndex } from './board.mjs';
 import { resolveBoardDir } from './lib/board-path.mjs';
 import { classifyLegacyStatus, TICKET_ID_RE } from './lib/ticket-schema.mjs';
 import { readRoundHistory, ESCALATION_ACTIONS } from './round-ceiling.mjs';
+// FEAT-215 (advisory display): the closure contract and the contract policy's count over the
+// verifier's labels. Read-only; it is shown beside the proof, never folded into it.
+import { readContract, policyLine, recordBelongsTo } from './lib/closure-contract.mjs';
+import { readReachLog } from './lib/reach-tags.mjs';
 
 const DEFAULT_ENTRIES = 5;
 const STATUS_CELL_MAX = 200; // one-line status header, truncated for pasteability
@@ -196,6 +200,28 @@ function buildTicketReport(dir, id, entries) {
     independently_verified: t.verification.verified,
     last_entries: heads.slice(0, entries),
     total_entries: heads.length,
+    contract: contractSummary(dir, id),
+  };
+}
+
+/**
+ * FEAT-215 — the ticket's closure contract and, from the newest verifier run on the ticket that
+ * was classified under it, "would block under the contract policy: N; deferred: M". Advisory:
+ * `independently_verified` above is the proof; this line is what the labels WOULD do.
+ */
+export function contractSummary(dir, id, { log = readReachLog() } = {}) {
+  const rc = readContract(dir, id);
+  if (!rc.contract) return rc.problems.length ? { declared: false, invalid: rc.problems } : null;
+  const c = rc.contract;
+  const runs = log.records.filter((r) => r.ticket === id && recordBelongsTo(r, dir));
+  const classified = runs.filter((r) => r.policy && r.policy.contract_hash === c.hash);
+  const last = classified[classified.length - 1] ?? null;
+  return {
+    declared: true, hash: c.hash, enrolled_at: rc.enrolled_at, words: c.source.words, origin: c.origin,
+    acceptance: c.acceptance.length, amendments: rc.history.length,
+    runs: runs.length, classified_runs: classified.length,
+    latest: last ? { run_id: last.run_id, verdict: last.verdict, would_block: last.policy.would_block, deferred: last.policy.deferred, unclear: last.policy.unclear, line: policyLine(last.policy) } : null,
+    deferred_total: classified.reduce((n, r) => n + r.policy.deferred, 0),
   };
 }
 
@@ -225,6 +251,11 @@ function printTicketReport(r) {
   L.push(`  Verified-by:     ${r.independently_verified ? 'YES (a standing HOLDS)' : 'NO'}` +
     `  [${r.verified_by.length} typed entr${r.verified_by.length === 1 ? 'y' : 'ies'}, source: ${r.verification_source}]`);
   for (const v of r.verified_by) L.push(`    ${v}`);
+  if (r.contract?.declared) {
+    const k = r.contract;
+    L.push(`  contract:        declared ${String(k.enrolled_at).slice(0, 10)} (enrolled), ${k.acceptance} acceptance item(s), words ${k.words}${k.amendments ? `, amended ${k.amendments}x` : ''}, hash ${k.hash.slice(0, 12)}`);
+    L.push(`  contract policy: ${k.latest ? `${k.latest.line} — run ${k.latest.run_id} (raw ${k.latest.verdict}); ADVISORY, Verified-by above is the proof` : 'no verifier run classified under this contract yet'}`);
+  } else if (r.contract?.invalid) L.push(`  contract:        INVALID file — ${r.contract.invalid.join('; ')}`);
   L.push(`  activity log:     ${r.total_entries} entr${r.total_entries === 1 ? 'y' : 'ies'}; newest ${r.last_entries.length}:`);
   for (const h of r.last_entries) L.push(`    ${h}`);
   if (r.over_ceiling && r.over_ceiling.max_round != null) {
@@ -324,7 +355,9 @@ function parseArgs(argv) {
     else if (id === null) id = a;
     else unknown.push(a);
   }
-  const resolvedDir = dir === null ? resolveBoardDir(process.cwd()) : path.resolve(dir);
+  // FEAT-191 — honour ORCHARD_BOARD_TOOL_ROOT so a worktree lane's board status reads MAIN's board,
+  // not the throwaway worktree copy (ARCH-010, same root board-tool.mjs uses). Unset → cwd as before.
+  const resolvedDir = dir === null ? resolveBoardDir(process.env.ORCHARD_BOARD_TOOL_ROOT || process.cwd()) : path.resolve(dir);
   return { dir: resolvedDir, json, entries, id, unknown };
 }
 

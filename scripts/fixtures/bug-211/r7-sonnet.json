@@ -1,0 +1,68 @@
+{
+  "label": "r7-sonnet",
+  "source": "claude transcript cleanroom-verify-ZThoHd/32340bd0-5e4c-4b96-a36e-0981e2bebe39.jsonl (clean-room verifier session)",
+  "knownRuns": [],
+  "results": [
+    "VERDICT: HOLDS\nCLAIM: On resume, the server alone (never the client) decides an existing session's engine from its transcript; any client provider value (including garbage) is dropped and never fatal; the one classifier (aliases included) governs model fallback, always announced even when the fallback equals the project default; and every lock surface (composer button, popover, Settings drawer) shows one honest state — including an explicit \"unknown\" while unread — that repaints to the declared engine and never contradicts itself.\nFIXER-TEST: run 14be09fc048b\nFIXER-TEST: run 5648b94f28a0\nFIXER-TEST: run ed661993ed97\nADVERSARIAL: reopen-after-failed-read run c09b5d3fdcfc\nWHY-UNCOVERED: the shipped suite's (m1) only delays a read within the same open, and (m2) only tests a permanently-failed read; neither exercises the actual user recovery path — closing/reopening the identical session after a first read fails and a second succeeds — to check the button/popover/drawer actually repaint from \"unknown, locked\" to the real engine rather than sticking.\nUNTESTED: a genuine multi-process server RESTART (kill+relaunch pointed at the same on-disk data/store dirs) mid-session — not exercised; resumeProviderOf appears purely file-based with no server-side cache, so I judge this low-risk, but I did not run it under the time budget.\nUNTESTED: a concurrent double-resume race on the SAME never-imported native Codex rollout (importNativeCodexSession's read-then-rename is not atomic against a second concurrent importer) — inspected the source (rename silently succeeds even if the target already exists) and judged it not a correctness break for the stated requirement (both writers derive from the same rollout and declare the same engine), but did not run it live.\nUNTESTED: true two-OS-tab concurrency (two independent browser processes hitting the same live session) — only tested two Playwright pages/contexts serially, not truly concurrent submits from two drivers.\nUNTESTED: the 234 remaining client-leg cells outside the required openai/alias sample (per the \"bounded work\" instruction, only a small client sample plus the non-240-cell legs were run).",
+    "VERDICT: HOLDS\nCLAIM: On resume, the server alone decides an existing session's engine from its transcript; any client provider value including garbage is dropped and never fatal; one classifier with aliases governs model fallback, always announced even when equal to the project default; every lock surface (button, popover, drawer) shows one honest state, including unknown while unread, and repaints to the declared engine without contradiction.\nFIXER-TEST: run 14be09fc048b\nFIXER-TEST: run 5648b94f28a0\nFIXER-TEST: run ed661993ed97\nADVERSARIAL: reopen-after-failed-read run c09b5d3fdcfc\nWHY-UNCOVERED: the shipped suite's held-read case only delays a read within the same open, and its failed-read case never follows up with a second open; this run closes and reopens the identical session after a first read fails and a second succeeds, checking that button, popover and drawer actually repaint from unknown/locked to the real engine rather than sticking.\nUNTESTED: a genuine multi-process server restart (kill+relaunch against the same on-disk data/store dirs) mid-session was not run under the time budget.\nUNTESTED: a concurrent double-resume race on the same never-imported native Codex rollout (importNativeCodexSession's read-then-rename) was inspected in source but not run live.\nUNTESTED: true two-OS-process tab concurrency (two independent browser processes hitting the same live session with simultaneous submits) was not exercised.\nUNTESTED: the remaining client-leg cells outside the required openai/alias sample were not run, per the bounded-work instruction."
+  ],
+  "manifest": [
+    {
+      "id": "14be09fc048b",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-provider-lock.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "115cef2664a7",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=unit,wire,order,fresh",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "b371030496dd",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=unit,wire,order,fresh",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "947944b9707c",
+      "exit": 0,
+      "cmd": "echo hello",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "5648b94f28a0",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=unit,wire,order,fresh",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "ed661993ed97",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=client --engine=openai --pick=alias",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "c09b5d3fdcfc",
+      "exit": 0,
+      "cmd": "node scratch-adversarial-reopen.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    }
+  ],
+  "note": "REAL clean-room verifier transcript, reduced to what independent-verify had in hand: knownRuns (the HOW TO RUN block), results (final assistant text of each dispatch: the first answer, then the post-corrective answer), manifest (run ids/cmds/exits the recorder printed). Run OUTPUT bytes are not in the transcript: every manifest output is the neutral placeholder below (synthetic), so only id/cmd/exit binding is exercised. Home paths rewritten to ~."
+}

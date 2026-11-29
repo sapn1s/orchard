@@ -1,0 +1,45 @@
+{
+  "label": "bug198-timeout",
+  "source": "claude transcript cleanroom-verify-QX1779/751916d8-24fb-4ddc-b53e-81384c54dbf2.jsonl (clean-room verifier session)",
+  "knownRuns": [
+    "npm run verify:bug-198"
+  ],
+  "results": [
+    "Both adversarial cases hold. I have enough evidence now to write the final verdict.\n\nVERDICT: HOLDS\nCLAIM: A session's persisted per-session overrides (model, effort, permissionMode, other armed fields) change ONLY through an explicit user edit to THAT session — navigation/repaints never erase them, edits from a foreign view still land on the correct session, new-session/fork staging never write another session's key until session-init names an id, and reopening any session shows exactly its own overrides.\nFIXER-TEST: run 4b17e2f5a2a8\nADVERSARIAL: stray-session-init-foreign-owner run e244901502e3\nWHY-UNCOVERED: the fixer's owner(N) check only calls session-init while the pending session is still on screen; this test starts a new session, arms it pre-start, then navigates to a different EXISTING session B (restoreOverrides sets owner=B) before simulating the abandoned start's late session-init — a start-then-abandon-then-navigate interleaving the fixture never produces — and confirms B's bag and its next persisted edit are unaffected.\nADVERSARIAL: two-tabs-interleaved-persist run 8ce99b77a1c9\nWHY-UNCOVERED: the fixer's test uses a single page/context throughout; this test drives two live tabs in one browser context (shared localStorage) editing two different sessions with interleaved persists, and confirms neither tab's read-merge-write clobbers the other's entry, and a cross-tab reopen sees the true persisted state.\nUNTESTED: a real network dependent turn-send path exercising requirement 6 end-to-end (an actual assistant turn dispatched from a foreign dock) was not exercised — ANTHROPIC_BASE_URL is stubbed to a closed port in this harness, as in the fixer's own test, so no real turn ever runs; only override persistence/restoration around turn-adjacent transitions was checked.\nUNTESTED: true OS-level concurrent writers (two separate real browser processes / real multi-window race timing rather than two tabs in one Playwright context) were not exercised — the two-tab test approximates this within a single context's shared localStorage."
+  ],
+  "manifest": [
+    {
+      "id": "4b17e2f5a2a8",
+      "exit": 0,
+      "cmd": "timeout 280 npm run verify:bug-198",
+      "sha256": "462ae455caa4310e",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "2f1dcb5c3bcc",
+      "exit": 1,
+      "cmd": "timeout 280 node scripts/adv-bug198-stray-session-init.mjs",
+      "sha256": "e5e5a0224b7139ae",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "e244901502e3",
+      "exit": 0,
+      "cmd": "timeout 280 node scripts/adv-bug198-stray-session-init.mjs",
+      "sha256": "0d62b3d86491a1bc",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "8ce99b77a1c9",
+      "exit": 0,
+      "cmd": "timeout 280 node scripts/adv-bug198-two-tabs.mjs",
+      "sha256": "e10ee50e9b8bb08d",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    }
+  ],
+  "note": "REAL clean-room verifier transcript, reduced to what independent-verify had in hand: knownRuns (the HOW TO RUN block), results (final assistant text of each dispatch: the first answer, then the post-corrective answer), manifest (run ids/cmds/exits the recorder printed). Run OUTPUT bytes are not in the transcript: every manifest output is the neutral placeholder below (synthetic), so only id/cmd/exit binding is exercised. Home paths rewritten to ~."
+}

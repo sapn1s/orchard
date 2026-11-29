@@ -92,6 +92,11 @@
  *                                       --author='worker (…)' [--option=A] [--note='…']
  *                                       (FEAT-184: adopt the RECOMMENDATION under a user's recorded
  *                                       delegation, through the server; never a user answer)
+ *   node scripts/board-tool.mjs contract --id=FEAT-215 --user-words='<verbatim quote>' [--user-words=…]
+ *                                       [--acceptance='<the user's own test, verbatim>'] [--derived-acceptance='<observable test>']
+ *                                       [--threat-model=careless-agent|adversarial] [--session=<user session id>]
+ *                                       [--origin=user|agent] --author='orchestrator' [--amend --why='…']
+ *                                       (FEAT-215, ADVISORY: the closure contract; display + measurement only)
  *   node scripts/board-tool.mjs commit  --ids=BUG-133,FEAT-097 --message='…'
  *
  * The board directory is this repo's own `docs/bugs/`. `ORCHARD_BOARD_TOOL_ROOT`
@@ -125,6 +130,8 @@ import { withTicketLock, READS_AS_USER } from './lib/delegation-source.mjs';
 import { deciderOf, hardStopDefect, HARD_STOPS } from './lib/format-metrics.mjs';
 import { ownRefusal, ownRecord, withdrawRefusal, withdrawRecord } from './lib/owned-decision.mjs';
 import { activityHeadings } from './lib/answer-source.mjs';
+// FEAT-215 (advisory) — the closure contract's one writer lives here; its one reader is the lib.
+import * as CC from './lib/closure-contract.mjs';
 
 const HERE = path.dirname(url.fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '..');
@@ -237,7 +244,7 @@ class Refusal extends Error {
  * that follows a value-taking flag and does not itself start with `--` is that
  * flag's value; anything that was valid before parses exactly as before.
  */
-const BOOLEAN_FLAGS = new Set(['include-body', 'replace']);
+const BOOLEAN_FLAGS = new Set(['include-body', 'replace', 'same-provider']);
 
 function parseArgs(argv) {
   const verb = argv[0] ?? '';
@@ -585,7 +592,7 @@ function indexRowOf(root, id) {
 
 const UPDATE_FLAGS = [
   'id', 'work-state', 'status-line', 'severity', 'owner', 'human-action',
-  'current-need', 'log', 'log-author', 'log-label', 'rev',
+  'current-need', 'flow', 'log', 'log-author', 'log-label', 'rev',
 ];
 
 /** Record fields this tool will set, and the enum each is checked against. */
@@ -595,6 +602,10 @@ const RECORD_SETTERS = {
   'human-action': { key: 'human_action', enum: HUMAN_ACTIONS },
   'current-need': { key: 'current_need', enum: null },
   owner: { key: 'owner', enum: OWNERS },
+  // FEAT-191 — the per-ticket git flow. Normally set by the host at the ticket's
+  // first branch-mode lane (via scripts/lib/ticket-flow.mjs); exposed here so the
+  // user can also set/switch it by hand.
+  flow: { key: 'flow', enum: ['branch', 'legacy'] },
 };
 
 async function verbUpdate(root, flags) {
@@ -755,7 +766,7 @@ async function verbUpdate(root, flags) {
 
 /* ────────────────────────────────────────────────────────── verified (record) */
 
-const VERIFIED_FLAGS = ['id', 'provider', 'model', 'run', 'verdict', 'work-state', 'author', 'note', 'rev', 'candidate'];
+const VERIFIED_FLAGS = ['id', 'provider', 'model', 'run', 'verdict', 'work-state', 'author', 'note', 'rev', 'candidate', 'branch-tip', 'case', 'cases-file', 'same-provider', 'fallback-reason'];
 
 /**
  * `verified` — the ONE writer of an independent-verification entry (BUG-225 r3).
@@ -772,18 +783,30 @@ const VERIFIED_FLAGS = ['id', 'provider', 'model', 'run', 'verdict', 'work-state
  */
 async function verbVerified(root, flags) {
   assertKnownFlags(flags, VERIFIED_FLAGS, 'verified');
-  if (flags.repeated?.length) {
-    throw new Refusal('repeated-flag', `verified: --${[...new Set(flags.repeated)].join(', --')} given more than once — say each field once`);
+  // --case is repeatable by design (one adversarial case command per flag; FEAT-191 branch land
+  // replays them). Every OTHER field must be said once.
+  const badRepeats = (flags.repeated || []).filter((k) => k !== 'case');
+  if (badRepeats.length) {
+    throw new Refusal('repeated-flag', `verified: --${[...new Set(badRepeats)].join(', --')} given more than once — say each field once`);
   }
   const api = await ticketsApi();
   const { readTicket, appendNote, assertFresh, currentRev } = api;
   const id = assertId(flags.get('id'), '--id');
 
-  for (const k of ['verdict', 'author', 'model', 'run', 'note', 'provider', 'candidate']) {
+  for (const k of ['verdict', 'author', 'model', 'run', 'note', 'provider', 'candidate', 'fallback-reason']) {
     if (flags.has(k) && /[\r\n\u2028\u2029]/.test(String(flags.get(k)))) {
       throw new Refusal('multi-line', `verified: --${k} must be a single line`);
     }
   }
+  // BUG-307: the verdict's decorrelation provenance. --same-provider marks that the verifying
+  // provider was the SAME one that authored the change (cross-provider decorrelation did NOT
+  // happen); --fallback-reason=<reason> says why (e.g. openai-quota-exhausted, same-provider-requested).
+  const sameProvider = flags.has('same-provider') && String(flags.get('same-provider')).trim().toLowerCase() !== 'false';
+  const fallbackReason = flags.has('fallback-reason') ? String(flags.get('fallback-reason')).trim() || null : null;
+  if (fallbackReason && !sameProvider) {
+    throw new Refusal('bad-flags', 'verified: --fallback-reason is only meaningful with --same-provider (it explains why the cross-provider path was unavailable)');
+  }
+  if (fallbackReason && fallbackReason.length > 120) throw new Refusal('bad-flags', 'verified: --fallback-reason must be at most 120 characters');
   const provider = assertEnum(flags.get('provider'), VS.PROVIDERS, '--provider');
   const model = flags.has('model') ? String(flags.get('model')).trim() || null : null;
   if (model && !VS.MODEL_RE.test(model)) {
@@ -808,6 +831,10 @@ async function verbVerified(root, flags) {
   // candidate store can reproduce — a typo or a foreign hash binds to nothing.
   let candidate = null;
   let verifyMode = null;
+  let branchTip = null; let branchBase = null; let branchTree = null; let cases = null;
+  if (flags.has('candidate') && flags.has('branch-tip')) {
+    throw new Refusal('bad-flags', 'verified: --candidate and --branch-tip are mutually exclusive — a verdict binds to a frozen candidate (legacy flow) OR a ticket-branch tip (FEAT-191 branch flow), never both');
+  }
   if (flags.has('candidate')) {
     candidate = String(flags.get('candidate')).trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(candidate)) throw new Refusal('bad-candidate', `verified: --candidate ${JSON.stringify(flags.get('candidate'))} is not a full 64-hex candidate hash`);
@@ -816,12 +843,37 @@ async function verbVerified(root, flags) {
     // verdict (other tickets' hunks were in the verified files) is recorded as such.
     try { verifyMode = CS.loadCandidate(CS.repoInfo(root).store, candidate).mode === 'mixed' ? 'mixed-state' : 'clean-candidate'; }
     catch (e) { throw new Refusal('unknown-candidate', `verified: --candidate ${candidate.slice(0, 12)} cannot be reproduced from this repo's candidate store — ${e.message}`); }
+  } else if (flags.has('branch-tip')) {
+    // FEAT-191 (review #7): a NEW typed record bound to a ticket/<ID> tip. base and tree are DERIVED
+    // from the repo at record time (merge-base(main,tip) and tip^{tree}), never claimed by a flag, so
+    // the record cannot disagree with the commit tree it names. cases[] (the verifier's adversarial
+    // commands) are persisted so land can replay them against the combined tree.
+    branchTip = String(flags.get('branch-tip')).trim().toLowerCase();
+    if (!/^[0-9a-f]{40,64}$/.test(branchTip)) throw new Refusal('bad-branch-tip', `verified: --branch-tip ${JSON.stringify(flags.get('branch-tip'))} is not a git object id`);
+    const gitAt = (...a) => { const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' }); return (r.status ?? 1) === 0 ? String(r.stdout).trim() : null; };
+    const resolvedTip = gitAt('rev-parse', '--verify', '--quiet', `${branchTip}^{commit}`);
+    if (!resolvedTip) throw new Refusal('unknown-branch-tip', `verified: --branch-tip ${branchTip.slice(0, 12)} is not a commit in this repo — commit the ticket branch first, then verify its tip`);
+    branchTip = resolvedTip;
+    branchTree = gitAt('rev-parse', '--verify', '--quiet', `${branchTip}^{tree}`);
+    branchBase = gitAt('merge-base', 'refs/heads/main', branchTip);
+    if (!branchTree || !branchBase) throw new Refusal('bad-branch-tip', `verified: could not derive the base/tree for --branch-tip ${branchTip.slice(0, 12)} (is refs/heads/main present?)`);
+    verifyMode = 'branch';
+    const caseList = [...(flags.all.get('case') || [])];
+    if (flags.has('cases-file')) {
+      let text; try { text = fs.readFileSync(path.resolve(root, String(flags.get('cases-file'))), 'utf8'); }
+      catch (e) { throw new Refusal('bad-cases-file', `verified: --cases-file unreadable: ${e.message}`); }
+      for (const l of text.split('\n')) { const t = l.trim(); if (t && !t.startsWith('#')) caseList.push(t); }
+    }
+    cases = caseList.filter(Boolean);
+    const MULTILINE = new RegExp('[\\r\\n\\u2028\\u2029]');
+    for (const c of cases) if (MULTILINE.test(c)) throw new Refusal('multi-line', 'verified: each --case must be a single line');
   }
 
   await assertNoLeak([
     { label: '--model', text: model },
     { label: '--note', text: note },
     { label: '--author', text: author },
+    { label: '--fallback-reason', text: fallbackReason },
   ], `verified ${id}`);
 
   const detail = readTicket(root, id); // throws TicketError(404) if there is none
@@ -840,6 +892,8 @@ async function verbVerified(root, flags) {
     recorded_by: 'board-tool',
     harness: 'scripts/independent-verify.mjs',
     ...(candidate ? { candidate, verify_mode: verifyMode } : {}),
+    ...(branchTip ? { verify_mode: verifyMode, branch_tip: branchTip, base: branchBase, tree: branchTree, cases: cases || [] } : {}),
+    ...(sameProvider ? { same_provider: true, ...(fallbackReason ? { fallback_reason: fallbackReason } : {}) } : {}),
     ...(note ? { note } : {}),
   };
   const probs = VS.entryProblems(entry);
@@ -907,6 +961,7 @@ async function verbVerified(root, flags) {
   // (legacy or migration) mistakes it for a record; the typed entry is the proof.
   const echo = `dispatch ${provider}${model ? `/${model}` : ''} run ${runId} — VERDICT: ${verdict.toUpperCase()}` +
     `${candidate ? ` — ${verifyMode} candidate ${candidate.slice(0, 12)}` : ''}` +
+    `${branchTip ? ` — branch tip ${branchTip.slice(0, 12)} (base ${String(branchBase).slice(0, 12)} → tree ${String(branchTree).slice(0, 12)}, ${(cases || []).length} case(s))` : ''}` +
     `${note ? ` — ${note}` : ''}. Typed entry in ${where}; this line is an echo, not proof.`;
   const appended = appendNote(root, id, echo, currentRev(file), {
     author: entry.author,
@@ -1314,6 +1369,94 @@ async function verbOwn(root, flags) {
   };
 }
 
+/* ──────────────────────────────────────────────────── contract (FEAT-215, advisory) */
+
+const CONTRACT_FLAGS = ['id', 'user-words', 'acceptance', 'derived-acceptance', 'threat-model', 'session', 'origin', 'author', 'amend', 'why'];
+
+/**
+ * `contract` — FEAT-215. Declare a ticket's CLOSURE CONTRACT once, at work start: the user's
+ * request quoted verbatim (`--user-words`, repeatable), the acceptance test (`--acceptance` = the
+ * user's own words, checked verbatim; `--derived-acceptance` = an agent's observable reading of
+ * them, labelled derived), the threat model, and the transcript ref (`--session`, else
+ * $ORCHARD_SESSION / $CLAUDE_CODE_SESSION_ID). Declaring it ENROLS the ticket for measurement.
+ *
+ * DISPLAY AND MEASUREMENT DATA ONLY: it is written to `<board>/contracts/<ID>.json`, never into
+ * the ticket record, and no proof reader reads it. Write-once; `--amend --why` needs at least one
+ * NEW user quote that is found verbatim in the named session (a changed request comes from the
+ * user, not from the fixer). Quotes are checked against the session's own user messages (tool
+ * results and server-injected briefings excluded); a session whose transcript cannot be found is
+ * recorded `words: unchecked` and shown that way — never a silent pass. A quote that IS checked
+ * and not found is refused.
+ */
+async function verbContract(root, flags) {
+  assertKnownFlags(flags, CONTRACT_FLAGS, 'contract');
+  const repeated = [...new Set(flags.repeated)].filter((k) => !['user-words', 'acceptance', 'derived-acceptance'].includes(k));
+  if (repeated.length) throw new Refusal('repeated-flag', `contract: --${repeated.join(', --')} given more than once`);
+  for (const k of CONTRACT_FLAGS) {
+    if ((flags.all.get(k) ?? []).some((v) => /[\r\n\u2028\u2029]/.test(String(v)))) throw new Refusal('multi-line', `contract: --${k} must be a single line (give several quotes as repeated flags)`);
+  }
+  const { readTicket, appendNote, currentRev } = await ticketsApi();
+  const id = assertId(flags.get('id'), '--id');
+  const detail = readTicket(root, id); // 404 if there is no such ticket
+  const all = (k) => (flags.all.get(k) ?? []).map((v) => String(v).trim()).filter(Boolean);
+  const origin = flags.has('origin') ? assertEnum(flags.get('origin'), CC.ORIGINS, '--origin') : 'user';
+  const threatModel = flags.has('threat-model') ? assertEnum(flags.get('threat-model'), CC.THREAT_MODELS, '--threat-model') : 'careless-agent';
+  const userWords = all('user-words');
+  const userAcc = all('acceptance');
+  const derivedAcc = all('derived-acceptance');
+  const author = String(flags.get('author') ?? '').trim();
+  const amend = flags.has('amend');
+  const why = String(flags.get('why') ?? '').trim();
+  const session = String(flags.get('session') ?? process.env.ORCHARD_SESSION ?? process.env.CLAUDE_CODE_SESSION_ID ?? '').trim() || null;
+  if (!author) throw new Refusal('missing-arg', 'contract: --author=<who heard the user, e.g. "orchestrator"> is required');
+  if (origin === 'agent' && (userWords.length || userAcc.length)) throw new Refusal('bad-shape', 'contract: --origin=agent is an agent-found defect — it has no user words; give --derived-acceptance only');
+  if (origin === 'user' && !userWords.length) throw new Refusal('bad-shape', 'contract: give the user\'s request verbatim with --user-words="…" (repeat for several quotes), or --origin=agent for an agent-found defect');
+  if (!userAcc.length && !derivedAcc.length) throw new Refusal('bad-shape', 'contract: give at least one --acceptance (the user\'s own test, verbatim) or --derived-acceptance (an observable test read from their words)');
+  if (threatModel === 'adversarial' && origin !== 'user') throw new Refusal('bad-shape', 'contract: --threat-model=adversarial must come from the user\'s own words (origin user)');
+  if (amend && why.length < 10) throw new Refusal('missing-arg', 'contract: --amend needs --why="what the user newly said" (at least 10 characters)');
+  if (!amend && flags.has('why')) throw new Refusal('bad-shape', 'contract: --why goes with --amend');
+  await assertNoLeak([...userWords, ...userAcc, ...derivedAcc, author, why].map((text, i) => ({ label: `contract value ${i + 1}`, text })), `contract ${id}`);
+
+  const prev = CC.readContract(boardDirOf(root), id);
+  if (prev.problems.length) throw new Refusal('contract-unreadable', `contract: ${id}'s existing contract file is invalid — nothing was written`, prev.problems);
+  if (prev.contract && !amend) throw new Refusal('already-declared', `contract: ${id} already has a contract (declared ${prev.contract.declared_at} by ${prev.contract.declared_by}); a changed request is --amend --why with the user's NEW words`);
+  if (!prev.contract && amend) throw new Refusal('nothing-to-amend', `contract: ${id} has no contract yet — declare it without --amend`);
+
+  const quotes = [...userWords, ...userAcc];
+  const check = origin === 'agent' ? { words: 'not-applicable', message: null, missing: [], files: [] } : CC.checkUserWords(session, quotes);
+  if (check.files.length && check.missing.length) {
+    throw new Refusal('not-verbatim', `contract: ${check.missing.length} quote(s) are not in any of the user's own messages in session ${session} — quote the user exactly (whitespace may differ); nothing was written`, check.missing.map((q) => JSON.stringify(q)));
+  }
+  if (amend) {
+    const fresh = userWords.filter((w) => !prev.contract.user_words.includes(w));
+    if (!fresh.length) throw new Refusal('amend-without-new-words', 'contract: an amendment must quote user words that are not already in the contract');
+    if (check.words !== 'checked') throw new Refusal('amend-unchecked', `contract: an amendment's new words must be found verbatim in the user's session (${session ?? 'no session given'}: transcript not found) — nothing was written`);
+  }
+  const c = CC.buildContract({
+    ticket: id, origin, userWords,
+    acceptance: [...userAcc.map((text) => ({ text, source: 'user' })), ...derivedAcc.map((text) => ({ text, source: 'derived' }))],
+    threatModel, session, message: check.message, words: check.words, declaredBy: author,
+  });
+  const probs = CC.contractProblems(c);
+  if (probs.length) throw new Refusal('bad-shape', `contract: ${id} — the contract is not valid; nothing was written`, probs);
+
+  const file = CC.contractFile(boardDirOf(root), id);
+  const doc = prev.contract
+    ? { schema: 'orchard-closure-contract-file/1', ticket: id, enrolled_at: prev.enrolled_at, current: c, history: [...prev.history, { ...prev.contract, superseded_at: c.declared_at, why }] }
+    : { schema: 'orchard-closure-contract-file/1', ticket: id, enrolled_at: c.declared_at, current: c, history: [] };
+  doc.seal = CC.contractSeal(doc);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
+  if (!prev.contract && fs.existsSync(file)) { fs.rmSync(tmp, { force: true }); throw new Refusal('already-declared', `contract: ${id} was declared concurrently — nothing was written`); }
+  fs.renameSync(tmp, file);
+
+  const words = c.source.words === 'checked' ? 'quotes checked verbatim against the session' : c.source.words === 'unchecked' ? 'quotes NOT checked (transcript not found)' : 'agent-found, no user words';
+  const note = `${amend ? 'Closure contract amended' : 'Closure contract declared; ticket enrolled for FEAT-215 measurement'} (advisory: it changes no proof or closure state). ${c.acceptance.length} acceptance item(s), threat model ${c.threat_model}, ${words}; hash ${c.hash.slice(0, 12)}.${amend ? ` Why: ${why}` : ''}`;
+  const { appended } = appendNote(root, id, note, currentRev(detail.file), { author, label: 'Closure contract' });
+  return { verb: 'contract', id, file: rel(root, file), amended: amend, contract: c, enrolled_at: doc.enrolled_at, appended };
+}
+
 /* ──────────────────────────────────────────────────────── withdraw (BUG-263) */
 
 const WITHDRAW_FLAGS = ['id', 'reason', 'decided', 'author', 'rev'];
@@ -1622,6 +1765,7 @@ const VERBS = {
   own: verbOwn,
   withdraw: verbWithdraw,
   adopt: verbAdopt,
+  contract: verbContract,
   commit: verbCommit,
 };
 

@@ -1,0 +1,108 @@
+{
+  "label": "r6-sonnet",
+  "source": "claude transcript cleanroom-verify-nCe8z9/a06ef03c-b5a9-4b7f-bb34-e4324569b5d2.jsonl (clean-room verifier session)",
+  "knownRuns": [],
+  "results": [
+    "Standing by for the `bub3e5okr` background task notification (waiting for all queued matrix-test runs to drain) before submitting the final clean citation run.",
+    "Standing by for task `bekm290ml` to complete."
+  ],
+  "manifest": [
+    {
+      "id": "62d5a72d7633",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-provider-lock.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "0cba81164118",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-provider-lock.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "203e7f7540f9",
+      "exit": 1,
+      "cmd": "node scripts/adversarial-bug196-race.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "3e29d8a22ac5",
+      "exit": 0,
+      "cmd": "node scripts/adversarial-bug196-race.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "e1939ffc4d9d",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=unit",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "38d6d8a8851f",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=wire",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "069f1f18bfba",
+      "exit": 0,
+      "cmd": "node scripts/adversarial-bug196-restart.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "4151061fa10b",
+      "exit": 0,
+      "cmd": "echo hello",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "f7048292bbfe",
+      "exit": 1,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=client --engine=openai",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "514cb252a710",
+      "exit": 1,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "5d4770038b5c",
+      "exit": 1,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=client --engine=openai",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "0b6f02b905df",
+      "exit": 1,
+      "cmd": "node scripts/verify-bug-196-matrix.mjs --leg=client --engine=openai",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    }
+  ],
+  "note": "REAL clean-room verifier transcript, reduced to what independent-verify had in hand: knownRuns (the HOW TO RUN block), results (final assistant text of each dispatch: the first answer, then the post-corrective answer), manifest (run ids/cmds/exits the recorder printed). Run OUTPUT bytes are not in the transcript: every manifest output is the neutral placeholder below (synthetic), so only id/cmd/exit binding is exercised. Home paths rewritten to ~."
+}

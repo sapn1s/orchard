@@ -571,6 +571,43 @@ verification writer (Orchard: `node scripts/board-tool.mjs verified --id … --p
 reader counts as proof. Naming a run is what makes it architectural — an in-process subagent has
 no run id to cite.
 
+**Close on the user's contract, not on "zero findings".** When a ticket starts, record what the
+user asked for: their words verbatim, their acceptance test, and a pointer to the message (Orchard:
+`board-tool contract`). The verifier attacks that contract plus a fixed **hard set** that is
+always in scope: H1 ordinary-use regression, H2 data loss, H3 security under the declared threat
+model, H4 false proof. Each finding carries a label (what it hits, reachable or not, severity) and
+concrete EVIDENCE: a repro command or a path.
+- The orchestrator may **close** a ticket once an independent pass shows **no REACHABLE finding
+  that hits the contract or the hard set**, each backed by evidence.
+- **Unclear labels or missing evidence count as blocking.** When unsure, a finding is H1.
+- Every other finding is filed as a **triaged follow-up** with its own disposition. It is never
+  dropped, and it is not the residue dump §N forbids.
+- **The fixer never writes or edits the verifier's requirement.** It comes from the contract.
+- A contract closure is **not proof**. Record it as a closure with the deferred list in the log
+  (Orchard: `board-tool update --work-state done --log "closed under contract policy; deferred:
+  …"`). Never record a HOLDS that no verifier returned. The §J push gate is unchanged: nothing is
+  pushed without a standing HOLDS.
+
+This rule is **advisory-first**. The tooling counts what *would* block and changes no proof or
+closure state. Enforce it in tooling only after weekly blind audits of deferred findings on real
+tickets show the labels are reliable. Kill it if the user's own symptom reopens on more than 1 of
+30 tickets, or more than 10% of deferred findings become real user reports. (Measured 2026-11-26,
+Orchard FEAT-215: the verifier returned BROKEN on 93% of known-good changes, and any finding
+blocked closure. Baseline: $45.5 median per closed ticket, 4.77 BROKEN per closure, 105 min median
+per request.)
+
+**A charter LEADS with the goal, the user's verbatim words, and why it matters — never with
+steps.** Quote the user's own words, including their own acceptance test if they gave one, then
+say why the work matters to them. Steps, if any, come after, labelled as suggestions — never as the
+brief itself. **Never paraphrase the user's acceptance test into a metric**: carry it verbatim and
+add any metric beside it, not instead of it. The hypothesis below is YOUR reading and sits under
+the user's words, never in their place. (Measured: in a controlled experiment, 236 runs,
+independently re-analysed, step-list briefs made the model take the risky or wrong action 33pp more
+often [95% CI 22–47] than goal + user's words + why briefs, and it held with any single task
+dropped — `~/.local/state/claude-station/research/prompting-2026-11/REANALYSIS.md` §(a). In the
+intent-drift study across 31 tickets, the only user requirements lost — 2 of 55 — were acceptance
+tests reworded into a metric.)
+
 **Every charter carries a falsifiable hypothesis — the orchestrator's reading, labelled as a
 guess.** State it and require it tested first:
 > **Hypothesis (verify FIRST):** my current reading is <X>. Verify it before building anything.
@@ -600,7 +637,10 @@ omission is visible.
   them, and it does not conflict with "a ticket closes on verified work" above: closing, committing
   locally, and pushing are three separate gates. (Measured 2026-10-24: a complete fix left a user
   waiting ~5h for a commit clearance the fixer's own passing demonstration already justified; the
-  reorder turns that into ~30 min.)
+  reorder turns that into ~30 min.) The push gate is absolute: **nothing is PUSHED unless its latest
+  independent verification HOLDS.** An agent never decides alone to push "best-effort with documented
+  residuals" — if a change can't reach HOLDS, it goes to the user, not out. Each finished ticket is
+  **one** commit, made after its check passes; no round-by-round fix-up commits, and pushes are batched.
 
 ### K. Durable, opt-in board for real projects
 A project "has a board" **iff it already contains one** (Orchard: a `docs/bugs/` dir) — real repos

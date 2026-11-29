@@ -1,0 +1,36 @@
+{
+  "label": "r6-fable",
+  "source": "claude transcript cleanroom-verify-15cyn5/778cc092-1eff-4bc9-a975-bdc9d452c72c.jsonl (clean-room verifier session)",
+  "knownRuns": [],
+  "results": [
+    "Static check confirms `pickProvider` is the only `state.overrides.provider` writer and the drawer routes both `put` and reset through it. Now I'm blocked only on the matrix fixer run completing in the recorder (a long multi-leg browser suite); the background watcher will wake me when its result lands, after which I'll do the recorded adversarial evidence run and issue the verdict.",
+    "Waiting for the matrix run to complete and be recorded; the watcher will report all recorded run ids when it lands."
+  ],
+  "manifest": [
+    {
+      "id": "b689c3b8c0c1",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-provider-lock.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "15830e7c4602",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-provider-lock.mjs",
+      "source": "harness-corrective-list",
+      "sha256": "0000000000000000",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "5daf6a73c170",
+      "exit": 0,
+      "cmd": "node scripts/adv-bug196-verifier.mjs",
+      "sha256": "0ecc44beb8e2576d",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    }
+  ],
+  "note": "REAL clean-room verifier transcript, reduced to what independent-verify had in hand: knownRuns (the HOW TO RUN block), results (final assistant text of each dispatch: the first answer, then the post-corrective answer), manifest (run ids/cmds/exits the recorder printed). Run OUTPUT bytes are not in the transcript: every manifest output is the neutral placeholder below (synthetic), so only id/cmd/exit binding is exercised. Home paths rewritten to ~."
+}

@@ -1,0 +1,61 @@
+{
+  "label": "r8-sonnet",
+  "source": "claude transcript cleanroom-verify-nDn2qi/8f1cfcb0-1b98-4ffd-87c7-5b36adeb9b9e.jsonl (clean-room verifier session)",
+  "knownRuns": [
+    "node scripts/verify-bug-196-provider-lock.mjs"
+  ],
+  "results": [
+    "VERDICT: HOLDS\nCLAIM: On resume of an existing session (id + transcript), the server alone decides the engine from the transcript, ignores/never fatals any client provider value, and classifies every model pick (aliases included) against the real engine — announcing rather than silently dropping an invalid pick, even when that pick equals the project's own default model.\nFIXER-TEST: run fe8317835e33\nADVERSARIAL: invalid-model-pick-equals-project-default run 82bb5b496caa\nWHY-UNCOVERED: the canonical fixer test never sets project.settings.model (regDirect(PROJ3/PROJ4, name, null)), so it can never construct the exact round-4 regression shape — a user's explicit model pick that is invalid for the pinned engine AND textually equal to the project's own configured default model. That equality is precisely what let the pre-round-6 code's \"drop an override equal to base\" merge silently swallow the pick with no announcement. My script sets a project default of claude-opus-4-1 (anthropic), pins the resumed session to openai via a real on-disk transcript, and sends a raw start frame with overrides.model='claude-opus-4-1' (equal to the project default, invalid for openai) directly over the wire, bypassing the client — the server correctly emitted a status (\"ignored your model pick (claude-opus-4-1): not a OpenAI Codex model…\"), listed it in effective-config.ignoredOverrides, dropped it from `overridden`, ran on provider=openai, and never let claude-opus-4-1 leak into effective.model.\nUNTESTED: the bounded supporting matrix legs (unit/wire/order/fresh from scripts/verify-bug-196-matrix.mjs) were not run due to turn-budget constraints, so the full cross product of pick×project×client-provider shapes (beyond the fixer test's cases and my one targeted construction) is not directly re-verified here.\nUNTESTED: true concurrent two-tab access to the same locked session, and reattach after an actual server-process restart (vs. the fixer test's in-process \"nothing-to-reattach\" checks), were not exercised — these need a longer-running harness than fit in this pass.\nUNTESTED: the real headless-browser CLIENT/ORDER legs (DOM-level surface painting under forced read-timing races) were not run — this host's known docker-churn net::ERR_NETWORK_CHANGED environment limit makes multi-minute browser matrices unreliable to attempt safely within the turn budget, and the fixer test's own single-page browser checks already cover the steady-state DOM surfaces."
+  ],
+  "manifest": [
+    {
+      "id": "fe8317835e33",
+      "exit": 0,
+      "cmd": "node scripts/verify-bug-196-provider-lock.mjs",
+      "sha256": "d4247f4ef8dc182b",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "51dd6aacc453",
+      "exit": 0,
+      "cmd": "node scratch-adv-equal-pick.mjs",
+      "sha256": "4d26179e18b8aef9",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "328600d6235e",
+      "exit": 0,
+      "cmd": "node scratch-adv-equal-pick.mjs",
+      "sha256": "7812a38a9ff5943d",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "36a648e8ce0f",
+      "exit": 0,
+      "cmd": "node scratch-adv-overrides-array.mjs",
+      "sha256": "50f591bb2e269ef0",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "82bb5b496caa",
+      "exit": 0,
+      "cmd": "node scratch-adv-equal-pick.mjs",
+      "sha256": "8fb49362cb994e7d",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    },
+    {
+      "id": "249fcb656510",
+      "exit": 1,
+      "cmd": "node scratch-adv-overrides-array.mjs",
+      "sha256": "50f591bb2e269ef0",
+      "source": "vrun-printed",
+      "output": "fixture-placeholder-output\n"
+    }
+  ],
+  "note": "REAL clean-room verifier transcript, reduced to what independent-verify had in hand: knownRuns (the HOW TO RUN block), results (final assistant text of each dispatch: the first answer, then the post-corrective answer), manifest (run ids/cmds/exits the recorder printed). Run OUTPUT bytes are not in the transcript: every manifest output is the neutral placeholder below (synthetic), so only id/cmd/exit binding is exercised. Home paths rewritten to ~."
+}

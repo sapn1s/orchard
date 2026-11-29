@@ -1255,6 +1255,22 @@ export const REQUIRED_KEYS = [
   'body_slots', 'source',
 ];
 
+/**
+ * OPTIONAL top-level keys: allowed on a record but NEVER required, so an older
+ * record that predates them stays valid instead of becoming a migration nobody
+ * asked for (the same tolerance decision.id/answers get, but at top level). A
+ * present optional key is validated; an ABSENT one is undecided (there is no
+ * `null` form — absence IS the "undecided" value, so nothing is rewritten onto
+ * the hundreds of existing tickets).
+ *
+ * `flow` (FEAT-191) — "branch" | "legacy", the per-ticket git flow decided at
+ * the ticket's FIRST lane in a branch-mode project (claude+direct → branch, a
+ * Codex or container lane → legacy) and read everywhere else (candidate-store,
+ * release eligibility, independent-verify mode, dispatch mismatch). The one
+ * reader/writer is scripts/lib/ticket-flow.mjs (ARCH-010). Absent = undecided.
+ */
+export const OPTIONAL_KEYS = ['flow'];
+
 /** Keys the parser attaches that are not part of the record on disk. */
 const NON_SCHEMA_KEYS = ['body'];
 
@@ -1364,7 +1380,7 @@ export function validateTicket(record, opts = {}) {
   const present = Object.keys(record).filter((k) => NON_SCHEMA_KEYS.indexOf(k) === -1);
   for (const k of REQUIRED_KEYS) if (present.indexOf(k) === -1) bad(`missing required key "${k}" (absence is explicit: use null, never omission)`);
   for (const k of present) {
-    if (REQUIRED_KEYS.indexOf(k) === -1 && !Object.prototype.hasOwnProperty.call(RETIRED_KEYS, k)) {
+    if (REQUIRED_KEYS.indexOf(k) === -1 && OPTIONAL_KEYS.indexOf(k) === -1 && !Object.prototype.hasOwnProperty.call(RETIRED_KEYS, k)) {
       bad(`unknown key "${k}" — the key set is closed; unknown keys are rejected, not dropped`);
     }
   }
@@ -1416,6 +1432,9 @@ export function validateTicket(record, opts = {}) {
   enumOf('owner', record.owner, OWNERS);
   enumOf('work_state', record.work_state, WORK_STATES);
   enumOf('human_action', record.human_action, HUMAN_ACTIONS);
+  // FEAT-191 — OPTIONAL per-ticket git flow. Present → one of branch|legacy;
+  // ABSENT → undecided (no null form, so no existing record is rewritten).
+  if (Object.prototype.hasOwnProperty.call(record, 'flow')) enumOf('flow', record.flow, ['branch', 'legacy']);
   // No `verification_state` — see RETIRED_KEYS. There is no proof state to
   // validate because there is no proof state; `verification[]` below is checked
   // as DATA (each entry's provider, run id and verdict), which is all a record
@@ -1639,7 +1658,7 @@ export function validateTicket(record, opts = {}) {
  * Canonical key order for the on-disk block. Stable order + 2-space indent is
  * what keeps a JSON header's diffs readable (§2.1's stated cost mitigation).
  */
-const KEY_ORDER = REQUIRED_KEYS;
+const KEY_ORDER = [...REQUIRED_KEYS, ...OPTIONAL_KEYS];
 
 function orderKeys(obj, order) {
   const out = {};

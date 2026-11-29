@@ -888,7 +888,10 @@ function parseArgs(argv) {
   }
   // Explicit --dir wins (resolved as given); otherwise the default is the
   // resolver's answer for the cwd — docs/bugs on legacy, .orchard/bugs on flat.
-  const resolvedDir = dir === null ? resolveBoardDir(process.cwd()) : path.resolve(dir);
+  // FEAT-191 — a branch-mode worktree lane's cwd is its throwaway worktree, which carries its own
+  // docs/bugs. Honour ORCHARD_BOARD_TOOL_ROOT (the one declared board root the host injects) so board
+  // tooling points at MAIN's board, consistent with board-tool.mjs (ARCH-010). Unset → cwd as before.
+  const resolvedDir = dir === null ? resolveBoardDir(process.env.ORCHARD_BOARD_TOOL_ROOT || process.cwd()) : path.resolve(dir);
   return { cmd, dir: resolvedDir, strict, unknown };
 }
 

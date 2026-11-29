@@ -1,0 +1,42 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "FEAT-215",
+  "enrolled_at": "2026-11-26T11:48:19.349Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "FEAT-215",
+    "origin": "user",
+    "user_words": [
+      "everything i ask, unless its just readinyg, in orchard about orchards project itself, its always taking several hours at least",
+      "idk if so but pls check if the work is truly unavoidable"
+    ],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "Each verified ticket shows how many verifier findings would block under the user request plus the hard set, and how many are deferred",
+        "source": "derived"
+      },
+      {
+        "id": "C2",
+        "text": "A contract or labelled findings on a ticket change none of its proof or closure state",
+        "source": "derived"
+      },
+      {
+        "id": "C3",
+        "text": "Enrolled tickets can be re-measured against the 45.5 USD, 4.77 BROKEN and 105-minute baselines with one command",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "careless-agent",
+    "source": {
+      "session": "38471cd4-1871-4223-9f50-d610b27dd288",
+      "message": "7e6bfe88-0dba-4619-9e09-c09b758e3094",
+      "words": "checked"
+    },
+    "declared_by": "orchestrator (via FEAT-215 fixing r1)",
+    "declared_at": "2026-11-26T11:48:19.349Z",
+    "hash": "95ce6fb29f37b9878030f6092979a3d43a392a6712ab401108acce2abb360715"
+  },
+  "history": [],
+  "seal": "b2edc243e10b4f799396e276bb7062bec57f4e95e8b58a12cedf49a4456dbc91"
+}

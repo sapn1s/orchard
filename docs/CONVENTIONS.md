@@ -102,6 +102,28 @@ words ("do whatever u recc") are NOT a delegation: an agent can produce a user-s
 
 A decision that was never the user's — an engineering option, a sequencing call, which-when-recommended, bookkeeping, verification owed — is recorded as the agent's with `board-tool own` (it refuses a card that declares a hard stop). If a lane filed a HARD-STOP card in error — the decision was the agent's own call, already made and built, and neither option matches what shipped — take it back with `board-tool withdraw --id <T> --reason "…" --decided "what shipped" --author "…"`. Both record the agent's decision in `decision_history` (never a user answer), close the card, and leave the user a one-click Reopen. `withdraw` is refused once the user has answered, adopted, or reopened the decision.
 
+### A ticket's closure contract is declared once at work start with `board-tool contract` (FEAT-215, 2026-11-26)
+
+WA §I "Close on the user's contract" applies here. When work on a user request starts, the orchestrator declares the contract. Each `--user-words` quote must appear verbatim in one of the user's own typed messages in that session; a quote from a briefing, a tool result or an agent is refused.
+
+```
+node scripts/board-tool.mjs contract --id <T> --session <session-id> --author orchestrator \
+  --user-words "<the user's words, verbatim>" [--acceptance "<their own test, verbatim>"] \
+  --derived-acceptance "<an observable test read from their words>"
+```
+
+- **Agent-found defects** use `--origin agent` with only `--derived-acceptance`.
+- **Changed requests** use `--amend --why "…"` with the user's new words.
+- **Storage.** The contract is stored at `docs/bugs/contracts/<T>.json`. It is hashed, and a hand edit reads as invalid.
+- **Verification.** `independent-verify --ticket <T>` puts the contract and the hard set H1–H4 in the verifier's prompt; the contract also replaces `--requirement`.
+- **Policy output.** The harness prints an ADVISORY "would block / deferred" count. It is stored in the reach log, and `board:status <T>` and `npm run contract:report` show it.
+
+**Nothing reads it for proof.** The verdict the harness records, `Verified-by`, `work_state` and the push gate are unchanged.
+
+**Closing.** To close under the contract policy, use `board-tool update --work-state done --log "closed under contract policy; deferred: …"`. Each deferred finding is filed as a triaged follow-up. Never record a HOLDS for it. `own` cannot be used, because it needs an open decision card.
+
+**Measurement.** `npm run contract:report` measures against the baseline and kill criteria; its header documents the re-measure command. `contract:report audit-sample` gives the weekly blind audit.
+
 ## Declare the dispatch — one line at the top of every charter (FEAT-100, 2026-08-21)
 
 Put this as the **first line of the charter**, before anything else:
@@ -136,6 +158,16 @@ Pass `--files a,b` when T has no candidate or claim; `--mixed` skips the candida
 hand-build a candidate** (an exported HEAD plus re-applied hunks, untangle scripts, a scratch
 two-commit repo): one verify lane spent 34 min doing that (measured 2026-10-14). `--range` is only
 for already-committed work.
+
+**A verification outlasts one tool call — detach it and harvest in bounded waits (BUG-210).** A
+clean-room run routinely takes longer than the 10-minute cap on one Bash call. Do NOT background it
+yourself and end your turn: the CLI kills it at hand-back. Run
+`node <orchard>/scripts/independent-verify.mjs --detach --ticket <T> …`, which returns at once
+with a run id. Then call `node <orchard>/scripts/independent-verify.mjs --wait <run-id> --max 230`
+repeatedly. Exit 75 means still running, so call it again and never end your turn on a 75. Exit 70
+means it died without an exit record, so re-run it. Any other exit is the verification's own
+result: 0 HOLDS, 1 BROKEN, 3 INVALID. An INVALID whose headline starts `NO VERDICT` means the
+verifier ended its turn without answering; the recorded runs are listed under it.
 
 The candidate tools stay: freeze a ticket's files with
 `node <orchard>/scripts/candidate.mjs freeze --id <T> --files … [--check "<cmd>"]`, verify with
@@ -406,7 +438,21 @@ or failed rebuild) is read at the chokepoints (`AgentSession.send/sendGated`,
 CLOSED. It recreates whenever desired≠actual, only when every session is idle, closes
 them resumably, and never passes forceOver unless the user pressed "Rebuild now". No
 edge detection (fingerprints, change sets, persisted pending): IV 01a12c66 broke that
-twice. Do not add a second recreate trigger or a per-path hold (BUG-214 class). `verify:feat-175`. A *lapsed* overlay (host re-cloned a
+twice. Do not add a second recreate trigger or a per-path hold (BUG-214 class). `verify:feat-175`.
+The same reconciler compares two more level facts that never hold turns: a stale
+credential bind (`readCredDrift`, BUG-254) and the container's env/published ports
+against the DESIRED access config (`readAccessDrift`, FEAT-200: base settings plus the
+overlay of approved-pending access requests; an approval writes no setting, and is
+committed to the settings only once a running container carries it — r5). A new container-config fact joins as one more level
+read there, never as its own recreate path. Every recreate, for every image source,
+is create-before-remove (`swapContainer`, FEAT-200 r3): the working container is never
+removed until its replacement has started, and a refused replacement throws (never
+returns as if applied, or the reconciler loops). Docker's start is the authority on host
+ports; a refused approved-pending request fails and leaves the overlay (nothing to
+revert), and the ensure retries without it. A settings write that changes an env key or
+host port bumps its edit version in the same registry save (`updateProject`, the one
+stamper; the commit passes `accessCommit`); an approved-pending request whose named
+versions moved is out of the overlay and is cancelled by the commit pass only (r6). A *lapsed* overlay (host re-cloned a
 guarded repo under a running container; found by the fixed access probe in
 lifecycle.ts) is `gitguard-lapsed:`, deferred like an image swap. Never start or
 `docker cp` a stopped container whose overlay source is gone (`missingGuardSources`):
@@ -544,6 +590,17 @@ later agents the habit in the first place.
 
 Author metadata cannot be corrected by any ordinary commit, only by rewriting
 history, so this rule is cheap to follow and expensive to break.
+
+## Leak gate — before handing back pushable work, run `orchard-leak-check --push` (BUG-272)
+
+The commit-scope gate and `orchard-leak-check` only tell you what a COMMIT would see. The
+pre-push gate scans the whole pending push range (local branch vs its upstream), and the user
+hits THAT when they `git push` — not you. So before you hand back work that will be pushed, run
+`orchard-leak-check --push`: it returns exactly the verdict the pre-push hook will give. Fix any
+hit (write `.leakgate-allow` waiver lines per the refusal's "AGENT:" block; leave staging and
+committing to the user), then re-run until it passes. Every leak-gate refusal — commit or push —
+now opens with an "AGENT: how to fix" block that names the exact waiver forms; a project
+orchestrator can resolve a pasted refusal from that text alone.
 
 ## Publishing — this is an ordinary git repo now; there is no mirror (2026-08-25)
 

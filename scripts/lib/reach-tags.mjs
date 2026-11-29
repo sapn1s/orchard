@@ -38,20 +38,68 @@ one of those can produce the input. UNREACHABLE means only hand-crafted input, f
 forged objects or a deliberately malicious actor can. Judge honestly either way: the verdict is
 yours alone — a BROKEN stays BROKEN whatever the tag says.`;
 
-const TAG_RE = /\s*\|\|\s*REACH:\s*(\S+)\s*(?:\|\|\s*WHY:\s*(.*?))?\s*$/i;
+/**
+ * FEAT-215 — the full label grammar. One FINDING line may carry any of the labels
+ *   || HIT: … || REACH: … || SEV: … || EVIDENCE: … || WHY: …
+ * (FEAT-208's `|| REACH: … || WHY: …` is the two-label case of it). Only these five label names
+ * split a line, so a `||` inside the defect text or a shell repro command stays where it is.
+ * Values are kept as given (trimmed); a label given twice is reported in `duplicate`, never
+ * resolved by guessing which one was meant.
+ * @returns {{ text: string, hit: string|null, reach: string, sev: string|null, evidence: string|null,
+ *   why: string|null, duplicate: string[], unknown: string[] }}
+ */
+export const FINDING_LABELS = ['HIT', 'REACH', 'SEV', 'EVIDENCE', 'WHY'];
+const LABEL_SPLIT_RE = /\s*\|\|\s*(HIT|REACH|SEV|EVIDENCE|WHY)\s*:\s*/gi;
+export function parseFindingTags(line) {
+  const body = String(line ?? '').replace(/^\s*(?:>\s*)?FINDING:\s*/i, '').trim();
+  // WHY is the free-text tail: everything after the first WHY label is its value, so a shell
+  // snippet or quoted label inside the reason never splits it (FEAT-208's grammar read WHY to EOL).
+  const all = [...body.matchAll(LABEL_SPLIT_RE)];
+  const w = all.findIndex((m) => m[1].toUpperCase() === 'WHY');
+  const marks = w >= 0 ? all.slice(0, w + 1) : all;
+  // A label mark AFTER the first WHY is ambiguous: either the reason quotes a labelled example,
+  // or the defect text quoted one and the finding's own labels were swallowed into WHY (verify r2
+  // #1). The parse cannot tell which, so it is flagged and the policy treats it as unclear.
+  const out = { text: body, hit: null, reach: 'untagged', sev: null, evidence: null, why: null, duplicate: [], unknown: [], ambiguous: w >= 0 && all.length > w + 1 };
+  if (!marks.length) return out;
+  out.text = body.slice(0, marks[0].index).trim();
+  const seen = new Map();
+  marks.forEach((m, i) => {
+    const key = m[1].toUpperCase();
+    const val = body.slice(m.index + m[0].length, i + 1 < marks.length ? marks[i + 1].index : body.length).trim();
+    if (seen.has(key)) { if (!out.duplicate.includes(key)) out.duplicate.push(key); return; }
+    seen.set(key, val);
+  });
+  const up = (v) => (v ? v.split(/\s+/)[0].toUpperCase() : null);
+  if (seen.has('HIT')) out.hit = up(seen.get('HIT')) || null;
+  if (seen.has('REACH')) { const w = up(seen.get('REACH')); out.reach = w === 'REACHABLE' || w === 'UNREACHABLE' ? w : 'untagged'; }
+  if (seen.has('SEV')) out.sev = (seen.get('SEV').split(/\s+/)[0] || '').toLowerCase() || null;
+  if (seen.has('EVIDENCE')) out.evidence = seen.get('EVIDENCE') || null;
+  if (seen.has('WHY')) out.why = seen.get('WHY') || null;
+  if (out.duplicate.includes('REACH')) out.reach = 'untagged';
+  return out;
+}
 
 /**
- * Parse one FINDING line (with or without its `FINDING:` label).
+ * Parse one FINDING line (with or without its `FINDING:` label) — FEAT-208's reach view of
+ * `parseFindingTags`. A line with no REACH label is untagged and keeps its whole text.
  * @returns {{ text: string, reach: 'REACHABLE'|'UNREACHABLE'|'untagged', why: string|null }}
  */
+const TAG_RE = /\s*\|\|\s*REACH:\s*(\S+)\s*(?:\|\|\s*WHY:\s*(.*?))?\s*$/i;
 export function parseReachTag(line) {
   const body = String(line ?? '').replace(/^\s*(?:>\s*)?FINDING:\s*/i, '').trim();
+  // FEAT-208's own grammar first, byte-for-byte as before: every line it parsed parses the same.
   const m = TAG_RE.exec(body);
-  if (!m) return { text: body, reach: 'untagged', why: null };
-  const word = m[1].toUpperCase();
-  const reach = word === 'REACHABLE' || word === 'UNREACHABLE' ? word : 'untagged';
-  const why = (m[2] ?? '').trim() || null;
-  return { text: body.slice(0, m.index).trim(), reach, why };
+  if (m) {
+    const word = m[1].toUpperCase();
+    const reach = word === 'REACHABLE' || word === 'UNREACHABLE' ? word : 'untagged';
+    const why = (m[2] ?? '').trim() || null;
+    return { text: body.slice(0, m.index).trim(), reach, why };
+  }
+  // Only a line the old grammar could not read (FEAT-215's multi-label form) uses the new parser.
+  if (!/\|\|\s*REACH\s*:/i.test(body)) return { text: body, reach: 'untagged', why: null };
+  const t = parseFindingTags(body);
+  return { text: t.text, reach: t.reach, why: t.why };
 }
 
 /** Count tags over parsed findings. */
@@ -92,6 +140,17 @@ export function reachRecordProblems(r) {
     if (!ONE_LINE(f.text)) p.push('finding text must be a single line');
     if (f.reach !== undefined && !REACH_VALUES.includes(f.reach)) p.push(`finding reach must be one of ${REACH_VALUES.join('|')}`);
     if (f.why !== undefined && f.why !== null && !ONE_LINE(f.why)) p.push('finding why must be a single line');
+    // FEAT-215 (optional, advisory): the contract labels and the policy's class for the finding.
+    for (const k of ['hit', 'sev', 'evidence', 'reason']) if (f[k] !== undefined && f[k] !== null && !ONE_LINE(f[k])) p.push(`finding ${k} must be a single line`);
+    if (f.class !== undefined && !['would_block', 'deferred'].includes(f.class)) p.push('finding class must be would_block|deferred');
+  }
+  if (r.policy !== undefined && r.policy !== null) {
+    const q = r.policy;
+    if (typeof q !== 'object' || Array.isArray(q)) p.push('policy must be an object');
+    else {
+      for (const k of ['would_block', 'deferred', 'unclear']) if (!Number.isInteger(q[k]) || q[k] < 0) p.push(`policy.${k} must be a non-negative integer`);
+      if (q.contract_hash !== null && !(typeof q.contract_hash === 'string' && /^[0-9a-f]{64}$/.test(q.contract_hash))) p.push('policy.contract_hash must be a sha256 hex or null');
+    }
   }
   return p;
 }
@@ -100,9 +159,18 @@ export function reachRecordProblems(r) {
  * Build the record for one composed verdict. `verdict` is copied from the harness's own
  * validation, never derived from the tags.
  */
-export function buildReachRecord({ runId, ticket = null, repo = null, provider = null, model = null, candidate = null, verdict, findingLines, now = new Date() }) {
-  const findings = (findingLines ?? []).map((l) => parseReachTag(l));
+export function buildReachRecord({ runId, ticket = null, repo = null, provider = null, model = null, candidate = null, verdict, findingLines, policy = null, now = new Date() }) {
+  const findings = (findingLines ?? []).map((l, i) => {
+    // FEAT-215 (advisory): with a contract policy, each finding carries its labels and the class
+    // the policy gave it — text/reach/why from the SAME parse the class came from, so the stored
+    // reach never disagrees with the stored class. Stored and counted; nothing decides on it.
+    const c = policy?.findings?.[i];
+    if (!c) return parseReachTag(l);
+    return { text: c.text, reach: c.reach, why: c.why ?? null, hit: c.hit, sev: c.sev, evidence: c.evidence, class: c.class, reason: c.reason };
+  });
+  const extra = policy ? { policy: { contract_hash: policy.contract_hash ?? null, would_block: policy.would_block, deferred: policy.deferred, unclear: policy.unclear } } : {};
   return {
+    ...extra,
     schema: REACH_SCHEMA,
     run_id: String(runId ?? ''),
     ticket: ticket ?? null,

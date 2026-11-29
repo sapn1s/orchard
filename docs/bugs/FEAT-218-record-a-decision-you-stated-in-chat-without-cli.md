@@ -572,3 +572,8 @@ The answer is recorded as the user's (`by:user`), so a forged pass is an imperso
   4. A later message delivered by a non-ledgered survivor/uncertain path does not supersede (declared residual).
   5. The UI suite and --pre (the author ran both: 20/0 and 2/2).
   6. Must-not-break routes beyond the fixer suite.
+
+### 2026-11-29 — worker (ARCH-023/FEAT-218 fixing r5)
+- **Landed:** Merged feat/chat-decisions (539a658) into main as 277ad67 (git merge --no-ff). The only conflict was docs/bugs/INDEX.md, regenerated with board:gen. Suites on the merged tree: verify-feat-218-chat-answer 155/0, verify-feat-218-chat-ui 20/0. Main-side anti-regressions for the auto-merged files: verify-bug-307 52/0; verify-snapshots (BUG-318) 100/5, the same 5 pre-existing /tmp reflink preconditions as its recorded baseline. npm run gate PASS. Worktree orchard-chat-decisions removed and branch deleted.
+
+  Residual ACCEPTED by the orchestrator: options relabelled by a commit made on a branch BEFORE the user types and merged AFTER can go unnoticed by the stale check, because decisionEstablishedAt dates by commit time. The recovery is to reopen the decision and use the deep link to the cited message. Cross-provider verify is still owed (both IV passes were same-provider anthropic).

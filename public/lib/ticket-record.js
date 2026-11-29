@@ -318,6 +318,39 @@ export function isIndependentlyVerified(verification) {
   return anyHolds && !outstandingBroken(list);
 }
 
+/**
+ * THE ONE CLASSIFIER of a verdict's decorrelation provenance (BUG-307 r4, WA §N
+ * redesign). Every renderer (board-status, the ticket view's Proof slot, the
+ * board-tool echo) prints `decorrelationLabel(entry)`; none reads the field itself.
+ *
+ *   · `cross-provider` ONLY for an explicitly stored `same_provider: false` —
+ *     which board-tool writes solely from the run's OWN reach record, never from
+ *     an operator flag;
+ *   · `same-provider` for a stored `true`;
+ *   · `unknown` for everything else (absent, null: entries recorded before r4, on
+ *     another machine, or for a run with no local record). Absence never reads
+ *     as cross-provider — that was the root of BUG-307's four r2 breaks.
+ *
+ * @param {{same_provider?: boolean|null}} entry
+ * @returns {'cross-provider'|'same-provider'|'unknown'}
+ */
+export function decorrelation(entry) {
+  if (entry?.same_provider === false) return 'cross-provider';
+  if (entry?.same_provider === true) return 'same-provider';
+  return 'unknown';
+}
+
+export const DECORRELATION_LABEL = Object.freeze({
+  'cross-provider': 'cross-provider',
+  'same-provider': 'SAME-PROVIDER',
+  unknown: 'provenance unknown',
+});
+
+/** The rendered word for an entry's decorrelation — use this, never `same_provider` directly. */
+export function decorrelationLabel(entry) {
+  return DECORRELATION_LABEL[decorrelation(entry)];
+}
+
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const list = (v) => (Array.isArray(v) ? v : []);
 

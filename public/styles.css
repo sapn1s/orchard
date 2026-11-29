@@ -5711,6 +5711,11 @@ a.tv-row.flaw-err:not(.kb) { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--
 .tvr-run.verdict-holds .tvr-verdict { color: color-mix(in srgb, var(--st-done) 62%, var(--ink)); }
 .tvr-run.verdict-broken .tvr-verdict, .tvr-run.verdict-invalid .tvr-verdict { color: color-mix(in srgb, var(--st-high) 58%, var(--ink)); }
 .tvr-run-id { color: var(--ink-3); }
+/* BUG-307 r4: decorrelation provenance on each verdict. Same-provider is the one
+   that changes how much a HOLDS is worth, so it is the one that is tinted. */
+.tvr-decor { font: 10px var(--mono); letter-spacing: .04em; color: var(--ink-3); }
+.tvr-decor-same-provider { color: var(--warn); }
+.tvr-decor-unknown { color: var(--ink-4); font-style: italic; }
 .tvr-src p { margin: 5px 0; }
 
 /* ── decisions already made: visibly INACTIVE, never beside the live one ── */

@@ -51,6 +51,7 @@ import { readRoundHistory, ESCALATION_ACTIONS } from './round-ceiling.mjs';
 // verifier's labels. Read-only; it is shown beside the proof, never folded into it.
 import { readContract, policyLine, recordBelongsTo } from './lib/closure-contract.mjs';
 import { readReachLog } from './lib/reach-tags.mjs';
+import { decorrelationLabel } from './lib/verification-source.mjs';
 
 const DEFAULT_ENTRIES = 5;
 const STATUS_CELL_MAX = 200; // one-line status header, truncated for pasteability
@@ -93,7 +94,9 @@ function activityHeaders(text) {
 function verificationLines(t) {
   return t.verification.entries.map((e) => oneLine(
     `${String(e.verdict).toUpperCase()} — dispatch ${e.provider}${e.model ? `/${e.model}` : ''} run ${e.run_id}` +
-    `${e.verdict_on ? ` (${e.verdict_on})` : ''}${e.recorded_by ? ` [${e.recorded_by}]` : ''}`, 160));
+    `${e.verdict_on ? ` (${e.verdict_on})` : ''}${e.recorded_by ? ` [${e.recorded_by}]` : ''}` +
+    // BUG-307 r4: the decorrelation label, from the one classifier, on every line.
+    ` · ${decorrelationLabel(e)}`, 200));
 }
 
 /**

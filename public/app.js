@@ -17,7 +17,7 @@ import { createSlidePanel } from './lib/slide-panel.js';
 import { createGitView } from './lib/git-view.js';
 import { parseQuestions, parsePlan, createQuestionCard, createPlanCard, markUnanswered } from './lib/question.js';
 import { createDecideCard } from './lib/decide.js';
-import { ticketView, NOT_RECORDED, WORK_STATE_LABEL, HUMAN_ACTION_LABEL, outstandingBroken, INVISIBLE_CLAIM } from './lib/ticket-record.js';
+import { ticketView, NOT_RECORDED, WORK_STATE_LABEL, HUMAN_ACTION_LABEL, outstandingBroken, INVISIBLE_CLAIM, decorrelation, decorrelationLabel } from './lib/ticket-record.js';
 import { renderAssistantText } from './lib/digest.js';
 import { renderRequestsInto, seenKey as reqSeenKey, netNotSorted } from './lib/requests-view.js';
 // FEAT-211 — the ONE owner of injected-vs-human-typed user text, shared with the
@@ -21673,6 +21673,9 @@ function deepRecordCards(v) {
         el('span', { class: 'tvr-verdict', text: String(e?.verdict || NOT_RECORDED).toUpperCase() }),
         el('span', { class: 'tvr-prov', text: `${e?.provider ?? NOT_RECORDED}${e?.model ? ` · ${e.model}` : ''}` }),
         el('span', { class: 'tvr-run-id mono', text: e?.run_id ?? NOT_RECORDED }),
+        // BUG-307 r4: every verdict says whether it was cross-provider, the SAME
+        // provider, or unknown — from the one classifier, never the raw field.
+        el('span', { class: `tvr-decor tvr-decor-${decorrelation(e)}`, text: decorrelationLabel(e) }),
         e?.verdict_on ? el('span', { class: 'tvr-on', text: e.verdict_on }) : null,
         e?.commit ? el('span', { class: 'tvr-commit mono', text: e.commit }) : null));
     }

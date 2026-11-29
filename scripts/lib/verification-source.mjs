@@ -60,6 +60,9 @@ async function loadRule() {
 const RULE = await loadRule();
 export const isIndependentlyVerified = RULE.isIndependentlyVerified;
 export const outstandingBroken = RULE.outstandingBroken;
+// BUG-307 r4: the one decorrelation classifier, from the same module as the proof rule.
+export const decorrelation = RULE.decorrelation;
+export const decorrelationLabel = RULE.decorrelationLabel;
 
 export const FROZEN_FILE = 'verification-legacy.frozen.json';
 export const LEDGER_FILE = 'verification-ledger.json';

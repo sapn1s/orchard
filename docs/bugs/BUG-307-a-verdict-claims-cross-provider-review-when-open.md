@@ -5,7 +5,7 @@
   "title": "A verdict claims cross-provider review when OpenAI quota is spent",
   "summary": "When the OpenAI quota runs out, independent verification silently falls back to Claude reviewing Claude. The quota exhaustion is not shown, and the verdict does not say the cross-provider decorrelation it implies never happened, so a same-provider check is read as an independent one.",
   "impact_if_we_wait": "A verdict is trusted as cross-provider independent when it was Claude checking Claude, a false proof the whole independent-verify step exists to prevent. The reader never learns the quota was spent or that the decorrelation was lost, so a correlated failure passes as verified.",
-  "current_need": "Clean-room IV of r5 (suite builds its own board; torn mid-file reach-log line refused, trailing partial skipped).",
+  "current_need": "Orchestrator call: authorise one test-only round (F4/F4b and C3/C4 must stop depending on HOME state) + one IV; the code property held in r5",
   "severity": "high",
   "area": "independent verify / verdict provenance",
   "reported": "2026-11-22",
@@ -61,6 +61,20 @@
       "same_provider": true,
       "fallback_reason": "openai-quota-window",
       "note": "r4 redesign, range b3fa99d..57a4e50. REACHABLE: (1) verify-bug-307 copies live docs/bugs, fails in a clean checkout; (2) torn reach-log line for the run is skipped silently, entry stored unknown not refused. 4 UNREACHABLE (crafted). Review budget spent."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "7cb2d7c6-d29f-46cb-b711-d043d5342069",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T09:45:05.103Z",
+      "author": "drain-r3-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r5 IV mx1nhfnq-690790ca: code property HELD (torn mid-file refused, trailing partial skipped, 51/0); BROKEN on suite reproducibility: F4/F4b index the HOME reach log, C3/C4 the HOME iv-runs dir, so a fresh HOME fails 47/2. Cross-provider owed."
     }
   ],
   "verification_class": "fix",
@@ -118,3 +132,9 @@
 
 ### 2026-11-29 — worker (drain r3)
 - **r5 build: self-built suite board; torn mid-file reach line refused:** r5 build (both r4 REACHABLE findings). (1) SUITE (test-only): scripts/verify-bug-307.mjs no longer cpSyncs the live docs/bugs. buildSyntheticBoard() makes its own scratch board: a SYNTHETIC but realistic-state BUG-307 record carrying every verification[] shape the real board has (3 pre-r2 entries with no same_provider field, one of them openai; one r2-era same_provider:true with fallback_reason; r4 false; r4 null), an Activity log with legacy prose echoes, a neighbour ticket, and an INDEX.md in the real layout. P0 asserts it is built, not copied. (2) READER: scripts/lib/reach-tags.mjs readReachLog now returns torn[] (1-based line numbers of unparseable newline-terminated lines, i.e. mid-file corruption) and partial (an unterminated trailing line that does not parse: a write in progress, skipped). A newline-less tail that already parses as a valid record is kept. skipped still counts torn plus bad-shape lines, so reach-report is unchanged. scripts/board-tool.mjs verified refuses reach-log-unreadable when torn is non-empty, naming the line numbers; a torn trailing line is not refused. New section F: F1 mid-file torn line (it could be this run's own same-provider record) refused, nothing written; F1b torn=[2], good records kept; F2 trailing tear = partial; F2b another run not refused (stored unknown); F2c a complete same-provider record before the tail still binds; F3 a complete newline-less tail is kept; F4/F4b the REAL reach log (140 records) truncated mid-last-record (partial, one fewer record) and with one record torn mid-file (reported torn). Must-FAIL: new suite against the HEAD scripts gives 44/5 (F1, F1b, F2, F3 fail, and F4 throws a fixture error); F2b/F2c pass on both trees (anti-regression). Clean checkout: the OLD suite in a checkout without docs/bugs gives 0/1 (fixture error); the NEW suite there gives 51/0. Current tree: 51/0 (was 43/0). Real log: 0 torn, newline-terminated, so nothing is refused today. Anti-regressions: feat-215 104/0, feat-208 48/0, ticket-schema 64/0; verify-board-tool 33/1 (the (c) BUG-016 restored-row title check) is identical with HEAD's board-tool and reach-tags swapped in, so pre-existing; reach-report runs. Gate exit 0. regressed-from: BUG-307 r4 (suite board copy; readReachLog skip-all). Bucket: verification-integrity, so a clean-room IV follows (anthropic, same-provider; cross-provider owed).
+
+### 2026-11-29 — drain-r3-lane
+- **Verification recorded:** dispatch anthropic run 7cb2d7c6-d29f-46cb-b711-d043d5342069 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r5 IV mx1nhfnq-690790ca: code property HELD (torn mid-file refused, trailing partial skipped, 51/0); BROKEN on suite reproducibility: F4/F4b index the HOME reach log, C3/C4 the HOME iv-runs dir, so a fresh HOME fails 47/2. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — drain-r3-lane
+- **r5 IV BROKEN — parked:** r5 IV BROKEN, one-verify budget spent, PARKED for an orchestrator call. IV mx1nhfnq-690790ca (anthropic run 7cb2d7c6, same-provider; cross-provider owed), range 457af2b..82060d3. The code property HELD: a torn mid-file line is refused, a trailing partial line is skipped, and the fixer suite passes 51/0 here. The two REACHABLE findings are both about the suite: (1) F4/F4b pick out the real HOME reach log by its last two newlines, so a HOME log with one record, or an empty one, fails both checks; (2) C3/C4 read a real run from the HOME iv-runs dir, so under another HOME the suite gives 47 passed, 2 failed. Proposed fix (test-only, about 15 lines): make F4/F4b build a realistic synthetic multi-record log, or skip with a printed note when the real log has fewer than 3 records; make C3/C4 fall back to a synthetic run dir when there is no real run. Then one IV. No change made in this lane.

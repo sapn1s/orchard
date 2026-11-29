@@ -11,7 +11,7 @@
   "reported": "2026-11-22",
   "reported_by": "user (another project)",
   "owner": "unassigned",
-  "work_state": "open",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -75,6 +75,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r5 IV mx1nhfnq-690790ca: code property HELD (torn mid-file refused, trailing partial skipped, 51/0); BROKEN on suite reproducibility: F4/F4b index the HOME reach log, C3/C4 the HOME iv-runs dir, so a fresh HOME fails 47/2. Cross-provider owed."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "b08de4e5-6bcd-4489-8968-57205eaf507a",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T10:22:26.872Z",
+      "author": "drain-r4-lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r6 IV mx1oto5s-c9521eb2 HOLDS: suite 52/0 under empty, poisoned, unset and degenerate HOME/XDG with an fs tracer showing no watched access; mutation-vacuity probe survived. Cross-provider owed."
     }
   ],
   "verification_class": "fix",
@@ -144,3 +158,6 @@
 
 ### 2026-11-29 — drain-r4-lane
 - **r6 build (test-only: hermetic suite):** r6 test-only build, both IV r5 findings. scripts/verify-bug-307.mjs: (1) C3/C4 no longer scan $HOME/.local/state/claude-station/scratch/iv-runs; the default input is a checked-in fixture scripts/fixtures/bug-307/same-provider-run.out.txt trimmed from a REAL same-provider run out.log (IV mx1ofyqg, 2026-11-29: head lines + the record block, verbatim; no paths). BUG307_IV_RUN=<run dir> opts into a live run. (2) F4/F4b no longer read $HOME reach-tags.jsonl; they build a SYNTHETIC realistic-state log in scratch (40 records from RT.buildReachRecord: HOLDS/BROKEN mix, openai/anthropic, same-provider with two fallback reasons, finding lines with REACH tags, three tickets) and apply the same mid-last-record and mid-file truncations; a new F4 precondition asserts >=3 records and every line valid, so a degenerate log fails loudly instead of skipping. BUG307_REACH_LOG=<file> opts into a live log. No code change outside the suite. MUST-FAIL / fresh-checkout proof (git archive HEAD into /tmp, node_modules linked, XDG_STATE_HOME/ORCHARD_REACH_LOG/BUG307_IV_RUN unset): OLD suite with HOME=empty dir 47/0 with 4 checks silently SKIPPED; OLD suite with HOME holding a 1-record reach log + an iv-runs run lacking the preface 47/4 (C3, C4, F4, F4b fail); NEW suite with empty HOME 52/0, with the poisoned HOME 52/0 (unaffected), on the real machine 52/0. Anti-regressions: feat-215 104/0, feat-208 48/0, ticket-schema 64/0. regressed-from: BUG-307 r5 (its F4 and C3/C4 read HOME). Bucket: verification-integrity, so a clean-room IV follows (anthropic, same-provider; cross-provider owed). Evidence: drain-2026-11-29/r4/b307-*.txt.
+
+### 2026-11-29 — drain-r4-lane
+- **Verification recorded:** dispatch anthropic run b08de4e5-6bcd-4489-8968-57205eaf507a — VERDICT: HOLDS — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r6 IV mx1oto5s-c9521eb2 HOLDS: suite 52/0 under empty, poisoned, unset and degenerate HOME/XDG with an fs tracer showing no watched access; mutation-vacuity probe survived. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

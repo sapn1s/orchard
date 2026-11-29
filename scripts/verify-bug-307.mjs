@@ -18,7 +18,14 @@
  *      `SAME-PROVIDER (fallback: <reason>)` and its recommended record command carries the flags
  *      (checked on a REAL run's output when one is available: BUG307_IV_RUN=<iv-runs dir>).
  *
- * Board writes go to a scratch COPY of the real board (docs/bugs), never the live one.
+ * Board writes go to a scratch board THIS SUITE BUILDS (BUG-307 r5, IV mx1gws09): it never copies
+ * the live docs/bugs, so it passes from a clean checkout and in a clean room that strips the board.
+ * The board is SYNTHETIC but realistic-state: the ticket carries every verification[] shape that
+ * exists on the real board (pre-r2 entries with no same_provider field, an openai entry, r2/r3
+ * same_provider:true + fallback_reason, r4 false/null), an Activity log with legacy prose echoes,
+ * and a second unrelated ticket, plus an INDEX.md in the board's real layout.
+ *   F. r5: a torn line MID-log is refused (reach-log-unreadable); a torn TRAILING line — a write in
+ *      progress — is skipped, not refused, and a complete record before it still binds.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -36,12 +43,54 @@ function check(name, ok, observed = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && observed !== '' ? `\n        observed: ${String(observed).slice(0, 400)}` : ''}`);
 }
 
+/*
+ * The SYNTHETIC realistic-state board (no live-board bytes). Entry shapes mirror the real board's
+ * verification[] history; the prose is placeholder. SYNTH_ENTRIES is asserted by P0.
+ */
+const SYNTH_ENTRIES = 6;
+function buildSyntheticBoard(BD) {
+  fs.mkdirSync(BD, { recursive: true });
+  const v = (o) => ({ provider: 'anthropic', model: null, verdict: 'broken', verdict_on: '2026-11-24', recorded_at: '2026-11-24T10:00:00.000Z', author: 'dispatch anthropic', recorded_by: 'board-tool', harness: 'scripts/independent-verify.mjs', ...o });
+  const verification = [
+    v({ run_id: 'legacy-run-0001', note: 'pre-r2 entry: no same_provider field at all' }),
+    v({ run_id: 'legacy-run-0002', provider: 'openai', model: 'gpt-5.5', verdict: 'holds', note: 'pre-r2 openai entry, no field' }),
+    v({ run_id: 'legacy-run-0003', verdict_on: '2026-11-25', note: 'pre-r2 anthropic entry, no field' }),
+    v({ run_id: 'mx1a8fhw-de02343d', verdict_on: '2026-11-29', same_provider: true, fallback_reason: 'same-provider-requested', note: 'r2-era marked entry' }),
+    v({ run_id: 'synth-r4-cross', verdict_on: '2026-11-29', same_provider: false, note: 'r4 record-backed cross-provider' }),
+    v({ run_id: 'synth-r4-unknown', verdict_on: '2026-11-29', same_provider: null, note: 'r4 no record, no flag' }),
+  ];
+  const ticket = (id, title, extra = {}) => ({
+    id, type: 'bug', title, summary: 'Synthetic fixture ticket (verify-bug-307).', impact_if_we_wait: 'n/a (fixture)',
+    current_need: 'n/a (fixture)', severity: 'medium', area: 'verification', reported: '2026-11-22', reported_by: 'user',
+    owner: 'unassigned', work_state: 'in_verification', human_action: 'none', updated: '2026-11-29', decision: null,
+    decision_history: [], success_criteria: ['fixture'], code_refs: [{ path: 'scripts/board-tool.mjs' }], related: [],
+    recurrence_evidence: [], verification: [], verification_class: 'fix',
+    body_slots: { Diagnosis: false, Evidence: false, 'Implementation notes': false, 'Verification plan': false, 'Migration and rollback': false, Risks: false, 'Activity log': true },
+    source: { archived_path: null, sha256: null, original_title: null, migrated_on: null, migrated_by: null, confirmation: 'Authored directly in the record format through scripts/board-tool.mjs. There is no legacy original.', dropped: [] },
+    ...extra,
+  });
+  const write = (rec, slug, log) => fs.writeFileSync(path.join(BD, `${rec.id}-${slug}.md`),
+    `\`\`\`orchard-ticket\n${JSON.stringify(rec, null, 2)}\n\`\`\`\n\n# ${rec.id} — ${rec.title}\n\n## Activity log (APPEND-ONLY — never edit or delete a prior entry)\n\n${log}`);
+  write(ticket('BUG-307', 'Synthetic: a verdict claims cross-provider review', { related: [{ id: 'FEAT-916', relation: 'see_also' }], verification }), 'synthetic-verdict-provenance', [
+    '### 2026-11-22 — user (another project)', '- **Filed:** through the board tool.', '',
+    '### 2026-11-24 — dispatch anthropic', '- **Verification recorded:** dispatch anthropic run legacy-run-0001 — VERDICT: BROKEN — x. Typed entry in the record\'s verification[]; this line is an echo, not proof.', '',
+    '### 2026-11-29 — dispatch anthropic', '- **Verification recorded:** dispatch anthropic run mx1a8fhw-de02343d — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — x. Typed entry in the record\'s verification[]; this line is an echo, not proof.', '',
+  ].join('\n'));
+  write(ticket('FEAT-916', 'Synthetic neighbour ticket', { type: 'feature', work_state: 'open' }), 'synthetic-neighbour', '### 2026-11-20 — user\n- **Filed:** fixture.\n');
+  fs.writeFileSync(path.join(BD, 'INDEX.md'), [
+    '# Board', '', '## Open', '',
+    '| ID | Title | Owner | Status | Sev |', '|----|-------|-------|--------|-----|', '',
+    '## Done', '', '| ID | Title | Commit |', '|----|-------|--------|', '',
+    '## Shipped earlier (pre-tracker)', '',
+  ].join('\n'));
+}
+
 const scratch = mkdtempScratch('bug307-');
 try {
   const root = path.join(scratch, 'board');
-  fs.cpSync(path.join(REPO, 'docs', 'bugs'), path.join(root, 'docs', 'bugs'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({ name: 'scratch', private: true, type: 'module' })}\n`);
   const BD = path.join(root, 'docs', 'bugs');
+  buildSyntheticBoard(BD);
+  fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({ name: 'scratch', private: true, type: 'module' })}\n`);
   const fileOf = (id) => fs.readdirSync(BD).find((f) => f.startsWith(`${id}-`) && f.endsWith('.md'));
   const recOf = (id) => { const m = /^```orchard-ticket\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(BD, fileOf(id)), 'utf8')); return m ? JSON.parse(m[1]) : null; };
   const lastV = (id) => (recOf(id)?.verification ?? []).slice(-1)[0] ?? null;
@@ -50,7 +99,7 @@ try {
   process.env.ORCHARD_REACH_LOG = path.join(scratch, 'reach-empty.jsonl');
   const { boardTool } = await imp('board-tool.mjs');
   const T = 'BUG-307';
-  check('P0 the real board (copied) carries the ticket in record format', !!recOf(T));
+  check('P0 the scratch board (built here, not copied) carries the ticket in record format', !!recOf(T) && (recOf(T).verification ?? []).length === SYNTH_ENTRIES);
   const call = (extra) => boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--verdict=BROKEN', '--author=bug-307 probe', ...extra], { root });
 
   console.log('\n── A. board-tool verified persists same-provider provenance');
@@ -195,7 +244,7 @@ try {
     check('E5 board-status labels a same-provider verdict SAME-PROVIDER', /· SAME-PROVIDER\b/.test(lineFor('probe-run-0001')), lineFor('probe-run-0001') || bs.stdout.slice(0, 300));
     check('E5b board-status labels a record-backed cross-provider verdict cross-provider', /· cross-provider\b/.test(lineFor('probe-run-0202')), lineFor('probe-run-0202'));
     check('E5c board-status labels a no-record verdict "provenance unknown", never cross-provider', /· provenance unknown\b/.test(lineFor('probe-run-0003')) && !/cross-provider/.test(lineFor('probe-run-0003')), lineFor('probe-run-0003'));
-    check('E5d EVERY verdict line board-status prints carries a label (incl. the real pre-r4 entries)', vlines.length > 0 && vlines.every((l) => /· (SAME-PROVIDER|cross-provider|provenance unknown)\b/.test(l)), vlines.filter((l) => !/· (SAME-PROVIDER|cross-provider|provenance unknown)/.test(l)).join(' | ') || `${vlines.length} lines`);
+    check('E5d EVERY verdict line board-status prints carries a label (incl. the legacy pre-r4 entry shapes)', vlines.length > 0 && vlines.every((l) => /· (SAME-PROVIDER|cross-provider|provenance unknown)\b/.test(l)), vlines.filter((l) => !/· (SAME-PROVIDER|cross-provider|provenance unknown)/.test(l)).join(' | ') || `${vlines.length} lines`);
     // E6: the ticket-body echo states it for every class.
     const body2 = fs.readFileSync(path.join(BD, fileOf(T)), 'utf8');
     const echoOf = (run) => body2.split('\n').find((l) => l.includes(`run ${run} `)) ?? '';
@@ -206,6 +255,53 @@ try {
     const appSrc = fs.readFileSync(path.join(SCRIPTS, '..', 'public', 'app.js'), 'utf8');
     const proof = appSrc.slice(appSrc.indexOf("slot('Proof'"), appSrc.indexOf("slot('Proof'") + 1400);
     check('E7 the UI Proof slot renders decorrelationLabel(e) on each verdict row', /decorrelationLabel\(e\)/.test(proof) && !/same_provider/.test(proof), proof.slice(0, 200));
+
+    console.log('\n── F. r5: torn reach-log lines — mid-file is refused, a trailing write-in-progress is not');
+    {
+      const good = (runId, extra) => `${JSON.stringify(rec(runId, extra))}\n`;
+      // F1: a torn line in the MIDDLE (newline-terminated — its write finished) is corruption.
+      const midLog = path.join(scratch, 'reach-torn-mid.jsonl');
+      const tornHalf = JSON.stringify(rec('probe-run-0501', { sameProvider: true, fallbackReason: 'openai-quota-window' })).slice(0, 60);
+      fs.writeFileSync(midLog, good('probe-run-0500', { sameProvider: false }) + `${tornHalf}\n` + good('probe-run-0502', { sameProvider: false }));
+      process.env.ORCHARD_REACH_LOG = midLog;
+      const nF = n();
+      const f1 = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0501', '--verdict=BROKEN'], { root });
+      check('F1 a torn line MID-log (maybe this run\'s own same-provider record) is REFUSED reach-log-unreadable, nothing written', f1.ok === false && f1.refusal?.code === 'reach-log-unreadable' && /line 2\b/.test(f1.refusal?.message ?? '') && n() === nF, JSON.stringify(f1).slice(0, 300));
+      const r1 = RT.readReachLog(midLog);
+      check('F1b readReachLog reports the mid-file tear by line number (torn=[2]) and keeps the good records', JSON.stringify(r1.torn) === '[2]' && r1.records.length === 2 && r1.partial === false && r1.skipped === 1, JSON.stringify({ torn: r1.torn, n: r1.records.length, partial: r1.partial, skipped: r1.skipped }));
+      // F2: the same torn bytes as the TRAILING line (no newline yet) are a write in progress.
+      const tailLog = path.join(scratch, 'reach-torn-tail.jsonl');
+      fs.writeFileSync(tailLog, good('probe-run-0510', { sameProvider: true, fallbackReason: 'openai-quota-window' }) + tornHalf);
+      process.env.ORCHARD_REACH_LOG = tailLog;
+      const r2 = RT.readReachLog(tailLog);
+      check('F2 readReachLog skips a torn TRAILING line as a write in progress (partial, not torn)', r2.partial === true && r2.torn.length === 0 && r2.records.length === 1, JSON.stringify({ torn: r2.torn, partial: r2.partial, n: r2.records.length }));
+      const f2 = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0511', '--verdict=BROKEN'], { root });
+      check('F2b a torn trailing line does NOT refuse a verified for another run (stored provenance unknown)', f2.ok !== false && lastV(T)?.run_id === 'probe-run-0511' && lastV(T)?.same_provider === null, JSON.stringify(f2).slice(0, 300));
+      const f2c = await boardTool(['verified', `--id=${T}`, '--provider=anthropic', '--run=probe-run-0510', '--verdict=BROKEN'], { root });
+      check('F2c …and the complete same-provider record BEFORE the tail still binds (short form refused same-provider-missing)', f2c.ok === false && f2c.refusal?.code === 'same-provider-missing', JSON.stringify(f2c).slice(0, 300));
+      // F3: a newline-less tail that is already a complete valid record is kept, not dropped.
+      const wholeTail = path.join(scratch, 'reach-whole-tail.jsonl');
+      fs.writeFileSync(wholeTail, good('probe-run-0520', { sameProvider: false }) + JSON.stringify(rec('probe-run-0521', { sameProvider: true, fallbackReason: 'x' })));
+      const r3 = RT.readReachLog(wholeTail);
+      check('F3 a newline-less tail that parses as a valid record is kept (no partial, no torn)', r3.records.length === 2 && r3.partial === false && r3.torn.length === 0, JSON.stringify({ n: r3.records.length, partial: r3.partial, torn: r3.torn }));
+      // F4: the REAL reach log on this machine (if present), truncated mid-last-record and mid-file.
+      const realLog = path.join(process.env.HOME ?? '', '.local', 'state', 'claude-station', 'reach-tags.jsonl');
+      if (!fs.existsSync(realLog)) console.log('SKIP  F4 no real reach log on this machine');
+      else {
+        const realRaw = fs.readFileSync(realLog, 'utf8');
+        const nl = [...realRaw.matchAll(/\n/g)].map((m) => m.index);
+        const cutTail = realRaw.slice(0, nl[nl.length - 2] + 1 + Math.floor((nl[nl.length - 1] - nl[nl.length - 2]) / 2));
+        const tailCopy = path.join(scratch, 'real-cut-tail.jsonl'); fs.writeFileSync(tailCopy, cutTail);
+        const rt = RT.readReachLog(tailCopy);
+        const full = RT.readReachLog(realLog);
+        check(`F4 the real reach log (${full.records.length} records) cut mid-LAST-record: partial, not torn, one record fewer`, rt.partial === true && rt.torn.length === full.torn.length && rt.records.length === full.records.length - 1, JSON.stringify({ partial: rt.partial, torn: rt.torn.length, n: rt.records.length, full: full.records.length }));
+        const mid = Math.floor(nl.length / 2);
+        const midCut = realRaw.slice(0, nl[mid - 1] + 1 + 20) + realRaw.slice(nl[mid]);
+        const midCopy = path.join(scratch, 'real-cut-mid.jsonl'); fs.writeFileSync(midCopy, midCut);
+        const rm = RT.readReachLog(midCopy);
+        check('F4b the real reach log with one record torn MID-file: that line is reported torn', rm.torn.length === full.torn.length + 1 && rm.partial === false, JSON.stringify({ torn: rm.torn, partial: rm.partial }));
+      }
+    }
     delete process.env.ORCHARD_REACH_LOG;
 
     const src = fs.readFileSync(path.join(SCRIPTS, 'independent-verify.mjs'), 'utf8');

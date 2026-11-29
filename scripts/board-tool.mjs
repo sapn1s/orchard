@@ -832,7 +832,14 @@ async function verbVerified(root, flags) {
     let recs;
     try {
       const RT = await import('./lib/reach-tags.mjs');
-      recs = RT.readReachLog().records.filter((r) => r.run_id === runId);
+      const log = RT.readReachLog();
+      // BUG-307 r5 (IV mx1gws09): a torn line in the MIDDLE of the log is corruption — it may be
+      // this run's own record, so "no record" would be a guess. Refuse. A torn TRAILING line is a
+      // write in progress (readReachLog skips it) and is not refused.
+      if (log.torn?.length) {
+        throw new Error(`${log.file} has ${log.torn.length} torn (unparseable) line(s) mid-file at line ${log.torn.slice(0, 5).join(', ')}${log.torn.length > 5 ? ', …' : ''} — remove or repair them`);
+      }
+      recs = log.records.filter((r) => r.run_id === runId);
     } catch (e) {
       throw new Refusal('reach-log-unreadable', `verified: cannot read the reach log to look up run ${runId}'s own provenance record (${e.message}) — fix the log (or ORCHARD_REACH_LOG) and retry; nothing was written`);
     }

@@ -203,23 +203,36 @@ export function appendReachRecord(record, file = reachLogPath()) {
 }
 
 /**
- * Read the log. The harness appends while this reads, so a torn or unparseable line is
- * skipped and counted, never fatal.
- * @returns {{ records: object[], skipped: number, file: string, missing: boolean }}
+ * Read the log. The harness appends while this reads (one `JSON + "\n"` write per record), so
+ * the only tear an in-progress append can leave is a TRAILING line with no newline yet: that
+ * partial tail is skipped (`partial: true`) — or kept, if it already parses as a valid record —
+ * and is never fatal. A line that fails to parse ANYWHERE ELSE (newline-terminated, so its write
+ * finished) is real corruption, not a write in progress: it is counted in `skipped` AND its
+ * 1-based line number is listed in `torn`, so a caller that must not guess (board-tool
+ * `verified`, BUG-307) can refuse instead of reading a damaged record as "no record". A parsed
+ * line with a bad shape is counted in `skipped` only.
+ * @returns {{ records: object[], skipped: number, torn: number[], partial: boolean, file: string, missing: boolean }}
  */
 export function readReachLog(file = reachLogPath()) {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return { records: [], skipped: 0, file, missing: true };
+    if (e.code === 'ENOENT') return { records: [], skipped: 0, torn: [], partial: false, file, missing: true };
     throw e;
   }
-  const records = []; let skipped = 0;
-  for (const line of raw.split('\n')) {
+  const records = []; let skipped = 0; const torn = []; let partial = false;
+  const lines = raw.split('\n');
+  const lastIdx = lines.length - 1;   // '' when the file ends in a newline; otherwise the unterminated tail
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (!line.trim()) continue;
     let r;
-    try { r = JSON.parse(line); } catch { skipped += 1; continue; }
+    try { r = JSON.parse(line); } catch {
+      if (i === lastIdx) partial = true;   // write in progress — not corruption
+      else { skipped += 1; torn.push(i + 1); }
+      continue;
+    }
     if (reachRecordProblems(r).length) { skipped += 1; continue; }
     records.push(r);
   }
-  return { records, skipped, file, missing: false };
+  return { records, skipped, torn, partial, file, missing: false };
 }

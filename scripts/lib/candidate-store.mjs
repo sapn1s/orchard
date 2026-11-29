@@ -891,7 +891,8 @@ async function verdictsFor(top, id) {
     const name = fs.readdirSync(boardDir).find((n) => n.startsWith(`${id}-`) && n.endsWith('.md'));
     if (name) markdown = fs.readFileSync(path.join(boardDir, name), 'utf8');
   } catch { /* none */ }
-  try { return VS.ticketVerifications(boardDir, { id, markdown }).entries || []; } catch { return null; }
+  // FEAT-215 r8: a contract pass does not bind a candidate while contract gating is off.
+  try { const es = VS.ticketVerifications(boardDir, { id, markdown }).entries || []; return typeof VS.countableEntries === 'function' ? VS.countableEntries(es, { boardDir, id }) : es; } catch { return null; }
 }
 
 /**

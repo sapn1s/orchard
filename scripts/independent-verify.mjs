@@ -2587,12 +2587,25 @@ ${REACH_RULE}${contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : ''}`;
     // below are not touched — this is measurement for the audit that must precede enforcement.
     const policy = contract ? CC.contractPolicy(v.verdict, v.findings, contract) : null;
     if (policy) {
-      console.log(`CONTRACT POLICY (advisory — the verdict above stands): ${CC.policyLine(policy)}`);
+      // FEAT-215 option A (decision d5661e78): a raw BROKEN with nothing blocking under the
+      // contract may close the ticket — recorded by board-tool `verified --contract-pass`, which
+      // re-derives this from the record written below. The verdict above and the exit code stand.
+      // r13 (orchestrator decision a): only a run bound to a FROZEN candidate can be a contract pass.
+      // A branch-flow run (or any run with no candidate) closes only on a plain verdict.
+      const o = CC.contractPassOffer({ contract, verdict: v.verdict, findings: v.findings, candidate: candidate?.manifest?.hash ?? null, branchTip });
+      console.log(`CONTRACT POLICY: ${o.offer ? 'PASS — no reachable, evidenced finding hits the contract or the hard set; the ticket may close and push on it (record it with --contract-pass below)' : o.reason ? `NO CONTRACT PASS — nothing blocks under the contract, but this run is ${o.reason}: it closes only on a plain verdict; record the BROKEN below` : String(v.verdict).toUpperCase() === 'HOLDS' ? 'HOLDS' : 'BLOCKS'} — ${CC.policyLine(policy)}`);
       policy.findings.forEach((f, i) => console.log(`  #${i + 1} ${f.class === 'would_block' ? 'WOULD BLOCK' : 'deferred   '} ${f.reason} — ${f.text.slice(0, 120)}`));
     }
     try {
-      const file = appendReachRecord(buildReachRecord({ runId, ticket: opts.ticket ?? candidate?.manifest?.ticket ?? null, repo,
-        provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings, policy,
+      // FEAT-215 option A: in contract mode, also the facts a contract pass is refused on.
+      const closureFacts = policy ? {
+        fixerExit: (() => { const m = /=== FIXER-TEST ===\nRAN: [^\n]*\nEXIT: (-?\d+)/.exec(composed.text); return m ? Number(m[1]) : null; })(),
+        draft: !!usedDraft, draftLaterRuns: usedDraft ? usedDraft.later.length : 0,
+        gitCommonDir: CC.gitCommonDirOf(repo), candidateTicket: candidate?.manifest?.ticket ?? null,
+        contentKey: CC.candidateContentKey(candidate?.manifest),
+      } : null;
+      const file = appendReachRecord(buildReachRecord({ runId, ticket: opts.ticket ? String(opts.ticket).toUpperCase() : (candidate?.manifest?.ticket ?? null), repo,
+        provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings, policy, closureFacts,
         sameProvider, fallbackReason }));
       console.log(`  reach tags recorded (advisory) → ${file}`);
     } catch (e) { console.log(`  WARNING: reach tags not recorded (${e.message}) — the verdict is unaffected`); }
@@ -2603,8 +2616,11 @@ ${REACH_RULE}${contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : ''}`;
     // prose `Verified-by:` line counts for nothing.
     console.log('Record it on the ticket (a typed entry naming the dispatch run, which an');
     console.log('in-process Task subagent cannot produce):');
-    console.log(`  node scripts/board-tool.mjs verified --id=<TICKET> --provider=${opts.provider}` +
-      `${opts.model ? ` --model=${opts.model}` : ''} --run=${runId ?? 'UNKNOWN-RUN-ID'} --verdict=${String(v.verdict ?? '').toUpperCase()}` +
+    // r13 (orchestrator decision a): never print --contract-pass for a branch-flow run or a run with
+    // no frozen candidate — board-tool refuses it; such a ticket closes only on a plain verdict.
+    const contractPass = CC.contractPassOffer({ contract, verdict: v.verdict, findings: v.findings, candidate: candidate?.manifest?.hash ?? null, branchTip }).offer;
+    console.log(`  node scripts/board-tool.mjs verified --id=${contract ? contract.ticket : '<TICKET>'} --provider=${opts.provider}` +
+      `${opts.model ? ` --model=${opts.model}` : ''} --run=${runId ?? 'UNKNOWN-RUN-ID'} --verdict=${contractPass ? 'HOLDS --contract-pass' : String(v.verdict ?? '').toUpperCase()}` +
       `${candidate ? ` --candidate=${candidate.manifest.hash}` : ''}` +
       // BUG-307: carry the same-provider provenance into the record the operator pastes, so the
       // typed entry on the ticket states it too — not just this transient printout.

@@ -143,8 +143,19 @@ export function reachRecordProblems(r) {
     if (f.reach !== undefined && !REACH_VALUES.includes(f.reach)) p.push(`finding reach must be one of ${REACH_VALUES.join('|')}`);
     if (f.why !== undefined && f.why !== null && !ONE_LINE(f.why)) p.push('finding why must be a single line');
     // FEAT-215 (optional, advisory): the contract labels and the policy's class for the finding.
-    for (const k of ['hit', 'sev', 'evidence', 'reason']) if (f[k] !== undefined && f[k] !== null && !ONE_LINE(f[k])) p.push(`finding ${k} must be a single line`);
+    for (const k of ['hit', 'sev', 'evidence', 'reason', 'line']) if (f[k] !== undefined && f[k] !== null && !ONE_LINE(f[k])) p.push(`finding ${k} must be a single line`);
     if (f.class !== undefined && !['would_block', 'deferred'].includes(f.class)) p.push('finding class must be would_block|deferred');
+  }
+  if (r.closure_facts !== undefined) {
+    const f = r.closure_facts;
+    if (!f || typeof f !== 'object' || Array.isArray(f)) p.push('closure_facts must be an object');
+    else {
+      if (f.fixer_exit !== null && !Number.isInteger(f.fixer_exit)) p.push('closure_facts.fixer_exit must be an integer or null');
+      if (typeof f.draft !== 'boolean') p.push('closure_facts.draft must be a boolean');
+      if (!Number.isInteger(f.draft_later_runs) || f.draft_later_runs < 0) p.push('closure_facts.draft_later_runs must be a non-negative integer');
+      for (const k of ['git_common_dir', 'candidate_ticket']) if (f[k] !== null && !ONE_LINE(f[k])) p.push(`closure_facts.${k} must be a single line or null`);
+      if (f.content_key !== undefined && f.content_key !== null && !(typeof f.content_key === 'string' && /^[0-9a-f]{64}$/.test(f.content_key))) p.push('closure_facts.content_key must be a sha256 hex or null');
+    }
   }
   if (r.policy !== undefined && r.policy !== null) {
     const q = r.policy;
@@ -161,14 +172,16 @@ export function reachRecordProblems(r) {
  * Build the record for one composed verdict. `verdict` is copied from the harness's own
  * validation, never derived from the tags.
  */
-export function buildReachRecord({ runId, ticket = null, repo = null, provider = null, model = null, candidate = null, verdict, findingLines, policy = null, sameProvider = null, fallbackReason = null, now = new Date() }) {
+export function buildReachRecord({ runId, ticket = null, repo = null, provider = null, model = null, candidate = null, verdict, findingLines, policy = null, sameProvider = null, fallbackReason = null, closureFacts = null, now = new Date() }) {
   const findings = (findingLines ?? []).map((l, i) => {
     // FEAT-215 (advisory): with a contract policy, each finding carries its labels and the class
     // the policy gave it — text/reach/why from the SAME parse the class came from, so the stored
     // reach never disagrees with the stored class. Stored and counted; nothing decides on it.
     const c = policy?.findings?.[i];
     if (!c) return parseReachTag(l);
-    return { text: c.text, reach: c.reach, why: c.why ?? null, hit: c.hit, sev: c.sev, evidence: c.evidence, class: c.class, reason: c.reason };
+    // FEAT-215 option A: the raw line too, so board-tool `verified --contract-pass` re-derives the
+    // policy from what the verifier said instead of trusting a stored count.
+    return { text: c.text, reach: c.reach, why: c.why ?? null, hit: c.hit, sev: c.sev, evidence: c.evidence, class: c.class, reason: c.reason, line: String(l) };
   });
   const extra = policy ? { policy: { contract_hash: policy.contract_hash ?? null, would_block: policy.would_block, deferred: policy.deferred, unclear: policy.unclear } } : {};
   // BUG-307 r2: the run's own decorrelation fact, so board-tool `verified` can refuse a record
@@ -176,9 +189,24 @@ export function buildReachRecord({ runId, ticket = null, repo = null, provider =
   // cross-provider for good. Absent on records written before r2 (no check then).
   const prov = typeof sameProvider === 'boolean'
     ? { same_provider: sameProvider, ...(sameProvider && fallbackReason ? { fallback_reason: String(fallbackReason) } : {}) } : {};
+  // FEAT-215 option A: the facts board-tool `verified --contract-pass` must see about the run
+  // itself (contract mode only): the fixer test's exit, whether the verdict was a filed draft with
+  // runs after it, the repo's shared git dir (a worktree that is later removed still binds), and
+  // the ticket the frozen candidate was made for.
+  const facts = policy && closureFacts ? {
+    closure_facts: {
+      fixer_exit: Number.isInteger(closureFacts.fixerExit) ? closureFacts.fixerExit : null,
+      draft: closureFacts.draft === true,
+      draft_later_runs: Number.isInteger(closureFacts.draftLaterRuns) ? closureFacts.draftLaterRuns : 0,
+      git_common_dir: typeof closureFacts.gitCommonDir === 'string' && closureFacts.gitCommonDir ? closureFacts.gitCommonDir : null,
+      candidate_ticket: typeof closureFacts.candidateTicket === 'string' && closureFacts.candidateTicket ? closureFacts.candidateTicket : null,
+      content_key: typeof closureFacts.contentKey === 'string' && /^[0-9a-f]{64}$/.test(closureFacts.contentKey) ? closureFacts.contentKey : null,
+    },
+  } : {};
   return {
     ...extra,
     ...prov,
+    ...facts,
     schema: REACH_SCHEMA,
     run_id: String(runId ?? ''),
     ticket: ticket ?? null,

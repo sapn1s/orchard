@@ -303,6 +303,8 @@
     "verify:feat-208": "node scripts/verify-feat-208-advisory-reach.mjs",
     "reach:report": "node scripts/reach-report.mjs",
     "verify:feat-215": "node scripts/verify-feat-215-closure-contract.mjs",
+    "verify:feat-215-contract-pass": "node scripts/verify-feat-215-contract-pass.mjs",
+    "verify:feat-215-chokepoint": "node scripts/verify-feat-215-chokepoint.mjs",
     "contract:report": "node scripts/contract-report.mjs",
     "verify:release-no-verdicts": "node scripts/verify-release-no-verdicts.mjs",
     "verify:codex-instructions": "node scripts/verify-codex-instructions.mjs",

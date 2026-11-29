@@ -51,6 +51,7 @@ import { readRoundHistory, ESCALATION_ACTIONS } from './round-ceiling.mjs';
 // verifier's labels. Read-only; it is shown beside the proof, never folded into it.
 import { readContract, policyLine, recordBelongsTo } from './lib/closure-contract.mjs';
 import { readReachLog } from './lib/reach-tags.mjs';
+import { readTicketFlow } from './lib/ticket-flow.mjs'; // FEAT-215 r13
 import { decorrelationLabel } from './lib/verification-source.mjs';
 
 const DEFAULT_ENTRIES = 5;
@@ -93,7 +94,7 @@ function activityHeaders(text) {
  */
 function verificationLines(t) {
   return t.verification.entries.map((e) => oneLine(
-    `${String(e.verdict).toUpperCase()} — dispatch ${e.provider}${e.model ? `/${e.model}` : ''} run ${e.run_id}` +
+    `${String(e.verdict).toUpperCase()}${e.closure === 'contract' ? ` (CONTRACT PASS: raw ${String(e.raw_verdict).toUpperCase()}, ${Array.isArray(e.deferred) ? e.deferred.length : 0} deferred${t.verification.suspended && !(t.verification.counted ?? []).includes(e) ? '; SUSPENDED: not counted (contract gating off, or the contract was amended since)' : ''})` : ''} — dispatch ${e.provider}${e.model ? `/${e.model}` : ''} run ${e.run_id}` +
     `${e.verdict_on ? ` (${e.verdict_on})` : ''}${e.recorded_by ? ` [${e.recorded_by}]` : ''}` +
     // BUG-307 r4: the decorrelation label, from the one classifier, on every line.
     ` · ${decorrelationLabel(e)}`, 200));
@@ -185,6 +186,9 @@ function buildTicketReport(dir, id, entries) {
     title: t.title,
     file: t.file,
     work_state: t.workState ?? null,
+    // FEAT-215 r13: the stored state said verified/done, but its proof was a contract pass that
+    // does not count now (gating off / contract amended) — work_state above is the read-time one.
+    contract_withdrawn: t.verification?.withdrawn === true,
     done: t.done,
     leading_status_word: cls.token ? String(cls.token).trim() : null,
     status_ambiguous: !!cls.ambiguous,
@@ -192,7 +196,11 @@ function buildTicketReport(dir, id, entries) {
     status_matched: cls.matched,
     status_header: oneLine(t.statusRaw),
     severity: t.severity ?? null,
-    board_placement: inOpen && inDone ? 'BOTH (duplicate)' : inDone ? 'Done' : inOpen ? 'Open' : 'NOT ON BOARD',
+    // FEAT-215 r14: INDEX.md is a stored cache; while a contract pass does not count now its Done
+    // row is stale (board:check flags it) — say so rather than report the ticket placed Done.
+    board_placement: inOpen && inDone ? 'BOTH (duplicate)'
+      : inDone ? (t.verification?.withdrawn === true ? 'Done row in INDEX.md is STALE (its contract pass does not count now; board:gen moves it to Open)' : 'Done')
+      : inOpen ? 'Open' : 'NOT ON BOARD',
     board_owner: openRow ? oneLine(openRow.owner, 8) : null,
     commit: doneRow ? oneLine(doneRow.commit, 40) : null,
     index_status_cell: openRow ? oneLine(openRow.status) : null,
@@ -204,6 +212,8 @@ function buildTicketReport(dir, id, entries) {
     last_entries: heads.slice(0, entries),
     total_entries: heads.length,
     contract: contractSummary(dir, id),
+    // FEAT-215 r13 (decision a): a branch-flow ticket closes only on a plain verdict.
+    branch_flow: (() => { try { return readTicketFlow(dir, id) === 'branch'; } catch { return false; } })(),
   };
 }
 
@@ -236,7 +246,7 @@ function printTicketReport(r) {
   const L = [];
   L.push(`${r.id} — ${r.title ?? '(no title)'}`);
   const doneMark = r.done ? 'done' : 'open';
-  let ws = `  work_state:      ${r.work_state ?? '(unclassifiable)'}  [board places in: ${doneMark}]`;
+  let ws = `  work_state:      ${r.work_state ?? '(unclassifiable)'}  [board places in: ${doneMark}]${r.contract_withdrawn ? '  (stored verified; its contract pass does not count now — contract gating off or the contract amended since)' : ''}`;
   if (r.status_ambiguous) {
     ws += `\n  ⚠ AMBIGUOUS:     ${r.ambiguity_reason}`;
     ws += `\n                   → the LEADING word is "${r.leading_status_word}" (open) but the board CLASSIFIES it done. Trust the leading word, not the placement.`;
@@ -257,7 +267,7 @@ function printTicketReport(r) {
   if (r.contract?.declared) {
     const k = r.contract;
     L.push(`  contract:        declared ${String(k.enrolled_at).slice(0, 10)} (enrolled), ${k.acceptance} acceptance item(s), words ${k.words}${k.amendments ? `, amended ${k.amendments}x` : ''}, hash ${k.hash.slice(0, 12)}`);
-    L.push(`  contract policy: ${k.latest ? `${k.latest.line} — run ${k.latest.run_id} (raw ${k.latest.verdict}); ADVISORY, Verified-by above is the proof` : 'no verifier run classified under this contract yet'}`);
+    L.push(`  contract policy: ${k.latest ? `${k.latest.line} — run ${k.latest.run_id} (raw ${k.latest.verdict}); ${r.branch_flow ? 'branch-flow ticket: it closes only on a plain verdict, never a contract pass (FEAT-215 r13)' : 'it counts as verified only once recorded with board-tool verified --contract-pass (FEAT-215 A)'}` : 'no verifier run classified under this contract yet'}`);
   } else if (r.contract?.invalid) L.push(`  contract:        INVALID file — ${r.contract.invalid.join('; ')}`);
   L.push(`  activity log:     ${r.total_entries} entr${r.total_entries === 1 ? 'y' : 'ies'}; newest ${r.last_entries.length}:`);
   for (const h of r.last_entries) L.push(`    ${h}`);

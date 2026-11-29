@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 /**
- * verify-feat-215-closure-contract.mjs — FEAT-215 (ADVISORY-FIRST build, 2026-11-26).
+ * verify-feat-215-closure-contract.mjs — FEAT-215 (ADVISORY-FIRST build, 2026-11-26; option A 2026-11-29).
+ *
+ * Since user decision d5661e78 (option A) the PLAIN path below still holds (a typed verdict on a
+ * contract ticket records exactly what the run said, so contract+labels ≡ none); the one new way a
+ * contract changes closure — `verified --contract-pass` — is proven in verify-feat-215-contract-pass.mjs.
  *
  * THE PROPERTY: a ticket with a closure contract and contract-labelled findings ends in EXACTLY the
  * same proof and closure state as the same ticket, the same verdicts, with no contract and no
@@ -295,7 +299,8 @@ try {
   ok('E2 board-status summary: 4 classified runs, latest = all-deferred BROKEN', sum?.classified_runs === 4 && sum.latest.verdict === 'BROKEN' && sum.latest.would_block === 0 && sum.latest.deferred > 0, JSON.stringify(sum));
   ok('E3 board-status on a ticket without a contract says nothing (null)', contractSummary(BD(B), tFresh) === null);
   const st = spawnSync(process.execPath, [path.join(HERE, 'board-status.mjs'), tFresh], { cwd: A, encoding: 'utf8', env: { ...process.env, ORCHARD_BOARD_TOOL_ROOT: A } });
-  ok('E4 board-status prints the advisory policy line next to the real proof', /contract policy: .*would block under the contract policy: 0 finding\(s\); deferred: \d+/.test(st.stdout) && /ADVISORY/.test(st.stdout) && /Verified-by:/.test(st.stdout), st.stdout.split('\n').filter((l) => /contract|Verified-by/.test(l)).join(' | ') || st.stderr.slice(0, 300));
+  // Option A (d5661e78): the line no longer says ADVISORY — it says the run counts only once recorded with --contract-pass.
+  ok('E4 board-status prints the policy line next to the real proof (counts only via --contract-pass)', /contract policy: .*would block under the contract policy: 0 finding\(s\); deferred: \d+.*only once recorded with board-tool verified --contract-pass/.test(st.stdout) && /Verified-by:/.test(st.stdout), st.stdout.split('\n').filter((l) => /contract|Verified-by/.test(l)).join(' | ') || st.stderr.slice(0, 300));
   const rep = (args) => JSON.parse(spawnSync(process.execPath, [path.join(HERE, 'contract-report.mjs'), '--json', '--dir', BD(A), ...args], { encoding: 'utf8', env: process.env }).stdout);
   const m = rep([]);
   ok('E5 contract-report: enrolled count and "NOT YET" read below 30 closed', m.enrolled >= 5 && /^NOT YET/.test(m.read) && m.baseline.cost_per_closed_ticket_median_usd === 45.5, JSON.stringify({ e: m.enrolled, read: m.read }));
@@ -332,10 +337,12 @@ try {
   }
   const bt = fs.readFileSync(path.join(HERE, 'board-tool.mjs'), 'utf8');
   const verifiedFn = /async function verbVerified[\s\S]*?\n}\n/.exec(bt)?.[0] ?? '';
-  ok('F2 board-tool verified does not consult the contract', verifiedFn.length > 0 && !/\bCC\.|policy|contract/i.test(verifiedFn.replace(/verdict-contract|VERDICT_CONTRACT|citation contract/gi, '')));
+  // Option A (d5661e78) reverses the old F2 ("verified does not consult the contract"): it now reads the
+  // contract, but never derives a policy itself — the ONE place is CC.contractPassCheck (re-derived from raw lines).
+  ok('F2 board-tool verified consults the contract only through CC.readContract / CC.contractPassCheck', verifiedFn.length > 0 && /CC\.contractPassCheck\(/.test(verifiedFn) && !/CC\.(contractPolicy|classifyFinding)\(/.test(verifiedFn));
   const iv = fs.readFileSync(path.join(HERE, 'independent-verify.mjs'), 'utf8');
   ok('F3 FEAT-208 prompt shape kept: citation contract then reach rule, in both prompts', (iv.match(/\$\{CITATION_CONTRACT\}\n\n\$\{REACH_RULE\}/g) ?? []).length === 2);
-  ok('F4 the harness prints the policy as advisory and keeps its own verdict', /CONTRACT POLICY \(advisory/.test(iv) && /contractPolicy\(v\.verdict/.test(iv));
+  ok('F4 the harness prints the policy (PASS/BLOCKS) from its own verdict and still exits on the raw verdict', /CONTRACT POLICY: \$\{o\.offer/.test(iv) && /contractPolicy\(v\.verdict/.test(iv) && /CC\.contractPassOffer\(/.test(iv) && /--contract-pass/.test(iv)); // r13: the PASS line goes through contractPassOffer (branch flow / no candidate → NO CONTRACT PASS)
   ok('F5 the contract rule tells the verifier labels do not change the verdict', /do NOT change your verdict/.test(CC.CONTRACT_FINDING_RULE));
 } catch (e) {
   fail += 1; console.log(`FAIL  suite threw: ${e.stack}`);

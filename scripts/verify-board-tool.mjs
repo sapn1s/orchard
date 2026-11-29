@@ -112,10 +112,15 @@ try {
   check('(c) gen restored a BUG-016 row', !!restoredLine, 'no BUG-016 row found after gen');
   if (restoredLine) {
     const ticketText = fs.readFileSync(path.join(tmpDir, 'BUG-016-needs-you-rail-desync.md'), 'utf8');
-    const h1 = /^#\s+\S+\s+—\s+(.*)$/m.exec(ticketText.split('\n')[0]);
-    const derivedTitle = h1 ? h1[1].trim() : null;
+    // BUG-016 was promoted to a record ticket: its title is the record's `title`, and its first
+    // line is the ```orchard-ticket fence, not an H1. Read whichever the ticket has (FEAT-215 r14:
+    // this check read line 1 as the H1 and went stale when the ticket was promoted).
+    const block = /^```orchard-ticket\n([\s\S]*?)\n```/.exec(ticketText);
+    let derivedTitle = null;
+    if (block) { try { derivedTitle = String(JSON.parse(block[1]).title ?? '').trim() || null; } catch { derivedTitle = null; } }
+    else { const h1 = /^#\s+\S+\s+—\s+(.*)$/m.exec(ticketText.split('\n')[0]); derivedTitle = h1 ? h1[1].trim() : null; }
     check(
-      '(c) restored row\'s title is DERIVED from the ticket H1',
+      '(c) restored row\'s title is DERIVED from the ticket (record title, or the H1 of a prose ticket)',
       derivedTitle !== null && restoredLine.includes(derivedTitle),
       `restored row: ${restoredLine}`
     );

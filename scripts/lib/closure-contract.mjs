@@ -1,6 +1,14 @@
 /**
- * closure-contract.mjs — FEAT-215 (ADVISORY FIRST): a ticket's closure contract and the
- * contract policy's verdict on each verifier finding, as DISPLAY AND MEASUREMENT DATA ONLY.
+ * closure-contract.mjs — FEAT-215: a ticket's closure contract and the contract policy's class
+ * for each verifier finding.
+ *
+ * OPTION A (user decision d5661e78, 2026-11-29, "215 yes"): a contract pass COUNTS for closing and
+ * pushing. `contractPassCheck` (bottom of this file) is the one place that decides it, and board-tool
+ * `verified --contract-pass` is its one caller: it records a HOLDS-valued entry carrying
+ * `raw_verdict: "broken"`, `closure: "contract"`, the contract hash and the deferred list, bound to
+ * the harness's own reach record for the run. Everything below that note describes the advisory
+ * layer it builds on, which is unchanged: the plain `verified` path still records the raw verdict,
+ * and no proof reader imports this module.
  *
  * THE INVARIANT (same as FEAT-208, which this extends): nothing here changes a verdict, a
  * ticket's verification entries, its work_state or its closure. No proof reader
@@ -33,6 +41,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { parseFindingTags } from './reach-tags.mjs';
 import { humanTypedText } from '../../public/lib/injected-text.js';
+import { laneSessionForAuthorFilter } from '../../src/lib/session-provenance.mjs';
+import { contractGatingOff, contractHash as VSContractHash, contractSeal as VSContractSeal } from './verification-source.mjs';
 
 export const CONTRACT_SCHEMA = 'orchard-closure-contract/1';
 export const THREAT_MODELS = ['careless-agent', 'adversarial'];
@@ -78,14 +88,9 @@ export function contractFile(boardDir, id) {
 }
 
 /** The hashed part: what the user asked and what counts as done. */
-export function contractHash(c) {
-  const canon = JSON.stringify({
-    ticket: c.ticket, origin: c.origin, user_words: c.user_words,
-    acceptance: (c.acceptance ?? []).map((a) => ({ id: a.id, text: a.text, source: a.source })),
-    threat_model: c.threat_model,
-  });
-  return crypto.createHash('sha256').update(canon).digest('hex');
-}
+// (r9: the hash and seal live in verification-source.mjs, so the proof fold can tell a standing
+// contract pass's contract is still the current one without importing this module.)
+export const contractHash = VSContractHash;
 
 /** Shape problems of one contract (the stored file's `current`). [] = valid. */
 export function contractProblems(c) {
@@ -137,6 +142,8 @@ function gitCommonDir(dir) {
   return commonDirCache.get(dir);
 }
 export function boardRepoRoot(boardDir) { return path.resolve(boardDir, '..', '..'); }
+/** The repo's shared git dir (the same for every worktree of it), or null. */
+export function gitCommonDirOf(dir) { return dir ? gitCommonDir(path.resolve(dir)) : null; }
 export function recordBelongsTo(r, boardDir) {
   if (!r?.repo) return false;
   const root = boardRepoRoot(boardDir);
@@ -148,10 +155,7 @@ export function recordBelongsTo(r, boardDir) {
 }
 
 /** sha256 over the whole contract file except the seal itself. */
-export function contractSeal(doc) {
-  const canon = JSON.stringify({ schema: doc?.schema, ticket: doc?.ticket, enrolled_at: doc?.enrolled_at, current: doc?.current, history: doc?.history ?? [] });
-  return crypto.createHash('sha256').update(canon).digest('hex');
-}
+export const contractSeal = VSContractSeal;
 
 /**
  * THE one reader. `{ contract: null }` when the ticket has none (legacy mode — the normal case).
@@ -287,6 +291,11 @@ export function userMessages(file) {
 export function checkUserWords(session, quotes, roots = transcriptRoots()) {
   const files = locateSessionTranscripts(session, roots);
   if (!files.length) return { words: 'unchecked', message: null, missing: quotes.slice(), files: [] };
+  // FEAT-215 r4 (IV 74b7090e, H4): a dispatched LANE's session holds no human typing — its "user"
+  // turns are the orchestrator's briefing. The ONE owner of "is this an agent-started session"
+  // (laneSessionForAuthorFilter, the same decision search's from:me uses) decides; a lane session
+  // is refused outright, never read as the user's checked words.
+  if (isLaneSession(session, files)) return { words: 'lane-session', message: null, missing: quotes.slice(), files };
   const msgs = files.flatMap((f) => userMessages(f));
   const missing = []; let message = null;
   for (const q of quotes) {
@@ -294,6 +303,29 @@ export function checkUserWords(session, quotes, roots = transcriptRoots()) {
     if (!hit) missing.push(q); else message ??= hit.uuid;
   }
   return { words: missing.length ? 'unchecked' : 'checked', message, missing, files };
+}
+
+/** The first `type:"user"` entry's raw text (what the session list's firstUserMessage reads). */
+function firstUserText(file) {
+  let raw; try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    if (d?.type !== 'user' || d.isMeta || d.isSidechain) continue;
+    const c = d.message?.content;
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) {
+      if (c.some((b) => b?.type === 'tool_result')) continue;
+      return c.filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
+    }
+  }
+  return null;
+}
+
+/** Was `session` started by an agent (a dispatch/verify lane)? Declared provenance first. */
+export function isLaneSession(session, files = locateSessionTranscripts(session)) {
+  if (laneSessionForAuthorFilter({ sessionId: session, firstUserMessage: null })) return true;
+  return files.some((f) => laneSessionForAuthorFilter({ sessionId: session, firstUserMessage: firstUserText(f) }));
 }
 
 /* ─────────────────────────────────────────────────────────── the verifier prompt */
@@ -315,9 +347,10 @@ export function contractPromptBlock(c) {
 }
 
 /** The finding grammar, appended after REACH_RULE (it extends FEAT-208's tag). */
-export const CONTRACT_FINDING_RULE = `CONTRACT LABELS (advisory — recorded and counted; they do NOT change your verdict or how it is
-judged): when a closure contract is shown above, end EVERY FINDING line with all five labels, in
-this order:
+export const CONTRACT_FINDING_RULE = `CONTRACT LABELS (they do NOT change your verdict; the harness uses them afterwards to decide
+whether the ticket may close — a finding that is REACHABLE and hits a contract item or H1-H4, or is
+unclear or unevidenced, keeps it open): when a closure contract is shown above, end EVERY FINDING
+line with all five labels, in this order:
 FINDING: <defect> || HIT: <C1..Cn | H1 | H2 | H3 | H4 | NONE> || REACH: <REACHABLE | UNREACHABLE> || SEV: <high | medium | low> || EVIDENCE: <run id you cited, or the repro command, or the file:line> || WHY: <one line>
 HIT names the acceptance item or hard property the defect violates, or NONE. EVIDENCE is concrete:
 something another person can run or open. WHY comes last (everything after it is read as WHY) and must contain no "|| LABEL:" marks; never quote a labelled example inside a finding — a finding that does is read as unclear and blocks. You report; you do not decide what blocks. Label
@@ -375,4 +408,131 @@ export function contractPolicy(rawVerdict, findingLines, contract) {
 /** One-line summary for board:status and the harness printout. */
 export function policyLine(p) {
   return `would block under the contract policy: ${p.would_block} finding(s); deferred: ${p.deferred}${p.unclear ? ` (${p.unclear} blocking only for unclear labels or missing evidence)` : ''}`;
+}
+
+/* ──────────────────────────────────────── option A: a contract pass counts (decision d5661e78) */
+
+/**
+ * The kill switch (plan §4 "Revert", kill criteria K1–K4). `CONTRACT_GATING = false` (defined ONCE,
+ * in verification-source.mjs, so the proof fold sees it too), or
+ * `ORCHARD_CONTRACT_GATING` set to anything but on/1/true/yes/enabled (off, 0, false, no, …), turns
+ * every contract pass into a refusal AND stops recorded passes counting as proof (the one parse
+ * lives in verification-source.mjs `contractGatingOff`); it can only DISABLE, never force one.
+ * Recorded passes stay recorded and count again once the switch is back on.
+ */
+export { CONTRACT_GATING } from './verification-source.mjs';
+
+/**
+ * r9 (IV mx1u2s7u #3): what a candidate CONTAINS, independent of its base — sha256 over the
+ * sorted (path, deleted, mode, sha256) of its files. A re-freeze of byte-identical files after an
+ * unrelated commit moved the base is a new candidate hash but the SAME content key, so a block on
+ * the old hash still holds it. null when the manifest has no files list.
+ */
+export function candidateContentKey(manifest) {
+  const files = Array.isArray(manifest?.files) ? manifest.files : null;
+  if (!files || !files.length) return null;
+  const rows = files.map((f) => [String(f.path), f.deleted === true, f.deleted === true ? null : String(f.mode ?? ''), f.deleted === true ? null : String(f.sha256 ?? '')])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+}
+export function contractGatingOn(env = process.env) {
+  return !contractGatingOff(env);
+}
+
+/**
+ * FEAT-215 r13 (orchestrator decision a): may independent-verify OFFER a contract pass for this
+ * run? Only a raw BROKEN, composed under `contract`, with nothing blocking, while gating is on,
+ * AND bound to a frozen `candidate`. A branch-flow run (`branchTip`), or any run with no frozen
+ * candidate, closes only on a plain verdict — board-tool refuses --contract-pass for it, so the
+ * harness never prints it. The ONE predicate behind both the CONTRACT POLICY line and the
+ * printed record command.
+ */
+export function contractPassOffer({ contract, verdict, findings, candidate = null, branchTip = null, env = process.env }) {
+  if (!contract || String(verdict ?? '').toUpperCase() !== 'BROKEN' || !contractGatingOn(env)) return { offer: false, nothingBlocks: false, reason: null };
+  const nothingBlocks = contractPolicy(verdict, findings, contract).would_block === 0;
+  if (!nothingBlocks) return { offer: false, nothingBlocks, reason: null };
+  if (branchTip) return { offer: false, nothingBlocks, reason: 'a branch-flow run (FEAT-191)' };
+  if (!candidate) return { offer: false, nothingBlocks, reason: 'not bound to a frozen candidate' };
+  return { offer: true, nothingBlocks, reason: null };
+}
+
+/**
+ * May run `runRecords` (every reach-log record carrying this run id) close ticket `ticket` under
+ * its CURRENT contract? The user's decision (FEAT-215 A, 2026-11-29): a ticket closes and pushes
+ * when an independent pass shows no REACHABLE, evidenced finding that hits the contract or the hard
+ * set; unclear labels block. This is the ONE place that decides it; board-tool `verified
+ * --contract-pass` is its one caller.
+ *
+ * The pass is bound to a REAL harness run: the records are the ones independent-verify wrote after
+ * validating its own composed verdict, for this ticket, from this board's repo (or a worktree of
+ * it), on the named candidate, under this exact contract hash. The policy is RE-DERIVED here from
+ * the verifier's raw finding lines against the current contract — the stored count is only
+ * cross-checked, never trusted. Every unmet condition is a problem; [] means it passes.
+ *
+ * @returns {{ code: string|null, problems: string[], policy: object|null, deferred: Array<{k:number,hit:string,reach:string,sev:string}> }}
+ */
+export function contractPassCheck({ contract, words = contract?.source?.words, runRecords, allRecords = [], ticket, boardDir, candidate }) {
+  const fail = (code, ...problems) => ({ code, problems, policy: null, deferred: [] });
+  if (!contractGatingOn()) return fail('contract-gating-off', 'contract gating is switched off (CONTRACT_GATING / ORCHARD_CONTRACT_GATING=off): record the raw verdict');
+  if (!contract) return fail('no-contract', `${ticket} has no valid closure contract — declare it with board-tool contract first`);
+  // The user chose "a pass against YOUR words": an agent-declared contract (origin agent, no user
+  // words) and words never found in the user's own messages do not qualify.
+  if (contract.origin !== 'user') return fail('agent-origin', `${ticket}'s contract is agent-declared (no user words): only a contract carrying the user's own checked words can close on the policy — record the raw verdict`);
+  if (words !== 'checked') return fail('words-unchecked', `${ticket}'s contract words are ${words ?? 'unchecked'}: a contract whose words were never found in the user's own messages cannot close on the policy`);
+  if (contract.source?.session && isLaneSession(contract.source.session)) return fail('lane-session', `${ticket}'s contract words were checked against session ${contract.source.session}, which an agent started (a lane): its "user" turns are a briefing — re-declare from the user's own session (--amend)`);
+  const recs = Array.isArray(runRecords) ? runRecords : [];
+  if (!recs.length) return fail('no-run-record', 'this run has no record in the reach log: only a run independent-verify --ticket composed and recorded on this machine can close on the contract');
+  const distinct = (k) => [...new Set(recs.map((r) => JSON.stringify(r?.[k] ?? null)))];
+  for (const k of ['ticket', 'candidate', 'verdict', 'repo']) {
+    if (distinct(k).length > 1) return fail('run-record-conflict', `the run's reach records disagree on ${k} (${distinct(k).join(' / ')})`);
+  }
+  const hashes = [...new Set(recs.map((r) => r?.policy?.contract_hash ?? null))];
+  if (hashes.length > 1) return fail('run-record-conflict', `the run's reach records disagree on the contract hash (${hashes.join(' / ')})`);
+  const rec = recs[recs.length - 1];
+  if (rec.ticket !== ticket) return fail('contract-mismatch', `the run verified ${rec.ticket ?? 'no ticket (no --ticket)'}, not ${ticket}`);
+  const facts = rec.closure_facts ?? null;
+  const mine = boardDir ? gitCommonDirOf(boardRepoRoot(boardDir)) : null;
+  if (boardDir && !(recordBelongsTo(rec, boardDir) || (facts?.git_common_dir && mine && facts.git_common_dir === mine))) {
+    return fail('contract-mismatch', `the run verified repo ${rec.repo ?? '(unknown)'}, which is not this board's repo or a worktree of it`);
+  }
+  if (!candidate || rec.candidate !== candidate) return fail('candidate-mismatch', `the run verified candidate ${String(rec.candidate ?? 'none').slice(0, 12)}, not ${String(candidate ?? 'none').slice(0, 12)} — pass the run's own --candidate`);
+  if (rec.verdict !== 'BROKEN') return fail('not-broken', `the run's raw verdict is ${rec.verdict}: a HOLDS needs no contract pass — record it as --verdict=HOLDS without --contract-pass`);
+  if (!rec.policy) return fail('no-policy', 'the run was not composed under a contract (no policy in its record) — re-verify with independent-verify --ticket');
+  if (rec.policy.contract_hash !== contract.hash) return fail('stale-contract', `the run was judged under contract ${String(rec.policy.contract_hash).slice(0, 12)}, but the current contract is ${contract.hash.slice(0, 12)} (amended since) — verify again`);
+  if (!facts) return fail('no-closure-facts', 'the run\'s record lacks the closure facts (fixer exit, draft) — it was recorded before option A; verify again');
+  if (facts.fixer_exit !== 0) return fail('fixer-test-failed', `the fixer's own test exited ${facts.fixer_exit ?? '(unknown)'} in this run — a change whose own test fails does not close on the contract`);
+  if (facts.draft && facts.draft_later_runs > 0) return fail('draft-verdict', `the verdict is the verifier's filed draft, and ${facts.draft_later_runs} run(s) after it are not cited — verify again`);
+  if (facts.candidate_ticket && !String(facts.candidate_ticket).split(/[\s,+]+/).includes(ticket)) return fail('candidate-mismatch', `the run's candidate was frozen for ${facts.candidate_ticket}, not ${ticket}`);
+  // Retry-shopping (plan critique #1): another run on the SAME ticket and candidate that blocked
+  // under the contract (or was BROKEN with no contract policy) keeps the ticket open — a re-run
+  // with friendlier labels does not override it. New code (a new candidate) is a new question.
+  const key = facts.content_key ?? null;
+  const others = (allRecords ?? []).filter((r) => r && r.run_id !== rec.run_id && r.ticket === ticket
+    && (r.candidate === candidate || (key && r.closure_facts?.content_key === key)));
+  // r8 (IV mx1tqfeu A1/A1b): an earlier run on the same candidate in which the fixer's own test
+  // FAILED (a non-zero exit), or whose verdict was a filed draft with uncited later runs, also
+  // holds the candidate — re-running until the test passes or the draft goes away is the same
+  // retry-shopping. An unknown exit (no --run) does not poison later runs; it refuses only itself.
+  const failedFacts = (r) => {
+    const f = r.closure_facts;
+    if (!f || typeof f !== 'object') return null;
+    if (Number.isInteger(f.fixer_exit) && f.fixer_exit !== 0) return `fixer test exited ${f.fixer_exit}`;
+    if (f.draft === true && f.draft_later_runs > 0) return 'filed-draft verdict';
+    return null;
+  };
+  const blockedBefore = others.filter((r) => (r.verdict === 'BROKEN' && (!r.policy || r.policy.would_block > 0)) || failedFacts(r));
+  if (blockedBefore.length) return fail('earlier-block', `run(s) ${blockedBefore.map((r) => `${r.run_id}${failedFacts(r) ? ` (${failedFacts(r)})` : ''}`).join(', ')} on the same candidate (or byte-identical files re-frozen on a new base) blocked under the contract (or had no contract policy, a failing fixer test, or a filed-draft verdict) — a retry does not override a block; fix the finding (new candidate) and verify again`);
+  const findings = Array.isArray(rec.findings) ? rec.findings : [];
+  if (!findings.length) return fail('contract-blocks', 'a raw BROKEN with no finding line blocks (fail-safe)');
+  if (findings.some((f) => typeof f?.line !== 'string' || !f.line.trim())) return fail('no-finding-lines', 'the run\'s record has no raw finding lines (recorded before option A) — verify again');
+  const policy = contractPolicy('BROKEN', findings.map((f) => f.line), contract);
+  if (policy.would_block !== (rec.policy.would_block ?? -1) || policy.deferred !== (rec.policy.deferred ?? -1)) {
+    return fail('record-inconsistent', `the run's stored policy (${rec.policy.would_block} blocking / ${rec.policy.deferred} deferred) disagrees with its own finding lines (${policy.would_block} / ${policy.deferred}) — the record is damaged; verify again`);
+  }
+  if (policy.would_block !== 0) {
+    const why = policy.findings.map((f, i) => ({ f, i })).filter(({ f }) => f.class === 'would_block').map(({ f, i }) => `#${i + 1} ${f.reason}`);
+    return { code: 'contract-blocks', problems: [`${policy.would_block} finding(s) block under the contract: ${why.join('; ')}`], policy, deferred: [] };
+  }
+  const deferred = policy.findings.map((f, i) => ({ k: i + 1, hit: f.hit, reach: f.reach, sev: f.sev }));
+  return { code: null, problems: [], policy, deferred };
 }

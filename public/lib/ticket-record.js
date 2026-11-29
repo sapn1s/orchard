@@ -388,7 +388,11 @@ function migratedView(t, r, body) {
     reportedBy: str(r.reported_by),
     owner: str(r.owner),
     updated: str(r.updated) ?? str(t?.lastActivity),
-    workState: str(r.work_state),
+    // FEAT-215 r14: the state is the SERVER's read-time one (parseTicket().summary — the chokepoint
+    // where a contract pass that does not count now, ORCHARD_CONTRACT_GATING off or the contract
+    // amended, reads in_verification). The page never re-derives it from the stored record; the
+    // record's own field is only the fallback for a payload that carries no workState.
+    workState: str(t?.workState) ?? str(r.work_state),
     humanAction: str(r.human_action),
     // ARCH-009: there is no derived proof STATE. `verification[]` below is the
     // attributed evidence and `outstandingBroken()` is the only rule over it.
@@ -399,7 +403,9 @@ function migratedView(t, r, body) {
     codeRefs: list(r.code_refs),
     related: list(r.related),
     recurrence: list(r.recurrence_evidence),
-    verification: list(r.verification),
+    // FEAT-215 r13: the entries AS COUNTED (a suspended contract pass reads as its raw BROKEN,
+    // marked `suspended`) when the server sent them; else the record's own.
+    verification: Array.isArray(t?.countedVerification) ? t.countedVerification : list(r.verification),
     bodySlots: (r.body_slots && typeof r.body_slots === 'object') ? r.body_slots : {},
     source: (r.source && typeof r.source === 'object') ? r.source : {},
     body,

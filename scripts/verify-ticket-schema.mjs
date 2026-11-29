@@ -56,9 +56,16 @@ function check(label, ok, detail) {
 /* ───────────────────────────────────── (A) portability: no imports at all */
 
 const schemaSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'lib', 'ticket-schema.mjs'), 'utf8');
-check('(A) ticket-schema.mjs has no import statements (copied into onboarded repos verbatim)',
-  !/^\s*import\s/m.test(schemaSrc) && !/\brequire\s*\(/.test(schemaSrc),
-  schemaSrc.split('\n').filter((l) => /^\s*import\s/.test(l)).join(' | '));
+// FEAT-215 r14: ONE sibling import is allowed — ./contract-gating.mjs, the read-time contract-pass
+// chokepoint parseTicket().summary applies — and only because onboard copies it (and the proof rule
+// it loads) into the same flat .orchard/lib/ as this file (asserted here).
+const schemaImports = schemaSrc.split('\n').filter((l) => /^\s*import\s/.test(l));
+check('(A) ticket-schema.mjs imports nothing but ./contract-gating.mjs (copied into onboarded repos verbatim)',
+  schemaImports.length === 1 && /^import \{ effectiveRecordState \} from '\.\/contract-gating\.mjs';$/.test(schemaImports[0].trim()) && !/\brequire\s*\(/.test(schemaSrc),
+  schemaImports.join(' | '));
+const onboardSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'onboard.mjs'), 'utf8');
+check('(A) onboard copies contract-gating.mjs and its proof rule (ticket-record.js) beside ticket-schema.mjs',
+  /'scripts\/lib\/contract-gating\.mjs'/.test(onboardSrc) && /'public\/lib\/ticket-record\.js'/.test(onboardSrc));
 check('(A) ticket-schema.mjs is a single file with no dynamic import', !/\bimport\s*\(/.test(schemaSrc));
 
 /* ────────────────────────────── (B) the .d.mts declares only real exports */

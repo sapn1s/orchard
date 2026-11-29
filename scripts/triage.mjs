@@ -86,7 +86,7 @@ export function buildDigest(dir = DEFAULT_DIR, { full = false } = {}) {
   const unreadable = [];
   for (const f of files) {
     const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    const p = parseTicket(text, { file: f, mode: 'auto' });
+    const p = parseTicket(text, { file: f, mode: 'auto', boardDir: dir }); // FEAT-215 r14: read-time state
     const s = p.summary || {};
     const r = p.record || {};
     const id = s.id || f.replace(/-.*$/, '');

@@ -247,7 +247,7 @@ class Refusal extends Error {
  * that follows a value-taking flag and does not itself start with `--` is that
  * flag's value; anything that was valid before parses exactly as before.
  */
-const BOOLEAN_FLAGS = new Set(['include-body', 'replace', 'same-provider']);
+const BOOLEAN_FLAGS = new Set(['include-body', 'replace', 'same-provider', 'contract-pass']);
 
 function parseArgs(argv) {
   const verb = argv[0] ?? '';
@@ -397,9 +397,14 @@ async function verbQuery(root, flags) {
     }
     if (includeBody) {
       const detail = readTicket(root, t.id);
-      const parsed = parseTicket(detail.markdown, { file: path.basename(detail.file), mode: 'auto' });
+      const parsed = parseTicket(detail.markdown, { file: path.basename(detail.file), mode: 'auto', boardDir: path.dirname(detail.file) });
       out.format = parsed.format;
-      out.record = parsed.format === 'block' ? parsed.record : null;
+      // FEAT-215 r14: the record's work_state is the READ-TIME one (the chokepoint's summary); when a
+      // contract pass does not count now, what the file stores is named beside it, never instead.
+      out.record = parsed.format === 'block'
+        ? (parsed.summary.contractWithdrawn ? { ...parsed.record, work_state: parsed.summary.work_state, stored_work_state: parsed.summary.storedWorkState } : parsed.record)
+        : null;
+      // The file's bytes, verbatim (what `cat` shows): stored state, not a read of it.
       out.markdown = detail.markdown;
     }
     return out;
@@ -769,7 +774,7 @@ async function verbUpdate(root, flags) {
 
 /* ────────────────────────────────────────────────────────── verified (record) */
 
-const VERIFIED_FLAGS = ['id', 'provider', 'model', 'run', 'verdict', 'work-state', 'author', 'note', 'rev', 'candidate', 'branch-tip', 'case', 'cases-file', 'same-provider', 'fallback-reason'];
+const VERIFIED_FLAGS = ['id', 'provider', 'model', 'run', 'verdict', 'work-state', 'author', 'note', 'rev', 'candidate', 'branch-tip', 'case', 'cases-file', 'same-provider', 'fallback-reason', 'contract-pass'];
 
 /**
  * `verified` — the ONE writer of an independent-verification entry (BUG-225 r3).
@@ -831,6 +836,8 @@ async function verbVerified(root, flags) {
   // judge several tickets. A reach log that exists but cannot be read is a refusal, not a skip.
   let storedSame = sameProvider ? true : null;
   let storedReason = sameProvider ? fallbackReason : null;
+  let runRecs = [];
+  let allRunRecs = [];
   {
     let recs;
     try {
@@ -842,6 +849,7 @@ async function verbVerified(root, flags) {
       if (log.torn?.length) {
         throw new Error(`${log.file} has ${log.torn.length} torn (unparseable) line(s) mid-file at line ${log.torn.slice(0, 5).join(', ')}${log.torn.length > 5 ? ', …' : ''} — remove or repair them`);
       }
+      allRunRecs = log.records;
       recs = log.records.filter((r) => r.run_id === runId);
     } catch (e) {
       throw new Refusal('reach-log-unreadable', `verified: cannot read the reach log to look up run ${runId}'s own provenance record (${e.message}) — fix the log (or ORCHARD_REACH_LOG) and retry; nothing was written`);
@@ -864,7 +872,11 @@ async function verbVerified(root, flags) {
     }
     if (facts[0] === false) { storedSame = false; storedReason = null; }
     if (facts[0] === true) { storedSame = true; storedReason = fallbackReason ?? runRec?.fallback_reason ?? null; }
+    runRecs = recs;
   }
+  // FEAT-215 option A: --contract-pass records the run as a HOLDS under the ticket's closure
+  // contract (checked below, against the run's own record, by CC.contractPassCheck).
+  const contractPass = flags.has('contract-pass') && String(flags.get('contract-pass')).trim().toLowerCase() !== 'false';
   const verdictRaw = String(flags.get('verdict') ?? '').trim();
   if (!verdictRaw) throw new Refusal('missing-arg', 'verified: --verdict=HOLDS|BROKEN|INVALID is required — an entry without a verdict proves nothing');
   const verdict = verdictRaw.toLowerCase();
@@ -879,7 +891,7 @@ async function verbVerified(root, flags) {
   // candidate store can reproduce — a typo or a foreign hash binds to nothing.
   let candidate = null;
   let verifyMode = null;
-  let branchTip = null; let branchBase = null; let branchTree = null; let cases = null;
+  let branchTip = null; let branchBase = null; let branchTree = null; let cases = null; let candidateManifest = null;
   if (flags.has('candidate') && flags.has('branch-tip')) {
     throw new Refusal('bad-flags', 'verified: --candidate and --branch-tip are mutually exclusive — a verdict binds to a frozen candidate (legacy flow) OR a ticket-branch tip (FEAT-191 branch flow), never both');
   }
@@ -889,7 +901,7 @@ async function verbVerified(root, flags) {
     const CS = await import('./lib/candidate-store.mjs');
     // The MODE is read from the stored candidate, never from a flag: a mixed-state
     // verdict (other tickets' hunks were in the verified files) is recorded as such.
-    try { verifyMode = CS.loadCandidate(CS.repoInfo(root).store, candidate).mode === 'mixed' ? 'mixed-state' : 'clean-candidate'; }
+    try { candidateManifest = CS.loadCandidate(CS.repoInfo(root).store, candidate); verifyMode = candidateManifest.mode === 'mixed' ? 'mixed-state' : 'clean-candidate'; }
     catch (e) { throw new Refusal('unknown-candidate', `verified: --candidate ${candidate.slice(0, 12)} cannot be reproduced from this repo's candidate store — ${e.message}`); }
   } else if (flags.has('branch-tip')) {
     // FEAT-191 (review #7): a NEW typed record bound to a ticket/<ID> tip. base and tree are DERIVED
@@ -931,9 +943,40 @@ async function verbVerified(root, flags) {
   const parsed = parseTicket(detail.markdown, { file: base, mode: 'auto' });
   const boardDir = boardDirOf(root);
 
+  // FEAT-215 option A (decision d5661e78): a contract ticket's record must say what the run said.
+  const rc = CC.readContract(boardDir, id);
+  let pass = null;
+  if (contractPass) {
+    if (parsed.format !== 'block') throw new Refusal('not-a-record', `verified: ${id} is a legacy prose ticket; a contract pass needs a record ticket with a closure contract`);
+    if (verdict !== 'holds') throw new Refusal('bad-verdict', 'verified: --contract-pass records a HOLDS under the contract — give --verdict=HOLDS (the raw BROKEN is stored beside it)');
+    // r13 (orchestrator decision a, IV mx1vemr8 #1): a branch-flow (FEAT-191) ticket closes ONLY on
+    // a plain verdict — its runs bind to a branch tip, never a frozen candidate, so no contract pass.
+    if (branchTip || parsed.record?.flow === 'branch') throw new Refusal('branch-flow', `verified: ${id} is a branch-flow ticket (FEAT-191): it closes only on a plain verdict — record what the run said (--verdict=${branchTip ? 'BROKEN --branch-tip=…' : 'BROKEN'}), fix and verify again; a contract pass is not available in branch flow; nothing was written`);
+    if (rc.problems.length) throw new Refusal('contract-unreadable', `verified: ${id}'s contract file is invalid — nothing was written`, rc.problems);
+    pass = CC.contractPassCheck({ contract: rc.contract, runRecords: runRecs, allRecords: allRunRecs, ticket: id, boardDir, candidate });
+    if (pass.code) throw new Refusal(pass.code, `verified: run ${runId} cannot close ${id} on its contract — ${pass.problems.join('; ')}; nothing was written`, pass.problems);
+    if (candidateManifest?.ticket && !String(candidateManifest.ticket).split(/[\s,+]+/).includes(id)) {
+      throw new Refusal('candidate-mismatch', `verified: candidate ${candidate.slice(0, 12)} was frozen for ${candidateManifest.ticket}, not ${id}; nothing was written`);
+    }
+  } else if (rc.contract || rc.problems.length) {
+    // A contract ticket's record must say what the run said; and since a HOLDS on it now counts for
+    // pushing, a HOLDS must be one this machine's harness composed for THIS ticket.
+    const said = [...new Set(runRecs.map((r) => String(r.verdict ?? '').toLowerCase()))];
+    if (said.length && !said.includes(verdict)) {
+      throw new Refusal('verdict-mismatch', `verified: run ${runId}'s own record says ${said.join('/').toUpperCase()}, not ${verdict.toUpperCase()} — ${id} has a closure contract, so record what the run said${said[0] === 'broken' && !branchTip && parsed.record?.flow !== 'branch' ? ' (or --verdict=HOLDS --contract-pass if nothing blocks under the contract)' : ''}; nothing was written`);
+    }
+    if (verdict === 'holds') {
+      const r = runRecs[runRecs.length - 1];
+      if (!r) throw new Refusal('no-run-record', `verified: ${id} has a closure contract, and run ${runId} has no record in the reach log — a HOLDS on a contract ticket must be one independent-verify --ticket composed here; nothing was written`);
+      if (r.ticket !== id) throw new Refusal('contract-mismatch', `verified: run ${runId} verified ${r.ticket ?? 'no ticket (no --ticket)'}, not ${id}; nothing was written`);
+      if (candidate && r.candidate && r.candidate !== candidate) throw new Refusal('candidate-mismatch', `verified: run ${runId} verified candidate ${String(r.candidate).slice(0, 12)}, not ${candidate.slice(0, 12)}; nothing was written`);
+    }
+  }
+
   const now = new Date();
   const entry = {
     provider, model, run_id: runId, verdict,
+    ...(pass ? { raw_verdict: 'broken', closure: 'contract', contract_hash: rc.contract.hash, blocking: 0, deferred: pass.deferred } : {}),
     verdict_on: now.toISOString().slice(0, 10),
     recorded_at: now.toISOString(),
     author: author ?? `dispatch ${provider}`,
@@ -956,6 +999,31 @@ async function verbVerified(root, flags) {
   if (sameRun.length) {
     throw new Refusal('duplicate', `verified: ${id} already records run ${runId} as ${verdict.toUpperCase()}`);
   }
+  // FEAT-215 option A: a run that already closed the ticket on its contract is not re-recorded as
+  // its raw BROKEN (that would silently undo the user's rule); a new verify is a new run.
+  // r9 (IV mx1u2s7u #4): unless that pass no longer stands (kill switch off, or the contract was
+  // amended since) — then recording the run's raw verdict is exactly the advised revert.
+  if (current.entries.some((e) => e.run_id === runId && e.closure === 'contract' && (current.counted ?? current.entries).includes(e))) {
+    throw new Refusal('duplicate', `verified: ${id} already records run ${runId} as a contract pass`);
+  }
+  if (pass) {
+    // Retry-shopping, recorded side: a BROKEN already on the ticket for the SAME candidate from
+    // another run is not overridden unless that run's own record shows it did not block under the
+    // current contract.
+    // r9 (IV mx1u2s7u #3): "the same candidate" includes byte-identical files re-frozen on a new base.
+    const myKey = CC.candidateContentKey(candidateManifest);
+    const CSm = await import('./lib/candidate-store.mjs');
+    const keyOf = (h) => { try { return CC.candidateContentKey(CSm.loadCandidate(CSm.repoInfo(root).store, h)); } catch { return null; } };
+    const sameContent = (h) => h === candidate || (!!myKey && typeof h === 'string' && /^[0-9a-f]{64}$/.test(h) && keyOf(h) === myKey);
+    // A raw BROKEN re-instated for a WITHDRAWN contract pass (r11: amendment / kill switch) is not
+    // a block: that run deferred everything; it simply no longer stands.
+    const stands = current.entries.filter((e) => e.verdict === 'broken' && e.run_id !== runId && sameContent(e.candidate)
+      && !current.entries.some((x) => x.run_id === e.run_id && x.closure === 'contract')
+      && !allRunRecs.some((r) => r.run_id === e.run_id && r.policy?.contract_hash === rc.contract.hash && r.policy.would_block === 0));
+    if (stands.length) {
+      throw new Refusal('earlier-block', `verified: ${id} already records BROKEN for the same candidate from run(s) ${stands.map((e) => e.run_id).join(', ')}, which blocked (or have no contract record) — a retry does not override a block; fix it (new candidate) and verify again; nothing was written`);
+    }
+  }
   const carried = current.source === 'legacy-frozen'
     ? current.entries.map(({ origin, ...e }) => ({ ...e, origin: 'legacy-prose-freeze' }))
     : [];
@@ -975,8 +1043,13 @@ async function verbVerified(root, flags) {
   // the one reader; the new entry is appended to it below.
   const explicitState = flags.has('work-state') ? assertEnum(flags.get('work-state'), WORK_STATES, '--work-state') : null;
   const nextList = [...current.entries, entry];
-  const wasVerified = current.verified;
-  const nowVerified = VS.isIndependentlyVerified(nextList);
+  // FEAT-215 r13 (orchestrator decision b): the STORED state is derived from the record as written
+  // (a contract pass counts as the HOLDS it was recorded as); whether a contract pass counts NOW
+  // (ORCHARD_CONTRACT_GATING, amendments) is evaluated at READ time by ticketVerifications /
+  // effectiveWorkState. So the switch never bakes into a record: turn it back on and the ticket
+  // reads as stored, with no second command.
+  const wasVerified = VS.recordReadsVerified(current.entries);
+  const nowVerified = VS.recordReadsVerified(nextList);
   const derivedState = nowVerified ? 'verified' : (wasVerified ? 'in_verification' : null);
   const wantState = explicitState ?? derivedState;
 
@@ -997,7 +1070,11 @@ async function verbVerified(root, flags) {
     }
     const { body: keepBody } = extractTicketBlock(detail.markdown);
     // FEAT-166 r3: the rev READ, so a user answer since is never erased; FEAT-184 r2: under the ticket lock.
-    withTicketLock(file, () => { assertFresh(file, detail.rev); fs.writeFileSync(file, formatTicket(record, keepBody)); });
+    withTicketLock(file, () => {
+      assertFresh(file, detail.rev);
+      if (pass && CC.readContract(boardDir, id).contract?.hash !== rc.contract.hash) throw new Refusal('stale-contract', `verified: ${id}'s contract changed while recording (amended concurrently) — verify again; nothing was written`);
+      fs.writeFileSync(file, formatTicket(record, keepBody));
+    });
     where = 'the record\'s verification[]';
     touched.push('verification');
     if (wantState) { stateSet = wantState; touched.push('work-state'); }
@@ -1012,6 +1089,7 @@ async function verbVerified(root, flags) {
   // Human-readable echo. Its label is NOT `Verified-by`, so no reader of prose
   // (legacy or migration) mistakes it for a record; the typed entry is the proof.
   const echo = `dispatch ${provider}${model ? `/${model}` : ''} run ${runId} — VERDICT: ${verdict.toUpperCase()}` +
+    `${pass ? ` (CONTRACT PASS: raw BROKEN; 0 blocking, ${pass.deferred.length} deferred follow-up(s) under contract ${rc.contract.hash.slice(0, 12)} — FEAT-215 decision A)` : ''}` +
     `${candidate ? ` — ${verifyMode} candidate ${candidate.slice(0, 12)}` : ''}` +
     `${branchTip ? ` — branch tip ${branchTip.slice(0, 12)} (base ${String(branchBase).slice(0, 12)} → tree ${String(branchTree).slice(0, 12)}, ${(cases || []).length} case(s))` : ''}` +
     // BUG-307 r2: the prose echo states the decorrelation too, so a reader skimming the ticket
@@ -1440,8 +1518,9 @@ const CONTRACT_FLAGS = ['id', 'user-words', 'acceptance', 'derived-acceptance', 
  * them, labelled derived), the threat model, and the transcript ref (`--session`, else
  * $ORCHARD_SESSION / $CLAUDE_CODE_SESSION_ID). Declaring it ENROLS the ticket for measurement.
  *
- * DISPLAY AND MEASUREMENT DATA ONLY: it is written to `<board>/contracts/<ID>.json`, never into
- * the ticket record, and no proof reader reads it. Write-once; `--amend --why` needs at least one
+ * Written to `<board>/contracts/<ID>.json`, never into the ticket record; no proof reader reads
+ * it. Since FEAT-215 decision A (d5661e78) ONE writer does: `verified --contract-pass` records a
+ * raw-BROKEN run whose every finding is deferred under it as a HOLDS (see CC.contractPassCheck). Write-once; `--amend --why` needs at least one
  * NEW user quote that is found verbatim in the named session (a changed request comes from the
  * user, not from the fixer). Quotes are checked against the session's own user messages (tool
  * results and server-injected briefings excluded); a session whose transcript cannot be found is
@@ -1482,8 +1561,17 @@ async function verbContract(root, flags) {
   if (prev.contract && !amend) throw new Refusal('already-declared', `contract: ${id} already has a contract (declared ${prev.contract.declared_at} by ${prev.contract.declared_by}); a changed request is --amend --why with the user's NEW words`);
   if (!prev.contract && amend) throw new Refusal('nothing-to-amend', `contract: ${id} has no contract yet — declare it without --amend`);
 
-  const quotes = [...userWords, ...userAcc];
+  // FEAT-215 r4: an amendment carries forward quotes the previous contract already checked; only
+  // the NEW words are checked against --session (they are usually in a later session).
+  // Not carried when the previous check ran against an agent-started session (re-checked instead).
+  const carry = amend && prev.contract?.source?.words === 'checked' && !(prev.contract.source.session && CC.isLaneSession(prev.contract.source.session));
+  const carriedWords = carry ? new Set(prev.contract.user_words) : new Set();
+  const carriedAcc = carry ? new Set(prev.contract.acceptance.filter((a) => a.source === 'user').map((a) => a.text)) : new Set();
+  const quotes = [...userWords.filter((w) => !carriedWords.has(w)), ...userAcc.filter((a) => !carriedAcc.has(a))];
   const check = origin === 'agent' ? { words: 'not-applicable', message: null, missing: [], files: [] } : CC.checkUserWords(session, quotes);
+  if (check.words === 'lane-session') {
+    throw new Refusal('lane-session', `contract: session ${session} was started by an agent (a dispatched lane): its "user" turns are a briefing, not the user's words — declare from the user's own session, or pass --session=<the session where the user said it>; nothing was written`);
+  }
   if (check.files.length && check.missing.length) {
     throw new Refusal('not-verbatim', `contract: ${check.missing.length} quote(s) are not in any of the user's own messages in session ${session} — quote the user exactly (whitespace may differ); nothing was written`, check.missing.map((q) => JSON.stringify(q)));
   }
@@ -1512,8 +1600,11 @@ async function verbContract(root, flags) {
   fs.renameSync(tmp, file);
 
   const words = c.source.words === 'checked' ? 'quotes checked verbatim against the session' : c.source.words === 'unchecked' ? 'quotes NOT checked (transcript not found)' : 'agent-found, no user words';
-  const note = `${amend ? 'Closure contract amended' : 'Closure contract declared; ticket enrolled for FEAT-215 measurement'} (advisory: it changes no proof or closure state). ${c.acceptance.length} acceptance item(s), threat model ${c.threat_model}, ${words}; hash ${c.hash.slice(0, 12)}.${amend ? ` Why: ${why}` : ''}`;
+  const note = `${amend ? 'Closure contract amended' : 'Closure contract declared; ticket enrolled for FEAT-215 measurement'} (FEAT-215 decision A: a run recorded under it with verified --contract-pass counts as HOLDS). ${c.acceptance.length} acceptance item(s), threat model ${c.threat_model}, ${words}; hash ${c.hash.slice(0, 12)}.${amend ? ` Why: ${why}` : ''}`;
   const { appended } = appendNote(root, id, note, currentRev(detail.file), { author, label: 'Closure contract' });
+  // r13 (orchestrator decision b): a pass judged under the superseded contract stops counting at
+  // READ time (ticketVerifications compares its contract_hash with the current one); nothing in the
+  // ticket record is rewritten here.
   return { verb: 'contract', id, file: rel(root, file), amended: amend, contract: c, enrolled_at: doc.enrolled_at, appended };
 }
 

@@ -21720,7 +21720,9 @@ function deepRecordCards(v) {
     const b = el('div', { class: 'tvr-proof' });
     for (const e of v.verification) {
       b.append(el('div', { class: `tvr-run verdict-${String(e?.verdict || '').toLowerCase()}` },
-        el('span', { class: 'tvr-verdict', text: String(e?.verdict || NOT_RECORDED).toUpperCase() }),
+        el('span', { class: 'tvr-verdict', text: String(e?.verdict || NOT_RECORDED).toUpperCase()
+          // FEAT-215 r13: a contract pass says so, and a suspended one says it does not count.
+          + (e?.closure === 'contract' ? (e?.suspended ? ' — contract pass SUSPENDED (raw BROKEN counts)' : ' (contract pass, raw BROKEN)') : '') }),
         el('span', { class: 'tvr-prov', text: `${e?.provider ?? NOT_RECORDED}${e?.model ? ` · ${e.model}` : ''}` }),
         el('span', { class: 'tvr-run-id mono', text: e?.run_id ?? NOT_RECORDED }),
         // BUG-307 r4: every verdict says whether it was cross-provider, the SAME

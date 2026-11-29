@@ -1353,6 +1353,18 @@
       "why": "no server/browser/docker/network signal",
       "needsGit": true
     },
+    "verify:feat-215-contract-pass": {
+      "tier": "pure",
+      "file": "scripts/verify-feat-215-contract-pass.mjs",
+      "why": "no server/browser/docker/network signal",
+      "needsGit": true
+    },
+    "verify:feat-215-chokepoint": {
+      "tier": "pure",
+      "file": "scripts/verify-feat-215-chokepoint.mjs",
+      "why": "no server/browser/docker/network signal",
+      "needsGit": true
+    },
     "verify:release-no-verdicts": {
       "tier": "browser",
       "file": "scripts/verify-release-no-verdicts.mjs",

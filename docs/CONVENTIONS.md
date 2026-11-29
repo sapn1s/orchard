@@ -139,11 +139,33 @@ node scripts/board-tool.mjs contract --id <T> --session <session-id> --author or
 - **Changed requests** use `--amend --why "…"` with the user's new words.
 - **Storage.** The contract is stored at `docs/bugs/contracts/<T>.json`. It is hashed, and a hand edit reads as invalid.
 - **Verification.** `independent-verify --ticket <T>` puts the contract and the hard set H1–H4 in the verifier's prompt; the contract also replaces `--requirement`.
-- **Policy output.** The harness prints an ADVISORY "would block / deferred" count. It is stored in the reach log, and `board:status <T>` and `npm run contract:report` show it.
+- **Policy output.** The harness prints `CONTRACT POLICY: PASS|BLOCKS|HOLDS` with the "would block / deferred" count, stores it in the reach log (with each finding's raw line and the run's closure facts), and prints the exact record command. `board:status <T>` and `npm run contract:report` show it. Its exit code stays the RAW verdict.
+- **Declaring session.** `--session` must be a session the user started: a lane's (provenance `agent`, a `Dispatch:` opener, a briefing opener) is refused `lane-session`. An `--amend` carries forward quotes the previous contract already checked; only the new words are checked against `--session`.
 
-**Nothing reads it for proof.** The verdict the harness records, `Verified-by`, `work_state` and the push gate are unchanged.
+**Closing on a contract pass (FEAT-215 option A, user decision d5661e78, 2026-11-29).** When the run's raw verdict is BROKEN and the policy says PASS, record it with the command the harness printed:
 
-**Closing.** To close under the contract policy, use `board-tool update --work-state done --log "closed under contract policy; deferred: …"`. Each deferred finding is filed as a triaged follow-up. Never record a HOLDS for it. `own` cannot be used, because it needs an open decision card.
+```
+node scripts/board-tool.mjs verified --id <T> --provider <p> --model <m> --run <run-id> \
+  --candidate <hash> --verdict=HOLDS --contract-pass [--same-provider --fallback-reason <r>]
+```
+
+- **What it records.** It records `verdict: holds` plus `raw_verdict: broken`, `closure: contract`, the contract hash and the deferred list. The one proof rule counts it, so `work_state` reads `verified` and the push survey sees HOLDS. The echo and `board:status` always show "CONTRACT PASS: raw BROKEN, N deferred".
+- **It re-checks the run's own reach record against the current contract.** It is refused (nothing written) when any of these is true:
+  - the contract has no user words checked from a user session;
+  - the run is for another ticket, candidate or repo;
+  - the contract was amended since the run;
+  - the fixer's test failed, or the verdict was an uncited draft;
+  - any finding blocks or is unclear;
+  - the stored policy disagrees with the raw lines;
+  - an earlier run on the same candidate blocked (a retry does not override a block; a fix does).
+- **Plain verdicts on a contract ticket.** A plain `--verdict` must match the run's own record (`verdict-mismatch`). A plain HOLDS needs the run's record (`no-run-record`).
+- **Unchanged.** Tickets without a contract behave exactly as before.
+- **Follow-ups.** Each deferred finding is filed as a triaged follow-up.
+- **Kill switch.** `ORCHARD_CONTRACT_GATING=off` (any value but on/1/true/yes/enabled; or `CONTRACT_GATING = false` in `scripts/lib/contract-gating.mjs`) refuses every new contract pass. It is evaluated at READ time: while it is off, no recorded contract pass counts (it counts as its raw BROKEN), and a ticket whose verified/done rests on one reads `in_verification`. Nothing in the ticket records is rewritten; switch it back on and they read as stored. The switch applies to the process that reads it: set it in the Orchard server's environment too (and restart it) for the ticket page and the rail.
+- **One chokepoint, not a list of readers (r14).** The read-time state is computed in ONE place: `effectiveRecordState` (`scripts/lib/contract-gating.mjs`), called by `parseTicket().summary` (`scripts/lib/ticket-schema.mjs`). Every reader that SHOWS a ticket's state (`work_state`, the Status word `statusRaw`, `done`) takes it from `.summary` — never from `.record`, which stays the stored record for writers. A new reader of ticket state must read `.summary` and pass `boardDir` (for the amendment check). `npm run verify:feat-215-chokepoint` discovers the readers at runtime and fails on one it cannot classify.
+- **Known boundary: INDEX.md is a stored cache.** After flipping the switch (or amending a contract) the Done row in INDEX.md is stale until `npm run board:gen`; `board:check` reports the drift, `board:status` labels the placement STALE, and the rail does not count it done. Raw ticket bytes (`cat`, `query --include-body`'s `markdown`) are stored state, not a read of it.
+- **Amending a closed contract.** A pass judged under the old contract stops counting at read time (same rule, nothing rewritten); verify again under the new contract to close.
+- **Branch-flow tickets (FEAT-191) close only on plain verdicts.** A contract pass binds to a frozen candidate; `verified --contract-pass` on a branch-flow ticket is refused (`branch-flow`), and independent-verify never prints `--contract-pass` for a branch-flow run.
 
 **Measurement.** `npm run contract:report` measures against the baseline and kill criteria; its header documents the re-measure command. `contract:report audit-sample` gives the weekly blind audit.
 

@@ -583,15 +583,21 @@ concrete EVIDENCE: a repro command or a path.
 - Every other finding is filed as a **triaged follow-up** with its own disposition. It is never
   dropped, and it is not the residue dump §N forbids.
 - **The fixer never writes or edits the verifier's requirement.** It comes from the contract.
-- A contract closure is **not proof**. Record it as a closure with the deferred list in the log
-  (Orchard: `board-tool update --work-state done --log "closed under contract policy; deferred:
-  …"`). Never record a HOLDS that no verifier returned. The §J push gate is unchanged: nothing is
-  pushed without a standing HOLDS.
+- A **contract pass is recorded, never typed.** It counts only for a run the harness composed
+  for this ticket and this candidate, under the current contract. The policy is re-derived from
+  the verifier's own finding lines and must block nothing, and the fixer's test must have passed in
+  that run (Orchard: `board-tool verified --verdict=HOLDS --contract-pass`, which refuses
+  everything else). It then **counts as a HOLDS for closing and for the §J push gate**. The raw
+  BROKEN and the deferred list stay on the entry, and are shown wherever the HOLDS is.
+- A retry never overrides an earlier blocking run on the same code; only a fix (new code) does.
+- The contract's words must be the user's own, found in a session the user started. A lane's
+  briefing is never the user's words, and a contract without them cannot close a ticket.
 
-This rule is **advisory-first**. The tooling counts what *would* block and changes no proof or
-closure state. Enforce it in tooling only after weekly blind audits of deferred findings on real
-tickets show the labels are reliable. Kill it if the user's own symptom reopens on more than 1 of
-30 tickets, or more than 10% of deferred findings become real user reports. (Measured 2026-11-26,
+This rule is **enforced** (the user's decision, 2026-11-29, Orchard FEAT-215 option A; it was
+advisory-first before). **Audit a blind sample of deferred findings every week** (Orchard:
+`contract-report audit-sample`). Kill it if the user's own symptom reopens on more than 1 of 30
+tickets, or more than 10% of deferred findings become real user reports. Killing it is one switch
+(Orchard: `ORCHARD_CONTRACT_GATING=off`); after that, every ticket closes on raw verdicts again. (Measured 2026-11-26,
 Orchard FEAT-215: the verifier returned BROKEN on 93% of known-good changes, and any finding
 blocked closure. Baseline: $45.5 median per closed ticket, 4.77 BROKEN per closure, 105 min median
 per request.)
@@ -638,7 +644,7 @@ omission is visible.
   locally, and pushing are three separate gates. (Measured 2026-10-24: a complete fix left a user
   waiting ~5h for a commit clearance the fixer's own passing demonstration already justified; the
   reorder turns that into ~30 min.) The push gate is absolute: **nothing is PUSHED unless its latest
-  independent verification HOLDS.** An agent never decides alone to push "best-effort with documented
+  independent verification HOLDS** (a recorded contract pass, §I, is a HOLDS; a typed one never is). An agent never decides alone to push "best-effort with documented
   residuals" — if a change can't reach HOLDS, it goes to the user, not out. Each finished ticket is
   **one** commit, made after its check passes; no round-by-round fix-up commits, and pushes are batched.
 

@@ -10,70 +10,58 @@
   "area": "methodology/verify loop",
   "reported": "2026-11-26",
   "reported_by": "agent",
-  "owner": "you",
-  "work_state": "blocked",
-  "human_action": "decide",
+  "owner": "agent",
+  "work_state": "verified",
+  "human_action": "none",
   "updated": "2026-11-29",
-  "decision": {
-    "id": "d5661e78-31e2-47f5-a39c-cc3e5778eba4",
-    "mode": "single",
-    "question": "Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing?",
-    "options": [
-      {
-        "key": "A",
-        "label": "Yes, contract pass counts",
-        "what_changes": "closes/pushes when no reachable, evidenced finding hits the user's contract or the hard set; unclear labels block; weekly audit of deferred findings",
-        "benefit": "fast closes, ends unbounded loops",
-        "cost": "some minor real defects ship as follow-ups",
-        "why_not_obvious": "changes the user's own push rule"
-      },
-      {
-        "key": "B",
-        "label": "No, keep classic HOLDS",
-        "what_changes": "FEAT-215 stays measurement-only",
-        "benefit": "no rule change",
-        "cost": "loops continue: the verifier broke 13/14 runs on known-good changes",
-        "why_not_obvious": "keeps today's cost"
-      }
-    ],
-    "recommendation": "A",
-    "recommendation_reason": "C2 calibration: 93% of known-good changes BROKEN; 44% [33–56] of loop BROKENs unreachable or out of scope; kill if the symptom reopens >1/30 or >10% of deferred findings become real reports. Evidence: research/why-orchard-slow/.",
-    "prerequisite": null,
-    "answers": [
-      {
-        "answer_id": "884caa76-9d1a-46d1-aa51-f6b8a9db67b3",
-        "kind": "decision",
-        "followup": false,
-        "chose": {
-          "key": "A",
-          "label": "Yes, contract pass counts"
-        },
-        "note": "215 yes",
-        "question": "Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing?",
-        "by": "user",
-        "via": "chat",
-        "on": "2026-11-29",
-        "recorded_at": "2026-11-29T11:44:52.182Z",
-        "recorded_by": "server",
-        "decision_key": "rec:dcf76f565f789b5b06b1fd33c8b53fc9ad6dea42be94c4cf671b3a6b7d755de3",
-        "log_k": 9,
-        "heading_sha": "a7d098f30c46219fd3182499a3cc3c727abec9bffda837776052120b13152b86",
-        "chat_ref": {
-          "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
-          "uuid": "9e5fc8a6-19fd-4ae5-8a33-47f5ce8a2688",
-          "span": "215 yes",
-          "clause": "215 yes",
-          "graded": "FEAT-215 A",
-          "line": 175,
-          "ledger_via": "seed",
-          "ledger_at": "2026-11-29T05:24:45.874Z"
+  "decision": null,
+  "decision_history": [
+    {
+      "id": "d5661e78-31e2-47f5-a39c-cc3e5778eba4",
+      "asked_on": "2026-11-28",
+      "question": "Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing?",
+      "mode": "single",
+      "options_keys": [
+        "A",
+        "B"
+      ],
+      "chosen": "A",
+      "chosen_on": "2026-11-29",
+      "chosen_by": "you",
+      "note": "Answered by the user; retired to history on 2026-11-29 when the build it chose (option A) was verified.",
+      "answers": [
+        {
+          "answer_id": "884caa76-9d1a-46d1-aa51-f6b8a9db67b3",
+          "kind": "decision",
+          "followup": false,
+          "chose": {
+            "key": "A",
+            "label": "Yes, contract pass counts"
+          },
+          "note": "215 yes",
+          "question": "Should a pass against your words plus the must-not-break set (regression, data loss, security, false proof) count as verified for closing and pushing?",
+          "by": "user",
+          "via": "chat",
+          "on": "2026-11-29",
+          "recorded_at": "2026-11-29T11:44:52.182Z",
+          "recorded_by": "server",
+          "decision_key": "rec:dcf76f565f789b5b06b1fd33c8b53fc9ad6dea42be94c4cf671b3a6b7d755de3",
+          "log_k": 9,
+          "heading_sha": "a7d098f30c46219fd3182499a3cc3c727abec9bffda837776052120b13152b86",
+          "chat_ref": {
+            "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+            "uuid": "9e5fc8a6-19fd-4ae5-8a33-47f5ce8a2688",
+            "span": "215 yes",
+            "clause": "215 yes",
+            "graded": "FEAT-215 A",
+            "line": 175,
+            "ledger_via": "seed",
+            "ledger_at": "2026-11-29T05:24:45.874Z"
+          }
         }
-      }
-    ],
-    "stop": "direction",
-    "stop_consequence": "changes your standing rule 'push only when the latest independent verification HOLDS'"
-  },
-  "decision_history": [],
+      ]
+    }
+  ],
   "success_criteria": [
     "Median cost per closed ticket falls at least 30% from $45.5 over 30 contract tickets",
     "At most 1 of 30 enrolled tickets reopens on a user-reported symptom within 14 days",
@@ -128,6 +116,124 @@
       "verify_mode": "mixed-state",
       "same_provider": true,
       "fallback_reason": "openai-quota-window"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "run_id": "mx1tqfeu-046918b4",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T12:46:40.615Z",
+      "author": "FEAT-215 r7 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "openai-provider-abort"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "run_id": "mx1u2s7u-03fc5c49",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T12:54:35.606Z",
+      "author": "FEAT-215 r8 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "d74e263096d3423a44a585c8dc431ebc30a27df5013223800f65c6eea95aa058",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "run_id": "mx1une9q-740e9ea2",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T13:07:13.161Z",
+      "author": "FEAT-215 r9 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "3a02463f214f9a3e4a65ae7ef83f6a5631c5fecffce863b78e9b8e2f1ffa456e",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "run_id": "mx1usqrz-497ab1ce",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T13:15:52.066Z",
+      "author": "FEAT-215 r10 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "6bafeea4df4d92fdfd122f6b0dcaf9c79bafc8da021474de65cdf261bbdc44df",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "run_id": "mx1v4532-e8c2f057",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T13:24:01.588Z",
+      "author": "FEAT-215 r11 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "2127092403dba06196c2c18cbe5e1c484680c0e9c99152f34c86da54dcc4b7e8",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "run_id": "mx1vemr8-5fd0fce2",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T13:26:39.653Z",
+      "author": "FEAT-215 r12 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "34a9108fb382e686ffeec34301cdd42edc915db5dd448d5571a2b03e64aa78e6",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "48f6de8b-9776-4407-99e5-68bc524c2189",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T18:30:27.670Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "0fef33f36cd41f56322427caa619f4237e924322b7bbe0c100d05d3b9b010079",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "426f4f07-9b50-4aca-875c-b5e71271eb81",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T19:31:51.950Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "75139b142a6277869631f8b15be9a4702b022e5dee8adda6e959bcada1c28536",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
     }
   ],
   "verification_class": "plan+review",
@@ -704,3 +810,48 @@ Live gates before go-live (LLM-in-the-loop, about $5–15 per run; method as in 
 - **Chose:** A — Yes, contract pass counts
 - **Note:** 215 yes
 - **State:** answered — awaiting agent action (not dispatched)
+
+### 2026-11-29 — orchestrator (via FEAT-215 fixing r7, decision d5661e78)
+- **Closure contract:** Closure contract amended (FEAT-215 decision A: a run recorded under it with verified --contract-pass counts as HOLDS). 4 acceptance item(s), threat model careless-agent, quotes checked verbatim against the session; hash b90a9a1a3463. Why: the user answered decision d5661e78 with A (contract pass counts for closing and pushing), note 215 yes; old C2 (no proof or closure change) is reversed
+
+### 2026-11-29 — FEAT-215 r7 lane
+- **Verification recorded:** dispatch anthropic/claude-opus-5-5 run mx1tqfeu-046918b4 — VERDICT: BROKEN — SAME-PROVIDER (fallback: openai-provider-abort; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — FEAT-215 r8 lane
+- **Verification recorded:** dispatch anthropic/claude-opus-5-5 run mx1u2s7u-03fc5c49 — VERDICT: BROKEN — mixed-state candidate d74e263096d3 — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — FEAT-215 r9 lane
+- **Verification recorded:** dispatch anthropic/claude-opus-5-5 run mx1une9q-740e9ea2 — VERDICT: BROKEN — mixed-state candidate 3a02463f214f — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — FEAT-215 r10 lane
+- **Verification recorded:** dispatch anthropic/claude-opus-5-5 run mx1usqrz-497ab1ce — VERDICT: BROKEN — mixed-state candidate 6bafeea4df4d — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — FEAT-215 r11 lane
+- **Verification recorded:** dispatch anthropic/claude-opus-5-5 run mx1v4532-e8c2f057 — VERDICT: BROKEN — mixed-state candidate 2127092403db — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — FEAT-215 r12 lane
+- **Verification recorded:** dispatch anthropic/claude-opus-5-5 run mx1vemr8-5fd0fce2 — VERDICT: BROKEN — mixed-state candidate 34a9108fb382 — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker-feat215-r1
+- **fixing:** r7-r12 IV all BROKEN, each recorded (mx1tqfeu-046918b4, mx1u2s7u-03fc5c49, mx1une9q-740e9ea2, mx1usqrz-497ab1ce, mx1v4532-e8c2f057, mx1vemr8-5fd0fce2 last). Fixes per round: retry-after-failed-fixer/draft earlier-block (r8), any-value kill switch + suspension of standing passes in the one proof fold VS.countableEntries (r8/r9), content-key earlier-block match + contract-reinstate verb / amend auto-reinstate (r10/r11), single CONTRACT_GATING constant in verification-source (r12). Counts: new suite 106/0 synthetic, 107/0 real board+real reach log; old suite 104/0; must-FAIL vs pre-r8 10 fail, pre-r9 8+throw, pre-r10 4, pre-r12 4. Anti-regs: feat-208 48/0, bug-225 95/0, bug-307 52/0, feat-170 93/0, feat-191-flow 49/0, feat-164 116/0; board-tool 27/7 and bug-119 pre-existing. Gate PASS. Not committed (BROKEN). DECISIONS OWED: (a) branch-flow tickets cannot record a contract pass (--branch-tip + --contract-pass unsupported) yet IV prints the command: extend binding to branch tips, or close branch-flow on raw verdicts + fix the hint; (b) env-only kill switch leaves stored state 'verified' until contract-reinstate --all: keep documented two-step, or make it board-visible. Cross-provider IV warranted (proof/push gate; openai resets Dec 2). Detail: drain-2026-11-29/finish-7.md
+
+### 2026-11-29 — orchestrator (decision, relayed by the r13 worker)
+- **decisions for r13:** (a) Branch-flow (FEAT-191) tickets close ONLY on plain verdicts: --branch-tip contract pass stays refused, and the IV hint must never suggest --contract-pass for branch flow. (b) The kill switch is evaluated at READ time by ticketVerifications: with ORCHARD_CONTRACT_GATING off a contract pass never counts and never shows as verified anywhere (board:status, UI, push gate); no stored-state mutation, no reinstate step; contract-reinstate is deleted as dead.
+
+### 2026-11-29 — worker (FEAT-215 fixing r13)
+- **r13 — r12 findings #1 (branch flow) and #2 (kill switch alone) fixed:** IV mx1vemr8-5fd0fce2 (r12) BROKEN on 2 findings, both fixed per the decisions above. #1: board-tool verified --contract-pass is refused 'branch-flow' for a --branch-tip or a record flow:branch ticket; the verdict-mismatch hint drops the --contract-pass suggestion for branch flow; closure-contract.mjs gains contractPassOffer (no offer for a branch tip or a run with no frozen candidate), and independent-verify prints CONTRACT POLICY PASS and the --contract-pass command only through it (else 'NO CONTRACT PASS … closes only on a plain verdict'); board-status says so for branch-flow tickets. #2: ticketVerifications now returns withdrawn (raw rule verified, counted not, suspended>0); effectiveWorkState demotes verified/done to in_verification at read time in board.mjs (placement, done, workState), board-status (work_state line + contract_withdrawn), src/server/tickets.ts (detail+list workState/section, verificationState pending, countedVerification) and public/lib/ticket-record.js migratedView (the page's proof rule runs over the counted entries); the Proof card says 'contract pass SUSPENDED'. board-tool's work_state derivation is now over the RAW record (recordReadsVerified) so the switch is never baked into stored state; contract-reinstate, reinstateRawVerdicts and the amend auto-reinstate are deleted. CONVENTIONS updated (read-time switch; server needs the env + restart; INDEX.md needs board:gen). Tests (verify-feat-215-contract-pass.mjs P/Q rewritten, R/S-equivalents added as P4/R): r13 tree 118/0 (confined); MUST-FAIL vs the r12 candidate tree be42da43: 14 fail (P1, P1b, P1c, P3, P4, P4b, P5, Q2, R1, R1b, R2, R3, R3b, R4). closure-contract 104/0 (F4 static check updated to contractPassOffer). Anti-regs: feat-208 48/0, bug-307 52/0, feat-218 chat-answer 161/0; verify-board-tool 33/1 — the failure (c) title-from-H1 is a stale test unrelated to this ticket (it reads the H1 from line 1; BUG-016 is now a record ticket). Residual: the env switch is per-process (server needs the env + restart); INDEX.md needs board:gen.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 48f6de8b-9776-4407-99e5-68bc524c2189 — VERDICT: BROKEN — mixed-state candidate 0fef33f36cd4 — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (FEAT-215 fixing r13)
+- **r13 IV BROKEN — two-break STOP, not patched:** Clean-room IV mx268xyo-fe84b018 (anthropic run 48f6de8b-9776-4407-99e5-68bc524c2189, SAME-PROVIDER, mixed candidate 0fef33f36cd4): VERDICT BROKEN, VERDICT-CONTRACT VALID; fixer suite 117/0 in the room. 3 findings, all H4, all REACHABLE, all the SAME property r12 #2 broke (switch off ALONE → nothing may read the contract-closed ticket as verified), reached via NEW readers: (1) scripts/triage.mjs buildDigest lists it [verified] (raw work_state, :94-95); (2) scripts/arch-watch.mjs readTicketsForArch returns done/verified (raw t.done/t.work_state, :263-268); (3) the status STRING — tickets.ts summarize status, board.mjs statusRaw, board-tool query status — still says VERIFIED beside work_state in_verification. Per the charter's two-break rule I STOPPED and did not patch. Structural note for the orchestrator: read-time evaluation needs EVERY reader of work_state/done/Status to route through ticketVerifications/effectiveWorkState; the r13 patch converted the 4 readers named in r12 but there is no single chokepoint (parseTicket-level), so each round finds another reader. Options: (i) move the effective-state derivation into the shared ticket parser (one chokepoint; touches every consumer), (ii) accept the residual readers (triage/arch-watch advisory, status string) as documented, or (iii) revert decision (b) to a stored-state demotion. Work left UNSTAGED.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 426f4f07-9b50-4aca-875c-b5e71271eb81 — VERDICT: HOLDS — mixed-state candidate 75139b142a62 — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — orchestrator (decision, recorded by worker r14)
+- **Note:** **Orchestrator decision (WA §N, option 1 — a CHOKEPOINT; the orchestrator's call, not the user's):** after r12 and r13 each broke the same kill-switch property through a reader nobody had listed, stop enumerating readers. Move the switch evaluation to the one place every reader gets ticket state from, reroute the bypassing readers, and add ONE property test that discovers readers at runtime and fails on zero discovered. Then one clean-room IV; if the property breaks again, stop without patching; if it HOLDS, commit FEAT-215 as one commit (gate first, no push).
+
+### 2026-11-29 — worker (fixing r14)
+- **Note:** **r14 build (regressed-from: FEAT-215 r12 and r13 — the same property broke via unlisted readers).** Design: NEW scripts/lib/contract-gating.mjs holds the switch (CONTRACT_GATING, ORCHARD_CONTRACT_GATING), the contract hash and seal, countableEntries, and the chokepoint effectiveRecordState. ticket-schema blockSummary calls it, so parseTicket().summary carries the read-time work_state, statusRaw, statusToken and done (plus storedWorkState, contractWithdrawn); .record stays raw for writers. Rerouted readers: board.mjs (readTickets, record Status cell), tickets.ts, triage.mjs, arch-watch.mjs, ticket-record.js migratedView, board.ts readBoard (a Done INDEX row whose ticket no longer reads done is not counted done), board-status (placement labelled STALE). onboard.mjs copies the new module. Test: NEW scripts/verify-feat-215-chokepoint.mjs discovers call sites, field reads and INDEX readers at runtime over scripts/ src/ public/; FAILs on zero discovered, an unclassified site or a stale table row; drives 15 readers on a copy of the REAL board with FEAT-218 made contract-closed (switch on control, switch off incl. 0/false/disabled/typo, amended contract, anti-vacuity pair, nothing written on a flip). Results: real board 67/0, synthetic 67/0; must-FAIL on the r13 tree 24 failures (triage, arch-watch, Status string, rail doneIds, query, record Status cell). verify-feat-215-contract-pass 119/0 (new Q2c: the in-code constant reaches the chokepoint). verify-board-tool (c) stale-title test fixed: 34/0 (fails on HEAD). Anti-regressions passing: ticket-schema, feat-208, bug-307, bug-225, feat-170, feat-191-flow, feat-164-release, board-answered-decision, feat-166-board-tool-decide, feat-215-closure-contract, feat-218-chat-answer (unconfined 161/0), tsc. Pre-existing, identical on a HEAD copy: arch-watch 43/6, bug-263 W8, bug-122, board-rank, feat-181 E. **IV mx28chw4-bd0327bc: HOLDS, verdict-contract VALID, SAME-PROVIDER** (anthropic run 426f4f07, mixed candidate 75139b142a62, 28 files). UNTESTED in the room: browser rendering, a live server restart, the real board. Boundary kept: INDEX.md is a stored cache (stale after a flip until board:gen; board:check names it). The answered decision d5661e78 (user: A, "215 yes") moved to decision_history so the record could close. **High-stakes (closing and push gate): a cross-provider IV is still owed** (OpenAI quota exhausted).

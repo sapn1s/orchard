@@ -245,7 +245,7 @@ export function readTicketsForArch(dir, extraStop = NO_EXTRA_STOP) {
     // board:check exited 1 on the very same file. `statusMatched`/`statusError`
     // ride on the record precisely so this call site cannot drop them, and
     // archWatch() below reports them as `unclassified`.
-    const t = parseTicket(text, { file, mode: 'auto' }).summary;
+    const t = parseTicket(text, { file, mode: 'auto', boardDir: dir }).summary; // FEAT-215 r14: read-time state
     const title = t.title ?? '';
     const area = t.area;
     const statusRaw = t.statusRaw;

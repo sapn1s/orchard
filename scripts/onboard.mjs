@@ -633,6 +633,7 @@ const ORCHARD_LIB_SOURCES = [
   'scripts/lib/delegation-source.mjs', // board.mjs dep (FEAT-184 sealed delegation/answer store)
   'public/lib/ticket-record.js', // verification-source.mjs dep (the one proof rule)
   'scripts/lib/ticket-schema.mjs', // board.mjs + arch-watch.mjs dep
+  'scripts/lib/contract-gating.mjs', // ticket-schema.mjs + verification-source.mjs dep (FEAT-215 r14 chokepoint)
   'scripts/lib/board-path.mjs', // board.mjs + hook dep (FEAT-106 resolver)
   'scripts/lib/readability.mjs', // hook dep
   'scripts/lib/structure.mjs', // hook dep

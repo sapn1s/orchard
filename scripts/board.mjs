@@ -288,9 +288,12 @@ function recordAsksOrAnswered(rec) {
   return DECISION_ACTIONS.indexOf(rec?.human_action) !== -1 || (!!d && Array.isArray(d.options) && d.options.length >= 2);
 }
 
-function boardStatusFromRecord(record, answer = null) {
+function boardStatusFromRecord(record, answer = null, readState = undefined) {
   const rec = record && typeof record === 'object' ? record : {};
-  const word = WORK_STATE_STATUS_WORD[rec.work_state] ?? 'OPEN';
+  // FEAT-215 r14: the caller passes the READ-TIME work_state (parseTicket().summary — the chokepoint,
+  // where a contract pass that does not count now reads in_verification); a bare record falls back
+  // to its stored field (direct test callers only).
+  const word = WORK_STATE_STATUS_WORD[readState === undefined ? rec.work_state : readState] ?? 'OPEN';
   const parts = [];
   const d = rec.decision && typeof rec.decision === 'object' && !Array.isArray(rec.decision) ? rec.decision : null;
   const options = d && Array.isArray(d.options) ? d.options : [];
@@ -349,7 +352,7 @@ function readTickets(dir) {
     // `requireEmDash` keeps the board's stricter H1 convention on that legacy
     // path; MALFORMED H1 / MISSING STATUS FIELD / UNMAPPABLE STATUS all still
     // come back as errors, byte-identical in wording.
-    const parsed = parseTicket(text, { file, mode: 'auto', requireEmDash: true });
+    const parsed = parseTicket(text, { file, mode: 'auto', requireEmDash: true, boardDir: dir });
     const t = parsed.summary;
     errors.push(...parsed.errors);
     // A status whose leading word this board cannot classify is a BOARD DEFECT,
@@ -364,6 +367,8 @@ function readTickets(dir) {
       file,
       title: t.title ?? '(unparseable title)',
       severity: t.severityRaw ? normalizeSeverity(t.severityRaw) : null,
+      // FEAT-215 r14: t.done / t.work_state / t.statusRaw are the read-time state (parseTicket's
+      // summary is the chokepoint: a contract pass that does not count now reads in_verification).
       done: t.done,
       statusRaw: t.statusRaw,
       // BUG-123 — the Open-table Status cell, composed from the record when there
@@ -371,7 +376,7 @@ function readTickets(dir) {
       // comes from its prose header", which is what `gen` falls back to, so a
       // legacy row is produced by exactly the code that produced it before.
       boardStatus: parsed.format === 'block' && parsed.record
-        ? boardStatusFromRecord(parsed.record, recordAsksOrAnswered(parsed.record) ? decisionAnswerOf(text, full) : null)
+        ? boardStatusFromRecord(parsed.record, recordAsksOrAnswered(parsed.record) ? decisionAnswerOf(text, full) : null, t.work_state)
         : null,
       workState: t.work_state,
       // Carried per-ticket as well as in `errors`, so every consumer of this

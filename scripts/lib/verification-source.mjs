@@ -58,7 +58,21 @@ async function loadRule() {
   throw new Error(`verification-source: cannot load the proof rule (ticket-record.js): ${lastErr?.message ?? 'not found'}`);
 }
 const RULE = await loadRule();
-export const isIndependentlyVerified = RULE.isIndependentlyVerified;
+// FEAT-215 r14: the kill switch, the contract hash/seal and the count gating live in ONE module,
+// contract-gating.mjs, which ticket-schema.mjs's parseTicket().summary also reads (the chokepoint
+// every derived reader of a ticket's state goes through). Re-exported here unchanged.
+import {
+  CONTRACT_GATING, contractGatingOff, contractHash, contractSeal, currentContractHash, countableEntries,
+  effectiveRecordState,
+} from './contract-gating.mjs';
+export { CONTRACT_GATING, contractGatingOff, contractHash, contractSeal, currentContractHash, countableEntries, effectiveRecordState };
+export function isIndependentlyVerified(entries, ctx = {}) { return RULE.isIndependentlyVerified(countableEntries(entries, ctx)); }
+/**
+ * FEAT-215 r13: the proof rule over the record AS WRITTEN (a contract pass is the HOLDS it was
+ * recorded as). ONLY for deriving the work_state a writer stores; every reader asks
+ * ticketVerifications / isIndependentlyVerified, which gate contract passes at read time.
+ */
+export function recordReadsVerified(entries) { return RULE.isIndependentlyVerified(entries); }
 export const outstandingBroken = RULE.outstandingBroken;
 // BUG-307 r4: the one decorrelation classifier, from the same module as the proof rule.
 export const decorrelation = RULE.decorrelation;
@@ -238,7 +252,26 @@ export function ticketVerifications(boardDir, { id, markdown }) {
       if (fr.length) { source = 'legacy-frozen'; entries = fr; }
     }
   }
-  return { source, entries, verified: isIndependentlyVerified(entries) };
+  // `entries` stays the full history (board-tool writes it back); only the count is gated.
+  const counted = countableEntries(entries, { boardDir, id });
+  const suspended = Array.isArray(counted) ? counted.filter((e) => e && e.suspended === true).length : 0;
+  const verified = RULE.isIndependentlyVerified(counted);
+  // r13 (orchestrator decision b, IV mx1vemr8 #2): `withdrawn` — the record WOULD read verified
+  // but only through contract passes that do not stand now. Every reader of the stored work_state
+  // folds it through effectiveWorkState below, so the switch needs no second command.
+  const withdrawn = !verified && suspended > 0 && RULE.isIndependentlyVerified(entries);
+  return { source, entries, counted, verified, suspended, withdrawn };
+}
+
+/**
+ * FEAT-215 r13 (orchestrator decision b): the work_state a reader SHOWS, evaluated at read time.
+ * A stored `verified`/`done` whose proof stands only through a contract pass that does not count
+ * now (ORCHARD_CONTRACT_GATING off, or the contract amended since the run was judged) reads
+ * `in_verification`. The record is never rewritten: switch gating back on and it reads as stored.
+ * `v` is ticketVerifications(...) for the same ticket.
+ */
+export function effectiveWorkState(stored, v) {
+  return (stored === 'verified' || stored === 'done') && v?.withdrawn === true ? 'in_verification' : stored;
 }
 
 /* ───────────────────────────────────────────────────────── the writer side */
@@ -264,6 +297,25 @@ export function entryProblems(e) {
   // single-line string, checked above) says why. Additive: absent on a genuine cross-provider
   // verdict; no migration, old entries read unchanged.
   if (e.same_provider !== undefined && e.same_provider !== null && typeof e.same_provider !== 'boolean') p.push('same_provider must be a boolean');
+  // FEAT-215 option A: a CONTRACT PASS — a raw BROKEN whose every finding the closure contract
+  // defers, recorded as `holds` (so the one proof rule counts it) with the raw verdict beside it.
+  // Its four fields travel together (plus raw_verdict "broken"); an entry carrying any of them must
+  // carry all, consistently. `raw_verdict` ALONE is the older ledger/frozen-record field (the
+  // verdict token as written) and is not a contract pass — it stays valid unchanged.
+  const cp = ['closure', 'contract_hash', 'blocking', 'deferred'].filter((k) => e[k] !== undefined);
+  if (cp.length) {
+    if (cp.length !== 4) p.push(`a contract pass needs closure, contract_hash, blocking and deferred together (has ${cp.join(', ')})`);
+    if (e.closure !== 'contract') p.push('closure must be "contract"');
+    if (e.raw_verdict !== 'broken') p.push('raw_verdict must be "broken" (a raw HOLDS needs no contract pass)');
+    if (e.verdict !== 'holds') p.push('a contract pass is recorded as verdict "holds"');
+    if (typeof e.contract_hash !== 'string' || !/^[0-9a-f]{64}$/.test(e.contract_hash)) p.push('contract_hash must be a sha256 hex');
+    if (e.blocking !== 0) p.push('a contract pass has blocking 0');
+    if (!Array.isArray(e.deferred) || !e.deferred.length) p.push('deferred must list the deferred findings (at least one)');
+    else for (const d of e.deferred) {
+      if (!d || !Number.isInteger(d.k) || d.k < 1 || !['string'].includes(typeof d.hit) || !['REACHABLE', 'UNREACHABLE'].includes(d.reach) || !['high', 'medium', 'low'].includes(d.sev)) { p.push('each deferred item is {k, hit, reach, sev}'); break; }
+    }
+    if (typeof e.candidate !== 'string') p.push('a contract pass is bound to a candidate');
+  }
   // FEAT-191: a branch-flow verdict (verify_mode:"branch") binds to a ticket/<ID> tip, not a
   // candidate. It must carry branch_tip/base/tree as git object ids and a (possibly empty) cases[].
   if (e.verify_mode === 'branch') {

@@ -92,10 +92,14 @@
  * arch-watch.mjs (onboard.mjs COPIED_TOOLS, fleet-sync.mjs SYNCED_TOOLS).
  * It must therefore stay:
  *   - a single file,
- *   - dependency-free (NO imports at all, not even node builtins — it is pure
- *     functions over strings, which is stronger than "builtins only"),
+ *   - dependency-free but for ONE sibling, ./contract-gating.mjs (FEAT-215 r14: the read-time
+ *     contract-pass gate blockSummary applies, so every reader of a ticket's state gets it from
+ *     here). onboard.mjs copies it, and the proof rule it loads, into the same flat lib dir.
+ *     Nothing else: no node builtins here — this file stays pure functions over strings,
  *   - importable by both ESM .mjs and, via ticket-schema.d.mts, TypeScript.
  */
+// FEAT-215 r14 — the read-time contract-pass gate (the chokepoint lives in blockSummary below).
+import { effectiveRecordState } from './contract-gating.mjs';
 
 /* ─────────────────────────────────────────────────────────── enums (§2.3–2.5) */
 
@@ -1061,11 +1065,17 @@ export const WORK_STATE_STATUS_WORD = {
  * not disappear or throw. That is the state a bulk promotion leaves behind if it
  * is interrupted mid-file.
  */
-function blockSummary(record, { file, src, statusError = null }) {
+function blockSummary(record, { file, src, statusError = null, boardDir = null }) {
   const rec = record && typeof record === 'object' && !Array.isArray(record) ? record : {};
   const idFromFile = file ? idFromFilename(String(file).replace(/^.*\//, '')) : null;
   const id = typeof rec.id === 'string' && rec.id ? rec.id : idFromFile;
-  const workState = WORK_STATES.indexOf(rec.work_state) !== -1 ? rec.work_state : null;
+  const storedWorkState = WORK_STATES.indexOf(rec.work_state) !== -1 ? rec.work_state : null;
+  // FEAT-215 r14 — THE CHOKEPOINT. A stored verified/done that stands only on a contract pass which
+  // does not count NOW (ORCHARD_CONTRACT_GATING off, or the contract amended since) reads
+  // in_verification here, so work_state, statusRaw (the Status string), statusToken and done below
+  // are all the read-time state for every consumer of the summary. `record` stays as stored (writers).
+  const eff = storedWorkState ? effectiveRecordState(rec, { boardDir: boardDirOf(boardDir, file), id }) : null;
+  const workState = eff && WORK_STATES.indexOf(eff.work_state) !== -1 ? eff.work_state : storedWorkState;
   // A severity the schema does not know, and the explicit `not_recorded`, are
   // both "no severity to show" — never a guessed one.
   const severity = rec.severity === 'not_recorded' ? null
@@ -1114,7 +1124,21 @@ function blockSummary(record, { file, src, statusError = null }) {
     updated,
     activityEntries: countActivityEntries(src),
     body: src,
+    // FEAT-215 r14: what the record STORES, and whether the read-time state above differs because a
+    // contract pass does not count now. `countedVerification` is verification[] as the proof rule
+    // counts it (a suspended pass reads as its raw BROKEN, marked `suspended`).
+    storedWorkState,
+    contractWithdrawn: eff?.withdrawn === true,
+    countedVerification: eff && eff.suspended > 0 ? eff.counted : null,
   };
+}
+
+/** The board dir for the amendment check: given, else the directory part of a path-shaped `file`. */
+function boardDirOf(boardDir, file) {
+  if (boardDir) return boardDir;
+  const f = String(file ?? '');
+  const i = f.lastIndexOf('/');
+  return i > 0 ? f.slice(0, i) : null;
 }
 
 /**
@@ -1161,7 +1185,7 @@ export function parseTicket(text, opts = {}) {
     record.body = body;
     const v = validateTicket(record, { file });
     errors.push(...v.violations);
-    return { ok: v.ok, format: 'block', record, summary: blockSummary(record, { file, src }), errors, warnings };
+    return { ok: v.ok, format: 'block', record, summary: blockSummary(record, { file, src, boardDir: opts.boardDir ?? null }), errors, warnings };
   }
 
   // ── legacy prose ────────────────────────────────────────────────────────

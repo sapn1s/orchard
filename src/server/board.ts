@@ -901,6 +901,19 @@ export function readBoard(hostPath: string): Board {
       // Done rows carry (ID, Title, Commit). "Today" = the ticket file was
       // touched in the last 24h, so a stale Done row does not read as fresh.
       const file = ticketFile(dir, id);
+      // FEAT-215 r14: INDEX.md is a GENERATED cache of placement; the ticket's state is read through
+      // the chokepoint (parseTicket().summary). A Done row whose ticket stands only on a contract
+      // pass that does not count now (ORCHARD_CONTRACT_GATING off / contract amended) is NOT done:
+      // it lands in the open backlog lane with its read-time state, never in doneToday/doneIds.
+      // Only a file that records a contract pass pays for the parse.
+      const md = file ? safeRead(file) : null;
+      if (md && md.includes('"closure"')) {
+        const sum = parseTicket(md, { file: path.basename(file!), mode: 'auto', boardDir: dir }).summary;
+        if (sum && sum.contractWithdrawn === true && !sum.done) {
+          board.queued.push({ id, title, owner: '', status: sum.statusRaw || 'IN-VERIFICATION', sev: cells[4] ?? '', kind: 'ticket', file: file ?? undefined });
+          continue;
+        }
+      }
       let recent = false;
       try { recent = !!file && fs.statSync(file).mtimeMs >= dayAgo; } catch { /* gone */ }
       // FEAT-126 (3b): record EVERY Done id, regardless of recency, so a reader

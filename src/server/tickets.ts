@@ -135,6 +135,14 @@ export interface TicketSummary {
   rev: string;
   /** True when the INDEX Open row carries 👤. */
   needsYou: boolean;
+  /**
+   * FEAT-215 r13 — the stored state says verified/done, but its proof is a contract pass that
+   * does not count NOW (ORCHARD_CONTRACT_GATING off in this server's env, or the contract amended
+   * since). `workState` above is then the read-time `in_verification`.
+   */
+  contractWithdrawn?: boolean;
+  /** FEAT-215 r13 — the verification entries as the proof rule counts them (suspended passes marked). */
+  countedVerification?: unknown[];
 }
 
 export interface TicketMatch {
@@ -245,9 +253,13 @@ function summarize(file: string, text: string, st: fs.Stats, rows: Map<string, I
   // malformed ticket of EITHER format still summarises (title falls back to the
   // raw first line) because the dashboard must list a half-written ticket rather
   // than hide it.
-  const t = parseTicket(text, { file: base, mode: 'auto', requireEmDash: true }).summary as LegacyTicketRecord;
+  // FEAT-215 r14: `boardDir` lets the chokepoint (parseTicket().summary) check a contract pass
+  // against the ticket's CURRENT contract; work_state / statusRaw / done are the read-time state.
+  const t = parseTicket(text, { file: base, mode: 'auto', requireEmDash: true, boardDir: path.dirname(file) }).summary as LegacyTicketRecord;
   const id = t.id ?? base.replace(/^((?:ARCH|BUG|FEAT|DEPLOY)-\d+).*$/, '$1');
   const status = t.statusRaw;
+  const withdrawn = t.contractWithdrawn === true;
+  const workState = t.work_state;
   const section: 'open' | 'done' = t.done ? 'done' : 'open';
   const row = rows.get(id);
   return {
@@ -258,8 +270,8 @@ function summarize(file: string, text: string, st: fs.Stats, rows: Map<string, I
     // The machine state behind `section`, so a client can render "fixed,
     // awaiting independent verification" without re-reading the prose status.
     // ARCH-004's fixed-set answer, surfaced through the API.
-    workState: t.work_state,
-    verificationState: t.verification_state,
+    workState,
+    verificationState: withdrawn ? 'pending' : t.verification_state,
     statusAmbiguous: t.statusAmbiguous,
     statusMatched: t.statusMatched,
     statusError: t.statusError,
@@ -273,6 +285,7 @@ function summarize(file: string, text: string, st: fs.Stats, rows: Map<string, I
     file,
     rev: revOf(st),
     needsYou: (row?.owner ?? '').includes(NEEDS_YOU),
+    ...(Array.isArray(t.countedVerification) ? { contractWithdrawn: withdrawn, countedVerification: t.countedVerification } : {}),
   };
 }
 

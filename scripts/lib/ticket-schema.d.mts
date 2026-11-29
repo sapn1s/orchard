@@ -137,6 +137,12 @@ export interface LegacyTicketRecord {
   updated: string | null;
   activityEntries: number;
   body: string;
+  /** FEAT-215 r14 (block summaries only): the record's stored work_state; `work_state` above is the read-time one. */
+  storedWorkState?: string | null;
+  /** FEAT-215 r14: true when the stored verified/done stands only on a contract pass that does not count now. */
+  contractWithdrawn?: boolean;
+  /** FEAT-215 r14: verification[] as the proof rule counts it, when a contract pass is suspended; else null. */
+  countedVerification?: unknown[] | null;
 }
 
 export function parseTicket(
@@ -146,6 +152,8 @@ export function parseTicket(
     mode?: 'auto' | 'compat' | 'strict';
     /** Legacy mode: require the board's em-dash H1 (`# <ID> — <title>`). */
     requireEmDash?: boolean;
+    /** FEAT-215 r14: the board dir, so the summary can check a contract pass against the ticket's CURRENT contract. */
+    boardDir?: string | null;
     /** Legacy mode: accept an H1 anywhere in the file, not only on line 1. */
     scanForH1?: boolean;
   },

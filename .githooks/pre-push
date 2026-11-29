@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# orchard-pre-push-leak-gate v2 (ARCH-023)
+# orchard-pre-push-leak-gate v3 (ARCH-023)
 #
 # Runs the leak gate over exactly what this push transmits: for each updated ref,
 # every commit, tree-entry name, blob and tag in <remote tip>..<local tip> (the full
@@ -23,5 +23,5 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 cd "$ROOT"
-# $1 = the remote name: commits already on its tracking refs are published and subtracted.
-exec node "$GATE" --summary --push-range --push-remote="$1"
+# $2 = the push destination (URL): only the tips IT advertises are subtracted (ARCH-023 r10).
+exec node "$GATE" --summary --push-range --push-url="$2"

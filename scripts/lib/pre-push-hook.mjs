@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PRE_PUSH_MARKER = 'orchard-pre-push-leak-gate v2 (ARCH-023)';
+export const PRE_PUSH_MARKER = 'orchard-pre-push-leak-gate v3 (ARCH-023)';
 const ORCHARD_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const ORCHARD_LEAK_GATE = path.join(ORCHARD_ROOT, 'scripts', 'leak-gate.mjs');
 /** The tracked copy for Orchard's own repo (gate resolved relative to the checkout). */
@@ -64,8 +64,8 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 cd "$ROOT"
-# $1 = the remote name: commits already on its tracking refs are published and subtracted.
-exec node "$GATE" --summary --push-range --push-remote="$1"
+# $2 = the push destination (URL): only the tips IT advertises are subtracted (ARCH-023 r10).
+exec node "$GATE" --summary --push-range --push-url="$2"
 `;
 }
 function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }

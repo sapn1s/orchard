@@ -195,7 +195,7 @@ try {
     w(pub.dir, 'src/n.js', 'export const n = 1;\n'); const tip = commitAll(pub.dir, 'clean work');
     const ok = send(pub.dir, 'origin', 'next');
     check('P3c a new branch whose base is published (with an old secret in it) passes; only its 1 new commit is scanned',
-      pushedOld.code === 0 && ok.code === 0 && remoteRef(pub.remote, 'refs/heads/next') === tip && /1 commit\(s\)/.test(`${ok.out}\n${ok.err}`) && /published tip\(s\) of origin subtracted/.test(`${ok.out}\n${ok.err}`), gateOut(ok));
+      pushedOld.code === 0 && ok.code === 0 && remoteRef(pub.remote, 'refs/heads/next') === tip && /1 commit\(s\)/.test(`${ok.out}\n${ok.err}`) && /tip\(s\) advertised by the push destination subtracted/.test(`${ok.out}\n${ok.err}`), gateOut(ok)); // ARCH-023 r10 wording
     gitf(pub.dir, 'checkout', '-q', '-b', 'next2');
     w(pub.dir, 'src/leak.js', `export const k = "${SECRET}";\n`); commitAll(pub.dir, 'one new secret');
     const bad = send(pub.dir, 'origin', 'next2');
@@ -212,7 +212,7 @@ try {
     installPrePushHook(dir);
     const first = send(dir, 'origin', 'main');
     check('P3e first push into an empty remote: the FULL history (4 commits) is scanned and its old secret refuses it',
-      first.code !== 0 && remoteRef(remote, 'refs/heads/main') === null && /4 commit\(s\)/.test(first.err) && /no remote-tracking refs to subtract/.test(first.err), gateOut(first));
+      first.code !== 0 && remoteRef(remote, 'refs/heads/main') === null && /4 commit\(s\)/.test(first.err) && /new on the remote; the destination advertises nothing this repository has/.test(first.err), gateOut(first)); // ARCH-023 r10 wording
   }
 
   console.log('\n── P4 a tag push is scanned');

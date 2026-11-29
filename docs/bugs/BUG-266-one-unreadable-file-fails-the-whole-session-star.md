@@ -11,7 +11,7 @@
   "reported": "2026-10-16",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "open",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -116,6 +116,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "IV mx1f9k5s on the rescoped contract: prune at keep limit guts a snapshot whose tree holds a 0555 dir (rmSync EACCES swallowed), then restore of it drops live files. Probe: identical on origin/main, pre-existing; same class as BUG-318."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "e9ba01e3-4540-4f91-8267-4607791e5b89",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T06:22:05.320Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window",
+      "note": "Committed bytes 537fe81 vs synthetic base 3d55496 (BUG-266+318 files reverted). Verifier ran TMPDIR=/dev/shm verify-snapshots exit 0; adversarial: mixed-depth unreadables + symlink escape, exclusion list changed. Cross-provider owed (openai quota to Dec 2)."
     }
   ],
   "verification_class": "fix",
@@ -180,3 +194,6 @@
 
 ### 2026-11-29 — worker (drain fixing r2)
 - **Verification recorded:** dispatch anthropic run fb2cbf20-146e-4184-a8ab-f5a8bf24653b — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1f9k5s on the rescoped contract: prune at keep limit guts a snapshot whose tree holds a 0555 dir (rmSync EACCES swallowed), then restore of it drops live files. Probe: identical on origin/main, pre-existing; same class as BUG-318.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run e9ba01e3-4540-4f91-8267-4607791e5b89 — VERDICT: HOLDS — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — Committed bytes 537fe81 vs synthetic base 3d55496 (BUG-266+318 files reverted). Verifier ran TMPDIR=/dev/shm verify-snapshots exit 0; adversarial: mixed-depth unreadables + symlink escape, exclusion list changed. Cross-provider owed (openai quota to Dec 2).. Typed entry in the record's verification[]; this line is an echo, not proof.

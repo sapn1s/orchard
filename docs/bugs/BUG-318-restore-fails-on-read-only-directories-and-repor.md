@@ -11,7 +11,7 @@
   "reported": "2026-11-29",
   "reported_by": "agent",
   "owner": "unassigned",
-  "work_state": "open",
+  "work_state": "verified",
   "human_action": "none",
   "updated": "2026-11-29",
   "decision": null,
@@ -25,7 +25,22 @@
   "code_refs": [],
   "related": [],
   "recurrence_evidence": [],
-  "verification": [],
+  "verification": [
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "e9ba01e3-4540-4f91-8267-4607791e5b89",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T06:22:08.574Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window",
+      "note": "Committed bytes 537fe81 vs synthetic base 3d55496 (BUG-266+318 files reverted). Verifier ran TMPDIR=/dev/shm verify-snapshots exit 0; adversarial: mixed-depth unreadables + symlink escape, exclusion list changed. Cross-provider owed (openai quota to Dec 2)."
+    }
+  ],
   "verification_class": "fix",
   "body_slots": {
     "Diagnosis": false,
@@ -57,3 +72,6 @@
 
 ### 2026-11-29 — worker (drain fixing r2)
 - **fix r1: structural cleanup chokepoint:** Fix round 1 in src/server/snapshots.ts: one rmTree() for every tree this module deletes (rmSync; on EACCES/EPERM/ENOTEMPTY, lstat-walk making each real dir u+rwx, symlinks never followed, then retry). remove() first renames the snapshot to a dot-prefixed .trash-<id>-<hex> in the same parent (list() ignores it), so a failed delete can never leave a LISTED gutted snapshot; prune() sweeps .trash-* litter. restore(): moveEntry() lifts u+w on a read-only top-level dir for the cross-parent rename and puts its mode back on whichever side it lands, never throwing after the rename happened (an unrecorded move would escape rollback); cleanup failures on stage/rollback never replace the typed error; a cleanup failure AFTER a completed swap returns the report with cleanupWarning (shown in the HTTP note and the drawer toast) instead of throwing. F2: planCopy X_OK-checks the root too, so a 0644 root is copy-failed. Tests: scripts/verify-snapshots.ts section 4d, 14 checks. Must-FAIL: with HEAD snapshots.ts swapped in, 90 pass / 15 fail (10 of the 14 new + 5 env); fixed: 100 pass / 5 fail, the 5 being the pre-existing /tmp-is-reflink precondition checks (baseline 86/5). Probes r2/t266 (drain dir): HEAD restore EACCES + strays, prune listed=4 gutted=2; fixed: ok/ok strays=0, listed=2 gutted=0. Anti-regressions: verify-snapshots sections 1,3,3b,4,4b,4c,5 all green in the same run. NOT run: section 6 (--live) and 2 (--big); cleanupWarning path untested (needs a non-owned dir in staging). regressed-from: none (pre-existing since the snapshot module, not a prior fix). Bucket: data-loss path, so an independent clean-room verify is required.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run e9ba01e3-4540-4f91-8267-4607791e5b89 — VERDICT: HOLDS — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — Committed bytes 537fe81 vs synthetic base 3d55496 (BUG-266+318 files reverted). Verifier ran TMPDIR=/dev/shm verify-snapshots exit 0; adversarial: mixed-depth unreadables + symlink escape, exclusion list changed. Cross-provider owed (openai quota to Dec 2).. Typed entry in the record's verification[]; this line is an echo, not proof.

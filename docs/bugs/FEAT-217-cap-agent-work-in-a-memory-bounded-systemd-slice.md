@@ -13,7 +13,7 @@
   "owner": "unassigned",
   "work_state": "open",
   "human_action": "none",
-  "updated": "2026-11-28",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -25,7 +25,22 @@
   "code_refs": [],
   "related": [],
   "recurrence_evidence": [],
-  "verification": [],
+  "verification": [
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "428c678b-eadf-4120-bd78-5e2fac5a84ae",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T06:11:16.490Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window",
+      "note": "IV mx1fjj4o on committed bytes. REACHABLE: with CLAUDE_STATION_SURVIVE=0 a direct Claude session escapes agents.slice (spawnProcess set only under survivalEnabled(); agent-bridge/claude-runtime never call agentSpawnArgs). Cross-provider owed."
+    }
+  ],
   "verification_class": "plan+review",
   "body_slots": {
     "Diagnosis": false,
@@ -180,3 +195,6 @@ Agent work runs inside a capped systemd user slice. A runaway agent is throttled
 
 ### 2026-11-29 — worker
 - **parked: never independently verified:** Drain 2026-11-29 finish lane: parked, no independent verdict recorded on any bytes. The code is committed in the drain commits (afdb2e3/d2dd8b9), unverified, so it blocks pushing origin/main..main. Next step: independent-verify --range over the committing commit (the --ticket mode cannot see committed bytes). Not run this round to keep quota (grey 5h near the stop).
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 428c678b-eadf-4120-bd78-5e2fac5a84ae — VERDICT: BROKEN — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — IV mx1fjj4o on committed bytes. REACHABLE: with CLAUDE_STATION_SURVIVE=0 a direct Claude session escapes agents.slice (spawnProcess set only under survivalEnabled(); agent-bridge/claude-runtime never call agentSpawnArgs). Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

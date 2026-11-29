@@ -11,9 +11,9 @@
   "reported": "2026-11-25",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "done",
+  "work_state": "in_verification",
   "human_action": "none",
-  "updated": "2026-11-25",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -153,6 +153,20 @@
       "verify_mode": "mixed-state",
       "same_provider": true,
       "fallback_reason": "same-provider-requested"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "fae87712-67d6-4acb-bbdb-0c272e960a3e",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T06:11:13.764Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window",
+      "note": "IV mx1fjj3f on committed bytes (BUG-314 scoped out). REACHABLE: an agent's WS start with overrides.permissionMode=bypassPermissions gets a SEALED bypass record (session-birth); WS start has no requireUserCaller. Replay after restart: unreachable. Cross-provider owed."
     }
   ],
   "verification_class": "plan+review",
@@ -400,3 +414,6 @@ Scope stays NARROWED to permissionMode. Security invariant unchanged: the push c
 
 ### 2026-11-29 — worker
 - **HOLDS on older bytes, re-verify owed:** Drain 2026-11-29 finish lane: the latest verdict is HOLDS, but on OLDER bytes. Shared files in its candidate changed since (mostly public/app.js, src/server/index.ts and agent-bridge.ts, through other drained tickets). So the HOLDS does not cover HEAD, and the ticket blocks pushing origin/main..main until re-verified with independent-verify --range over the drain commits. Not re-dispatched this round (quota). Own suites not re-run this round.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run fae87712-67d6-4acb-bbdb-0c272e960a3e — VERDICT: BROKEN — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — IV mx1fjj3f on committed bytes (BUG-314 scoped out). REACHABLE: an agent's WS start with overrides.permissionMode=bypassPermissions gets a SEALED bypass record (session-birth); WS start has no requireUserCaller. Replay after restart: unreachable. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

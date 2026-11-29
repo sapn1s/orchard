@@ -3962,3 +3962,31 @@ UNREACHABLE. Round 27's two edits behave as specified and compose with the bound
 
 ### 2026-11-29 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic run 4c05ba93-fea0-4476-be95-18e139b5bca0 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1feyxy --range synthetic-base..e7dfba4 (committed bytes). 4 REACHABLE: re-declared REQ id binds the stale answer (cross-restart and same station); identical re-observed answer flips seen to unread; answer for undeclared id pre-answers a later question. Cross-provider owed.. Typed entry in verification-ledger.json; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 258d686c-0367-4c65-9ab1-1739381b9cd3 — VERDICT: BROKEN — mixed-state candidate 164ac470f95a — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in verification-ledger.json; this line is an echo, not proof.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 4977d7a7-5e97-4da5-a2a0-6d9ad5967838 — VERDICT: BROKEN — mixed-state candidate 45c1f7cdd83a — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen). Typed entry in verification-ledger.json; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain finish-10, r28) — TWO-BREAK STOP, code NOT landed
+- **Scope:** the 4 REACHABLE findings of IV run 4c05ba93: a stale answer binds to a re-declared or reused id (two findings); an identical answer flips seen to unread; a stray answer pre-answers a later question.
+- **r28 round 1:**
+  - Change (requests.ts): `declaredAt` on questions; a `bindAnswers` chokepoint on the GET requests route; no updatedAt bump on an identical answer; questions stored before answers.
+  - Suite `verify-feat-126-r28-answer-binding.mjs` (store, restart by re-import, client join, real HTTP route): 13/13. Must-FAIL on HEAD: 6 fail.
+  - IV mx2adlmj, run 258d686c: **BROKEN**. An identical answer re-observed in a RESUMED station (new physical record) still flips seen.
+- **r28 round 2:**
+  - Change: the route feeds every physical answer record. A run of identical answers is served with its first updatedAt, and a `revised` marker stops the run.
+  - Suite 16/16. Must-FAIL on HEAD: 9 fail.
+  - Anti-regressions requests-store / questions-view / r12 / r13 / r25 / r26 all exit 0. requests-store needed its key allowlist updated to include `declaredAt`.
+  - verify-feat-126-e2e fails "no start ack" — **pre-existing**, identical on a HEAD export.
+  - IV mx2ak4xk, run 4977d7a7: **BROKEN**, 4 REACHABLE findings:
+    1. Answer-then-redeclare in ONE turn binds the old answer, because the store order ignores block order.
+    2. Flip-back across a resume (A→C→A) binds the pre-restart answer, because declaredOf takes the earliest same-title record.
+    3. Two live stations of one conversation: a station-1 answer binds to the station-2 re-declaration.
+    4. A changed body with the same summary and first sentence is treated as identical and stays seen. **This is a regression vs HEAD.**
+- **The property that broke (do not patch again):**
+  - Timestamps cannot tell which declaration an answer answers, so binding by time keeps breaking.
+  - The fix needs a STRUCTURAL binding: the answer must carry or derive the declaration it answers, for example a per-question declaration revision captured in block order, in the SAME station, at observation time. "Identical answer" must also be defined over the full answer, not summary + first sentence.
+  - That is a design decision for the orchestrator.
+- **Parked:** the round-2 diff is at `~/.local/state/claude-station/drain-2026-11-29/feat-126-r28-broken.patch`, and the suite is next to it. The tree is restored, because finding 4 regresses HEAD. FEAT-126 stays BROKEN and keeps afdb2e3/d2dd8b9 unpushable.

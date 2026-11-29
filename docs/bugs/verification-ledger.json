@@ -1603,6 +1603,38 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "IV mx1feyxy --range synthetic-base..e7dfba4 (committed bytes). 4 REACHABLE: re-declared REQ id binds the stale answer (cross-restart and same station); identical re-observed answer flips seen to unread; answer for undeclared id pre-answers a later question. Cross-provider owed."
+    },
+    {
+      "id": "FEAT-126",
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "258d686c-0367-4c65-9ab1-1739381b9cd3",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:24:46.823Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "164ac470f95aaf2842d4e11be44e5fc4a27982f1de62af39fe5c24f12f4d412d",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
+    },
+    {
+      "id": "FEAT-126",
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "4977d7a7-5e97-4da5-a2a0-6d9ad5967838",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T20:31:39.643Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "candidate": "45c1f7cdd83a883236adb9b8a577c20036e0b6b6a472009b2512da0d1604ea3c",
+      "verify_mode": "mixed-state",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested"
     }
   ]
 }

@@ -1,0 +1,32 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "BUG-297",
+  "enrolled_at": "2026-11-29T21:02:12.780Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "BUG-297",
+    "origin": "user",
+    "user_words": [
+      "so my intention was to give project a mounted hdd to store its files",
+      "needs imediate hotfix if its complex, otherwise implement proper fixing"
+    ],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "A project given a writable mount holding thousands of git repos no longer makes the dashboard show server unreachable or stalls the server, and the mount stays writable.",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "careless-agent",
+    "source": {
+      "session": "2f43b044-ec03-4df1-a1c1-6df82e6fac84",
+      "message": "80655f5f-f025-42fe-a47f-637076c394d4",
+      "words": "checked"
+    },
+    "declared_by": "orchestrator",
+    "declared_at": "2026-11-29T21:02:12.780Z",
+    "hash": "e1517dd1ba762733bf31a301fee08038eb5675cdfb2ac6f0e4cf09f13c635235"
+  },
+  "history": [],
+  "seal": "7d10d155b59165e8cfcee3533874dea5b51a1cf49b84e567b2f947127a4d50ec"
+}

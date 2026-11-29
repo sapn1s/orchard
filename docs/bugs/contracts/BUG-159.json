@@ -1,0 +1,29 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "BUG-159",
+  "enrolled_at": "2026-11-29T21:02:11.799Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "BUG-159",
+    "origin": "agent",
+    "user_words": [],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "A message the user types while a background lane is running reaches the assistant at the next turn boundary instead of hours later, and a session whose main turn is not in flight does not show the main turn as running.",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "careless-agent",
+    "source": {
+      "session": "6c9de2c9-b1d8-44c7-9bcc-8ba5a6934ed0",
+      "message": null,
+      "words": "not-applicable"
+    },
+    "declared_by": "orchestrator",
+    "declared_at": "2026-11-29T21:02:11.799Z",
+    "hash": "1d6ce7bc3c71428822083539c2184965637e182838032989dba072e09463bf30"
+  },
+  "history": [],
+  "seal": "a97e38876498896baa1341c15c7245ad506ae08666e9f7e4b72d849d8a74f46b"
+}

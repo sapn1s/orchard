@@ -1,0 +1,32 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "FEAT-211",
+  "enrolled_at": "2026-11-29T21:02:13.797Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "FEAT-211",
+    "origin": "user",
+    "user_words": [
+      "most oftne im trying to find  session by a word i used within session, but when llms use this word all the time it becomes unfidbale so need to filter",
+      "i want ability like discord wher ei could enter like \"from:\" or smtn and pick either filte rmsgs by me or ai"
+    ],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "In the session search box the user can enter from: and pick me or ai, and a word they typed themselves is then found without the assistant's repeated uses of that word burying the session.",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "careless-agent",
+    "source": {
+      "session": "684cc6d9-632f-4548-a89f-01636a8b7803",
+      "message": "96565ceb-042a-4d00-a245-b0df8fe9a536",
+      "words": "checked"
+    },
+    "declared_by": "orchestrator",
+    "declared_at": "2026-11-29T21:02:13.797Z",
+    "hash": "3427ad3731900c821c323697270a55776778abbbed84488d902dff88e63f5683"
+  },
+  "history": [],
+  "seal": "b7128d2d907c95565e919871b4f057825454c1836679039142e9d11351e0cbb4"
+}

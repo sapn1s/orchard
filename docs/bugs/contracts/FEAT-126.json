@@ -1,0 +1,32 @@
+{
+  "schema": "orchard-closure-contract-file/1",
+  "ticket": "FEAT-126",
+  "enrolled_at": "2026-11-29T21:02:10.880Z",
+  "current": {
+    "schema": "orchard-closure-contract/1",
+    "ticket": "FEAT-126",
+    "origin": "user",
+    "user_words": [
+      "i have no idea where we are , what happened for eveyr rwuqest etc",
+      "causing me to not be in sync of whats actual;ly happening , whats the current state"
+    ],
+    "acceptance": [
+      {
+        "id": "C1",
+        "text": "At any moment the user can see, for each thing they asked for, what has happened to it and its current state, without reading back through the chat; no lanes running is never shown as everything done.",
+        "source": "derived"
+      }
+    ],
+    "threat_model": "careless-agent",
+    "source": {
+      "session": "a95ee697-7c90-4dd9-9f58-74b4b1b90f8e",
+      "message": "0dc2bd0a-8f24-497a-af77-14c3f31b11c6",
+      "words": "checked"
+    },
+    "declared_by": "orchestrator",
+    "declared_at": "2026-11-29T21:02:10.880Z",
+    "hash": "bad13ff6f80bf07f2fbc1dfb7a732d37a9e850c9c644faa15726890a472902c8"
+  },
+  "history": [],
+  "seal": "2993ddca1bba55c8d17fae3372af5679e5e0f78df51041dfd2f0e5d388cb718c"
+}

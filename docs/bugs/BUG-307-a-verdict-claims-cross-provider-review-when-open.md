@@ -5,7 +5,7 @@
   "title": "A verdict claims cross-provider review when OpenAI quota is spent",
   "summary": "When the OpenAI quota runs out, independent verification silently falls back to Claude reviewing Claude. The quota exhaustion is not shown, and the verdict does not say the cross-provider decorrelation it implies never happened, so a same-provider check is read as an independent one.",
   "impact_if_we_wait": "A verdict is trusted as cross-provider independent when it was Claude checking Claude, a false proof the whole independent-verify step exists to prevent. The reader never learns the quota was spent or that the decorrelation was lost, so a correlated failure passes as verified.",
-  "current_need": "Design review: the same-provider mark must not depend on typed flags; derive it from the run record. r3 tightening committed, not re-verified. Cross-provider verify owed.",
+  "current_need": "Orchestrator: r4 redesign budget spent; IV BROKEN on 2 reachable (suite needs live board; torn reach line silently skipped). Decide: accept/test-only fix, or authorise a round.",
   "severity": "high",
   "area": "independent verify / verdict provenance",
   "reported": "2026-11-22",
@@ -47,6 +47,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "r2 BROKEN: lower-case --id bypassed run-record check; r2 correcting re-record allowed provider swap/duplicate and left unmarked entry. r3 removes the allowance, normalises id, refuses --same-provider vs cross-provider record; 31/0; not re-verified (two-break)."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "7123c110-6071-4ea5-99d4-a99a26918a45",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T06:41:09.196Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "openai-quota-window",
+      "note": "r4 redesign, range b3fa99d..57a4e50. REACHABLE: (1) verify-bug-307 copies live docs/bugs, fails in a clean checkout; (2) torn reach-log line for the run is skipped silently, entry stored unknown not refused. 4 UNREACHABLE (crafted). Review budget spent."
     }
   ],
   "verification_class": "fix",
@@ -92,3 +106,9 @@
 
 ### 2026-11-29 — worker (drain r2)
 - **r4 build (the redesign):** Classifier decorrelation(entry)/decorrelationLabel in public/lib/ticket-record.js (re-exported by scripts/lib/verification-source.mjs): same_provider false -> cross-provider, true -> SAME-PROVIDER, absent/null -> 'provenance unknown'. board-tool verified: reach-log read error -> refusal reach-log-unreadable; record matched by run_id alone (ticket ignored); conflicting records -> run-record-conflict; stores same_provider always (false only from a record saying false; true from record or --same-provider; else null); echo always states the label. Renderers: board-status verificationLines and the UI Proof slot print the label (.tvr-decor, warn colour for SAME-PROVIDER, muted italic for unknown). Suite verify-bug-307.mjs: 43/0 fixed; 28 pass/15 fail against the HEAD (r3) scripts copy (must-FAIL: all 15 are the new/changed checks). Visual: real 527-ticket board copied to a scratch server (synthetic: +1 cross-provider, +1 legacy unknown entry on BUG-266 copy), Brave headless light/dark/420px: labels render, no overlap. Anti-regressions: feat-215 104/0, feat-208 48/0, ticket-schema 64/0, feat-191-land 244/0, mixed-state-verify (confined) 32/0; bug-119 3F, feat-166 x2 5F each, migrate-tickets 9F, bug-225 timeout: all identical on HEAD (pre-existing). Existing unmarked entries now read 'provenance unknown' until re-recorded (honest reading).
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 7123c110-6071-4ea5-99d4-a99a26918a45 — VERDICT: BROKEN — SAME-PROVIDER (fallback: openai-quota-window; cross-provider decorrelation did not happen) — r4 redesign, range b3fa99d..57a4e50. REACHABLE: (1) verify-bug-307 copies live docs/bugs, fails in a clean checkout; (2) torn reach-log line for the run is skipped silently, entry stored unknown not refused. 4 UNREACHABLE (crafted). Review budget spent.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain r2)
+- **r4 IV BROKEN — redesign budget spent, parked:** IV mx1gws09-caaaec44 (anthropic run 7123c110, same-provider fallback openai-quota-window; cross-provider owed) on range b3fa99d (synthetic: HEAD minus r2-r4 code hunks)..57a4e50. Classifier, refusals, conflict detection and labels otherwise held (adversarial ok 1-3, 7). REACHABLE: (1) scripts/verify-bug-307.mjs cpSyncs the live docs/bugs board, so the 43/0 is not reproducible in a clean checkout (suite must build its own scratch board). (2) readReachLog counts a torn/unparseable line in 'skipped' and verbVerified ignores that count: a run whose own (torn) record said same_provider:true is stored null/'provenance unknown' instead of refused. Note (2) under-claims (never claims cross-provider), so the core property 'never CLAIM cross-provider' held; the contract item 'unreadable log = refusal' did not. UNREACHABLE (crafted records/flags): label truncated by a 130-char --model at oneLine 200; conflict detection ignores shape-invalid sibling records; provider:null record skips the provider-mismatch check; --note text can echo label wording. Design-review budget (1 build + 1 verify, non-renewable) is SPENT: no further round in this lane. Orchestrator decision needed: accept residual (2) and fix the suite as a test-only change, or authorise one more round. Not pushable: 57a4e50 sits after 433c323 anyway.

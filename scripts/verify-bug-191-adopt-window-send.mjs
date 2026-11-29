@@ -237,6 +237,8 @@ function decliningBrokerScript(w) {
   const dir = path.join(w.base, 'declining-host');
   fs.mkdirSync(dir, { recursive: true });
   for (const f of ['session-host.mjs', 'request-floor.mjs', 'path-env.mjs']) fs.copyFileSync(path.join(TREE, 'src', 'server', f), path.join(dir, f));
+  // BUG-159 r8: the broker imports its turn owner too (absent on older trees).
+  if (fs.existsSync(path.join(TREE, 'src', 'server', 'turn-state.mjs'))) fs.copyFileSync(path.join(TREE, 'src', 'server', 'turn-state.mjs'), path.join(dir, 'turn-state.mjs'));
   const p = path.join(dir, 'session-host.mjs');
   const s = fs.readFileSync(p, 'utf8');
   const anchor = 'else { reclaim(); reply = { ok: true }; }';

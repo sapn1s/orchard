@@ -152,7 +152,10 @@ T('observeAssistantText upserts every declared request for the session', () => {
 T('the stored record holds NO status field — the anti-staleness keystone', () => {
   const [rec] = requests.listForSession(SID);
   const keys = Object.keys(rec).sort();
-  assert.deepEqual(keys, ['createdAt', 'id', 'projectId', 'source', 'stationSessionId', 'tickets', 'title', 'updatedAt']);
+  // FEAT-126 r25 (item 3): `seq` is the process-monotonic WRITE-ORDER stamp that breaks
+  // a same-millisecond updatedAt tie. It is insertion order, not a cached STATUS (it
+  // never goes stale against the board), so the anti-staleness keystone still holds.
+  assert.deepEqual(keys, ['createdAt', 'id', 'kind', 'projectId', 'sdkSessionId', 'seq', 'source', 'stationSessionId', 'tickets', 'title', 'updatedAt']);
   for (const forbidden of ['status', 'exec', 'execution', 'completion', 'verified', 'done', 'running', 'state']) {
     assert.ok(!(forbidden in rec), `a request record must never cache a "${forbidden}" status`);
   }
@@ -311,46 +314,85 @@ T('a request with no tickets degrades to "no tickets yet", not an error', () => 
   assert.equal(view.completionLabel(r.completion), 'no tickets yet');
 });
 
-/* ─── FEAT-126 finding 3b — a ticket Done >24h ago reads `done`, NOT `missing`,
-      proven against the REAL board (this repo's docs/bugs/), with the must-FAIL
-      anchored to the fixed PRE-FIX payload shape (a board with no `doneIds`). ─── */
+/* ─── FEAT-126 finding 3b — a ticket Done >24h ago reads `done`, NOT `missing`.
+      HERMETIC (r8): the earlier version read this repo's REAL docs/bugs/ board,
+      which the clean-room verifier (run d0a984fc, 2026-10-11) could not reproduce
+      — the exported tree had no Done>24h ticket, so `older.length > 0` failed
+      loudly and 3b went untested there. We now SYNTHESIZE a temp board (a Done>24h
+      ticket whose file mtime is set 48h back, plus a Done-today ticket) and drive
+      the REAL readBoard over it, so the finding is exercised ANYWHERE while the
+      must-FAIL stays anchored to the fixed PRE-FIX payload shape (no `doneIds`).
+      SYNTHETIC by design — stated here per the WA testing rule. ─── */
 
-T('FINDING 3b (server half): readBoard exposes EVERY Done id — doneIds ⊇ doneToday, against the real docs/bugs/ board', () => {
-  const real = board.readBoard(ROOT);
-  assert.ok(real.hasBoard, 'the real docs/bugs/ board must load');
-  assert.ok(Array.isArray(real.doneIds), 'readBoard must populate board.doneIds');
-  const doneTodayIds = new Set(real.doneToday.map((x) => x.id));
-  for (const id of doneTodayIds) assert.ok(real.doneIds.includes(id), `doneToday ${id} must also be in doneIds`);
-  const older = real.doneIds.filter((id) => !doneTodayIds.has(id));
-  // The whole point of 3b: there ARE Done tickets older than 24h (not in doneToday).
-  // If the real board ever had none, the finding would be untestable here — fail loudly.
-  assert.ok(older.length > 0, 'the real board must carry Done tickets older than 24h for this finding to be exercised');
+function makeHermeticDoneBoard() {
+  // readBoard(hostPath) appends docs/bugs/, so the synthesized board lives there.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'feat126-3b-'));
+  const dir = path.join(root, 'docs', 'bugs');
+  fs.mkdirSync(dir, { recursive: true });
+  const OLD = 'BUG-9001'; // Done, verified >24h ago (file mtime 48h back) → doneIds only
+  const NEW = 'BUG-9002'; // Done today (fresh file)                      → doneToday + doneIds
+  fs.writeFileSync(path.join(dir, 'INDEX.md'),
+    `# Board\n\n## Open\n\n| ID | Title | Owner | Status | Sev |\n|----|-------|-------|--------|-----|\n\n` +
+    `## Done\n\n| ID | Title | Commit |\n|----|-------|--------|\n` +
+    `| ${OLD} | verified long ago | aaa111 |\n| ${NEW} | verified today | bbb222 |\n`);
+  // Both tickets exist as files (the realistic 3b case: the ticket is real, just old).
+  fs.writeFileSync(path.join(dir, `${OLD}-old.md`), `# ${OLD} — verified long ago\n\n- **Status:** VERIFIED\n`);
+  fs.writeFileSync(path.join(dir, `${NEW}-new.md`), `# ${NEW} — verified today\n\n- **Status:** VERIFIED\n`);
+  // Age the OLD ticket's file 48h back so readBoard's 24h gate drops it from doneToday
+  // (it stays in doneIds) — exactly the state that used to read `missing`.
+  const back = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(path.join(dir, `${OLD}-old.md`), back, back);
+  // readBoard wants the HOST ROOT (it appends docs/bugs/ itself), not the bugs dir.
+  return { root, dir, OLD, NEW };
+}
+
+T('FINDING 3b (server half): readBoard exposes EVERY Done id — doneIds ⊇ doneToday (hermetic synthesized board)', () => {
+  const { root, dir, OLD, NEW } = makeHermeticDoneBoard();
+  try {
+    const b = board.readBoard(root);
+    assert.ok(b.hasBoard, 'the synthesized board must load');
+    assert.ok(Array.isArray(b.doneIds), 'readBoard must populate board.doneIds');
+    const doneTodayIds = new Set(b.doneToday.map((x) => x.id));
+    for (const id of doneTodayIds) assert.ok(b.doneIds.includes(id), `doneToday ${id} must also be in doneIds`);
+    assert.ok(doneTodayIds.has(NEW), 'the fresh Done ticket is in doneToday');
+    assert.ok(!doneTodayIds.has(OLD), 'the 48h-old Done ticket is NOT in doneToday (24h gate)');
+    assert.ok(b.doneIds.includes(OLD), 'the 48h-old Done ticket IS in doneIds (every age)');
+    const older = b.doneIds.filter((id) => !doneTodayIds.has(id));
+    assert.ok(older.includes(OLD), 'the synthesized board carries a Done ticket older than 24h');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
-T('FINDING 3b (join): a real Done>24h ticket reads `done` WITH doneIds and `missing` WITHOUT it (must-FAIL on the pre-fix payload)', () => {
-  const real = board.readBoard(ROOT);
-  const doneTodayIds = new Set(real.doneToday.map((x) => x.id));
-  const target = real.doneIds.filter((id) => !doneTodayIds.has(id))[0]; // genuinely Done >24h ago
-  assert.ok(target, 'need a real Done>24h ticket to exercise 3b');
+T('FINDING 3b (join): a Done>24h ticket reads `done` WITH doneIds and `missing` WITHOUT it (must-FAIL on the pre-fix payload)', () => {
+  const { root, dir, OLD } = makeHermeticDoneBoard();
+  try {
+    const b = board.readBoard(root);
+    const doneTodayIds = new Set(b.doneToday.map((x) => x.id));
+    const target = OLD; // genuinely Done >24h ago (in doneIds, not doneToday)
+    assert.ok(!doneTodayIds.has(target) && b.doneIds.includes(target), 'need a real Done>24h ticket to exercise 3b');
 
-  // WITH the fix (the real payload now carries doneIds): the ticket indexes as done.
-  const idx = view.indexBoardTickets(real);
-  assert.equal(idx.get(target)?.state, 'done', `real Done>24h ticket ${target} must index as done`);
-  const [row] = view.joinRequests([{ id: 'REQ-3b', title: 'landed', tickets: [target] }], { board: real, snap: null });
-  assert.equal(row.completion.kind, 'done');
-  assert.equal(row.ticketStates[0].state, 'done');
+    // WITH the fix (the payload carries doneIds): the ticket indexes as done.
+    const idx = view.indexBoardTickets(b);
+    assert.equal(idx.get(target)?.state, 'done', `Done>24h ticket ${target} must index as done`);
+    const [row] = view.joinRequests([{ id: 'REQ-3b', title: 'landed', tickets: [target] }], { board: b, snap: null });
+    assert.equal(row.completion.kind, 'done');
+    assert.equal(row.ticketStates[0].state, 'done');
 
-  // MUST-FAIL baseline: the PRE-FIX board payload carried NO doneIds. Synthesize that
-  // exact shape directly by dropping the field — a fixed baseline, not a moving ref.
-  // The same ticket then falls into no list and reads `missing`, exactly the bug.
-  const preFix = { ...real };
-  delete preFix.doneIds;
-  const preIdx = view.indexBoardTickets(preFix);
-  assert.ok(!preIdx.has(target), `pre-fix (no doneIds) must NOT index ${target} — this is what made the test non-vacuous`);
-  const [preRow] = view.joinRequests([{ id: 'REQ-3b', title: 'pre', tickets: [target] }], { board: preFix, snap: null });
-  assert.notEqual(preRow.completion.kind, 'done');
-  assert.equal(preRow.completion.missing, 1);
-  assert.equal(preRow.ticketStates[0].state, 'missing');
+    // MUST-FAIL baseline: the PRE-FIX board payload carried NO doneIds. Synthesize that
+    // exact shape directly by dropping the field — a fixed baseline, not a moving ref.
+    // The same ticket then falls into no list and reads `missing`, exactly the bug.
+    const preFix = { ...b };
+    delete preFix.doneIds;
+    const preIdx = view.indexBoardTickets(preFix);
+    assert.ok(!preIdx.has(target), `pre-fix (no doneIds) must NOT index ${target} — this is what made the test non-vacuous`);
+    const [preRow] = view.joinRequests([{ id: 'REQ-3b', title: 'pre', tickets: [target] }], { board: preFix, snap: null });
+    assert.notEqual(preRow.completion.kind, 'done');
+    assert.equal(preRow.completion.missing, 1);
+    assert.equal(preRow.ticketStates[0].state, 'missing');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /* ─────────────────────────── 5. PARTIAL / TRUNCATED read tolerance ────────── */
@@ -635,6 +677,308 @@ T('FINDING 5 (unconfirmed motion): with no snapshot, a 🤖 ticket reads idle, n
   const board = boardWith({ inflight: ['FEAT-126'] });
   const [r] = view.joinRequests([{ id: 'REQ-7', title: 'seven', tickets: ['FEAT-126'] }], { board, snap: null });
   assert.equal(r.exec.state, 'idle');
+});
+
+/* ───────────── Part 1 (round-9): a binding SURVIVES a server restart ─────────
+ *
+ * The data-loss bug: the per-session store file is keyed by the EPHEMERAL station
+ * id. A restart mints a new station id for the resumed conversation, so a binding
+ * filed before the restart was unreachable — the endpoint had only the new station
+ * id and the DURABLE sdkSessionId, neither of which named the old file. Fix:
+ * record sdkSessionId on each record and resolve lookups by it (requests.listForIds),
+ * exactly as outcomes.ts matches stationSessionId||sdkSessionId. These tests drive
+ * the REAL store against a scratch CLAUDE_STATION_DATA. The "restart" is simulated
+ * by minting a NEW station id for the SAME sdkSessionId — the real resume effect.
+ */
+const SDK = 'c23e1c78-08ac-4b0c-9ff6-0dd4384f9ce5'; // a durable sdk id (real-shaped)
+
+T('RESTART SURVIVAL: a binding declared pre-restart is reachable via the durable sdk id', () => {
+  const pre = 'cs-mwraken5-e';   // station id before the restart
+  requests.observeAssistantText(pre, 'claude-station',
+    '```orchard-request\n{ "id": "REQ-1", "title": "See my questions and tasks", "source": "some uix way", "tickets": ["FEAT-126"] }\n```',
+    SDK);
+  // After restart: a NEW station id, same durable sdk. The endpoint resolves
+  // ids = [queryId, liveStation.id, liveStation.sdkSessionId].
+  const post = 'cs-brandnew-9';
+  const got = requests.listForIds([post, post, SDK]);
+  assert.equal(got.length, 1, 'REQ-1 must be reachable after the station id churns');
+  assert.equal(got[0].id, 'REQ-1');
+  assert.equal(got[0].sdkSessionId, SDK);
+});
+
+T('MUST-FAIL vs pre-fix keying: WITHOUT the recorded durable id the binding is orphaned', () => {
+  // Synthesized PRE-FIX variant (not HEAD): a legacy record carries NO
+  // sdkSessionId and the lookup can only match the (now-defunct) station id.
+  const legacyStation = 'cs-legacy-xx';
+  const file = path.join(scratch, 'requests', `${encodeURIComponent(legacyStation)}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify([{
+    id: 'REQ-9', stationSessionId: legacyStation, projectId: 'claude-station',
+    title: 'legacy', source: null, tickets: ['FEAT-126'],
+    createdAt: '2026-11-22T03:44:31.576Z', updatedAt: '2026-11-22T03:44:31.576Z',
+  }], null, 2));
+  // The resumed session queries by its new station id + a durable sdk that was
+  // never recorded on the legacy row. Pre-fix keying (no durable id on the
+  // record) CANNOT reach it — the honest legacy gap. (A unique sdk id here so the
+  // shared-scratch scan cannot match any other test's durable record.)
+  assert.equal(requests.listForIds(['cs-new-after-legacy', 'sdk-legacy-unreachable-xyz']).length, 0,
+    'a legacy record with no durable id stays orphaned — reproduces the data-loss');
+  // And the legacy file is still readable (never corrupted by the optional field).
+  assert.equal(requests.listForSession(legacyStation).length, 1);
+});
+
+T('a durable record back-fills its sdk id on re-emit, then survives restart', () => {
+  const st1 = 'cs-fill-1';
+  // First emit before the sdk id is known (older path / race): no durable id.
+  requests.observeAssistantText(st1, 'p',
+    '```orchard-request\n{ "id": "REQ-5", "title": "fill me", "tickets": [] }\n```', null);
+  assert.equal(requests.listForSession(st1)[0].sdkSessionId, null);
+  // Re-emit in the SAME session once the sdk id is known → stamped in place.
+  const SDK2 = 'aa11bb22-0000-0000-0000-000000000000';
+  requests.observeAssistantText(st1, 'p',
+    '```orchard-request\n{ "id": "REQ-5", "title": "fill me", "tickets": [] }\n```', SDK2);
+  assert.equal(requests.listForSession(st1)[0].sdkSessionId, SDK2);
+  assert.equal(requests.listForIds(['cs-other', SDK2]).length, 1, 'now restart-reachable');
+});
+
+T('restart RE-DECLARE does not double the row (de-dupe by request id, newest wins)', () => {
+  const SDK3 = 'bb22cc33-0000-0000-0000-000000000000';
+  requests.observeAssistantText('cs-before', 'p',
+    '```orchard-request\n{ "id": "REQ-3", "title": "old title", "tickets": [] }\n```', SDK3);
+  // After restart the same request is re-emitted under a new station id.
+  requests.observeAssistantText('cs-after', 'p',
+    '```orchard-request\n{ "id": "REQ-3", "title": "new title", "tickets": [] }\n```', SDK3);
+  const got = requests.listForIds(['cs-after', SDK3]);
+  assert.equal(got.length, 1, 'REQ-3 must appear once, not twice');
+  assert.equal(got[0].title, 'new title', 'newest wins');
+});
+
+T('the durable scan does not leak another conversation\'s bindings', () => {
+  requests.observeAssistantText('cs-mine', 'p',
+    '```orchard-request\n{ "id": "REQ-11", "title": "mine", "tickets": [] }\n```', 'sdk-mine');
+  requests.observeAssistantText('cs-theirs', 'p',
+    '```orchard-request\n{ "id": "REQ-12", "title": "theirs", "tickets": [] }\n```', 'sdk-theirs');
+  const got = requests.listForIds(['cs-x', 'sdk-mine']);
+  assert.deepEqual(got.map((r) => r.id), ['REQ-11']);
+});
+
+T('PARTIAL/TRUNCATED read of a durable-id record: clean or empty at every offset, never a throw', () => {
+  const st = 'cs-torn-r9';
+  // A UNIQUE sdk id so this is a genuinely INDEPENDENT session: the shared SDK
+  // constant is also written (under cs-mwraken5-e) by the RESTART-SURVIVAL test
+  // above with the SAME REQ-1, and round-12's cross-station durable upsert would
+  // (correctly) treat two files sharing one sdk id + REQ id as ONE conversation
+  // and consolidate them — so a shared SDK here would route this write into that
+  // other file and cs-torn-r9.json would never exist. Same precaution the
+  // round-9 legacy-gap test documents at its own `sdk-legacy-unreachable-xyz`.
+  const TORN_SDK = 'ee55ff66-0000-0000-0000-000000000000';
+  requests.observeAssistantText(st, 'claude-station',
+    '```orchard-request\n{ "id": "REQ-1", "title": "durable", "source": "q", "tickets": ["FEAT-126"] }\n```',
+    TORN_SDK);
+  const file = path.join(scratch, 'requests', `${encodeURIComponent(st)}.json`);
+  const full = fs.readFileSync(file);
+  for (let cut = 0; cut <= full.length; cut++) {
+    fs.writeFileSync(file, full.subarray(0, cut));
+    let out;
+    assert.doesNotThrow(() => { out = requests.listForIds([st, TORN_SDK]); }, `offset ${cut} threw`);
+    // Either the whole intact record (only at the full length) or empty — never a
+    // half-parsed wrong value. listForIds skips a torn file in the scan.
+    if (out.length) {
+      assert.equal(out.length, 1);
+      assert.equal(out[0].id, 'REQ-1');
+      assert.equal(out[0].sdkSessionId, TORN_SDK);
+    }
+  }
+});
+
+/* ───────────── Part 2 (round-9): the Questions half — kind + answer binding ──── */
+
+T('kind defaults to task; "question" selects a question; unknown → task', () => {
+  const [task] = requests.parseRequestsFromText('```orchard-request\n{ "id": "REQ-20", "title": "t" }\n```');
+  assert.equal(task.kind, 'task');
+  const [q] = requests.parseRequestsFromText('```orchard-request\n{ "id": "REQ-21", "title": "q?", "kind": "question" }\n```');
+  assert.equal(q.kind, 'question');
+  const [u] = requests.parseRequestsFromText('```orchard-request\n{ "id": "REQ-22", "title": "t", "kind": "zqx" }\n```');
+  assert.equal(u.kind, 'task');
+});
+
+T('a stored question carries kind:"question"; a legacy record (no kind) reads as task', () => {
+  requests.observeAssistantText('cs-q', 'p',
+    '```orchard-request\n{ "id": "REQ-30", "title": "Toll-free vs local?", "kind": "question", "source": "q" }\n```', 'sdk-q');
+  assert.equal(requests.listForSession('cs-q')[0].kind, 'question');
+  // Legacy record written directly without a kind field → normalized to task on read.
+  const f = path.join(scratch, 'requests', `${encodeURIComponent('cs-legacy-k')}.json`);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify([{ id: 'REQ-31', stationSessionId: 'cs-legacy-k', projectId: 'p', title: 'old', source: null, tickets: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }]));
+  assert.equal(requests.listForSession('cs-legacy-k')[0].kind, 'task');
+});
+
+// FEAT-126 round-11 (b) REDESIGN: the answer binding is a JSON header on the
+// orchard-answer fence info line `{ "req":"REQ-N", "summary":"…" }`, parsed by
+// JSON.parse — NOT free-text `req=/summary=` attributes (prose with a delimiter the
+// agent won't reliably escape). A quote/apostrophe/literal "req=" inside a value is
+// opaque; an unparseable header binds NOTHING.
+T('an orchard-answer with a JSON binding header binds an answer; no header binds nothing', () => {
+  const bound = requests.parseAnswersFromText('````orchard-answer {"req":"REQ-30","summary":"Local — toll-free needs A2P"}\nLocal. Toll-free requires A2P vetting first.\n````');
+  assert.equal(bound.length, 1);
+  assert.equal(bound[0].reqId, 'REQ-30');
+  assert.equal(bound[0].summary, 'Local — toll-free needs A2P');
+  const plain = requests.parseAnswersFromText('````orchard-answer\nJust a deliverable, no binding.\n````');
+  assert.equal(plain.length, 0);
+});
+
+T('summary falls back to the answer body first sentence when the header has no summary', () => {
+  const [a] = requests.parseAnswersFromText('````orchard-answer {"req":"REQ-40"}\nLocal numbers are faster to approve. More detail follows.\n````');
+  assert.equal(a.summary, 'Local numbers are faster to approve.');
+});
+
+T('an unparseable JSON header binds nothing (a gap, never a guess)', () => {
+  const none = requests.parseAnswersFromText('````orchard-answer {"req":"REQ-41", not json}\nbody.\n````');
+  assert.equal(none.length, 0);
+});
+
+T('answer binding: a QUOTED orchard-answer inside a fence binds nothing (fence-inert)', () => {
+  const none = requests.parseAnswersFromText('```markdown\n````orchard-answer {"req":"REQ-50","summary":"x"}\nbody\n````\n```');
+  assert.equal(none.length, 0);
+});
+
+// round-9 b2 / round-11 (b): an answer is a CORRECTION, not a competing identity claim —
+// two answers to one question in one turn are LATEST-WINS (spec §3), deliberately
+// unlike parseRequestsFromText's conflict→gap.
+T('(b2) two differing orchard-answer for one req in one turn → the LATER summary binds (latest-wins)', () => {
+  const got = requests.parseAnswersFromText(
+    '````orchard-answer {"req":"REQ-60","summary":"one"}\na\n````\n````orchard-answer {"req":"REQ-60","summary":"two"}\nb\n````');
+  assert.equal(got.length, 1);
+  assert.equal(got[0].reqId, 'REQ-60');
+  assert.equal(got[0].summary, 'two');
+});
+T('(b2) identical repeat answers for one req collapse to one', () => {
+  const got = requests.parseAnswersFromText(
+    '````orchard-answer {"req":"REQ-61","summary":"same"}\nx\n````\n````orchard-answer {"req":"REQ-61","summary":"same"}\nx\n````');
+  assert.equal(got.length, 1);
+  assert.equal(got[0].summary, 'same');
+});
+// round-11 (b) must-FAIL #1 (was round-9 b1): a "req=" MENTIONED inside the summary
+// VALUE binds nothing of its own; only the declared `req` binds. With JSON the inner
+// "req=REQ-51" is opaque data in the string value, never a second attribute.
+T('(b1) a "req=REQ-51" inside the summary value binds ONLY the declared REQ-50, with the full summary', () => {
+  const got = requests.parseAnswersFromText(
+    '````orchard-answer {"req":"REQ-50","summary":"see req=REQ-51 above"}\nbody text here.\n````');
+  assert.equal(got.length, 1);
+  assert.equal(got[0].reqId, 'REQ-50');
+  assert.equal(got[0].summary, 'see req=REQ-51 above');
+});
+T('(b1) a block whose only "req=" is inside the summary value (no req in the header) binds nothing', () => {
+  const got = requests.parseAnswersFromText(
+    '````orchard-answer {"summary":"mentions req=REQ-51 only"}\nbody.\n````');
+  assert.equal(got.length, 0);
+});
+// round-11 (b) must-FAIL #3 (round-9/10 b3): a summary with BOTH a bare apostrophe
+// ("don't" — the ubiquitous English round-10 verify broke on) AND inner quotes binds
+// ONLY the declared req and keeps the full summary verbatim. JSON escapes the inner
+// double quotes (\"); the apostrophe is a raw char in the value. Pre-redesign this
+// truncated the summary span at the apostrophe/quote and re-exposed the inner req=.
+T('(b3) a summary with an apostrophe AND inner quotes binds ONLY REQ-50, summary verbatim', () => {
+  const got = requests.parseAnswersFromText(
+    '````orchard-answer {"req":"REQ-62","summary":"don\'t confuse with \\"see req=REQ-51\\" earlier"}\nbody.\n````');
+  assert.equal(got.length, 1);
+  assert.equal(got[0].reqId, 'REQ-62');
+  assert.equal(got[0].summary, 'don\'t confuse with "see req=REQ-51" earlier');
+});
+
+T('answer store round-trips and resolves by the durable id across a restart', () => {
+  requests.observeAssistantText('cs-ans-pre', 'p',
+    '```orchard-request\n{ "id": "REQ-70", "title": "why fail?", "kind": "question" }\n```\n' +
+    '````orchard-answer {"req":"REQ-70","summary":"No webhook on the number"}\nThe call dropped at 0s.\n````',
+    'sdk-ans');
+  const got = requests.answersForIds(['cs-after-restart', 'sdk-ans']);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].reqId, 'REQ-70');
+  assert.equal(got[0].summary, 'No webhook on the number');
+});
+
+/* ───────── round-10: positional `source` binding (the net is an id-set) ─────── */
+const UUID_A = '11111111-2222-4333-8444-555555555555';
+const UUID_B = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+T('(net) a declared request with NO source is stamped with the triggering user uuid', () => {
+  const [r] = requests.observeAssistantText('cs-pos-1', 'p',
+    '```orchard-request\n{ "id": "REQ-80", "title": "do the thing" }\n```', 'sdk-pos', UUID_A);
+  assert.equal(r.source, UUID_A);
+});
+T('(net) a text-quote source is OVERRIDDEN by the positional user uuid (quotes never anchor)', () => {
+  const [r] = requests.observeAssistantText('cs-pos-2', 'p',
+    '```orchard-request\n{ "id": "REQ-81", "title": "t", "source": "a short quote" }\n```', 'sdk-pos', UUID_A);
+  assert.equal(r.source, UUID_A);
+});
+T('(net/a#4) the POSITIONAL trigger uuid wins even over a uuid-shaped agent source (server is sole writer)', () => {
+  // round-13 (a): the agent-declared-uuid override is DELETED. The server-minted
+  // trigger uuid is the one writer of `source` (ARCH-010); a uuid-shaped agent
+  // string competing with it is a forbidden second writer. (pre-fix: served UUID_B.)
+  const [r] = requests.observeAssistantText('cs-pos-3', 'p',
+    `\`\`\`orchard-request\n{ "id": "REQ-82", "title": "t", "source": "${UUID_B}" }\n\`\`\``, 'sdk-pos', UUID_A);
+  assert.equal(r.source, UUID_A);
+});
+T('(net) no triggering uuid + a text source ⇒ honest fallback (source left as declared)', () => {
+  const [r] = requests.observeAssistantText('cs-pos-4', 'p',
+    '```orchard-request\n{ "id": "REQ-83", "title": "t", "source": "quote" }\n```', 'sdk-pos', null);
+  assert.equal(r.source, 'quote');
+});
+
+// must-prove #7 — the positional source comes from the in-memory minted send id,
+// NOT from reading the transcript, so a still-being-written / truncated assistant
+// turn still binds the source correctly. A turn truncated AFTER a complete request
+// block still binds (source = the trigger uuid); a turn truncated MID-block declares
+// nothing (honest gap — never a wrong binding), the fence being unterminated.
+T('(net #7) a turn truncated AFTER a complete request block still binds source = trigger uuid', () => {
+  const full = '```orchard-request\n{ "id": "REQ-90", "title": "finish the migrat' // cut mid-word AFTER the block closes below
+    ;
+  const turn = '```orchard-request\n{ "id": "REQ-90", "title": "do it" }\n```\nNow I will dispa'; // trailing prose cut off
+  const [r] = requests.observeAssistantText('cs-trunc-1', 'p', turn, 'sdk-trunc', UUID_A);
+  assert.equal(r.id, 'REQ-90');
+  assert.equal(r.source, UUID_A);
+  void full;
+});
+T('(net #7) a turn truncated MID request-block declares nothing (gap, no wrong binding)', () => {
+  const turn = '```orchard-request\n{ "id": "REQ-91", "title": "half-writ'; // fence never closes
+  const got = requests.observeAssistantText('cs-trunc-2', 'p', turn, 'sdk-trunc', UUID_A);
+  assert.equal(got.length, 0);
+  assert.equal(requests.listForSession('cs-trunc-2').length, 0);
+});
+
+/* ───────── round-11 (c) #1: `source` is write-once (re-emit source drift) ─────── */
+const UUID_C = '22222222-3333-4444-8555-666666666666';
+// The round-10 clean-room break: a re-emit of REQ-N (e.g. to add a ticket) re-stamped
+// `source` with the CURRENT turn's trigger — so the ORIGINAL message went back into
+// the net and the UNRELATED message that triggered the re-emit was wrongly cleared.
+// Fix: source is stamped ONCE at creation and immutable across re-emits.
+T('(c#1) re-emitting a request next turn (new trigger) does NOT move its stamped source', () => {
+  const [r1] = requests.observeAssistantText('cs-wo-1', 'p',
+    '```orchard-request\n{ "id": "REQ-100", "title": "do it" }\n```', 'sdk-wo', UUID_A);
+  assert.equal(r1.source, UUID_A, 'created with trigger A');
+  // next turn: re-emit REQ-100 to add a ticket, triggered by a DIFFERENT user message C
+  const [r2] = requests.observeAssistantText('cs-wo-1', 'p',
+    '```orchard-request\n{ "id": "REQ-100", "title": "do it", "tickets": ["FEAT-1"] }\n```', 'sdk-wo', UUID_C);
+  assert.equal(r2.source, UUID_A, 'source UNCHANGED (write-once) — not re-stamped to C');
+  assert.deepEqual(r2.tickets, ['FEAT-1'], 're-emit still updates the mutable fields');
+});
+T('(c#1) a positional/absent source on a re-emit never backfills over the stamped source', () => {
+  const [r1] = requests.observeAssistantText('cs-wo-2', 'p',
+    '```orchard-request\n{ "id": "REQ-101", "title": "t" }\n```', 'sdk-wo', UUID_A);
+  assert.equal(r1.source, UUID_A);
+  const [r2] = requests.observeAssistantText('cs-wo-2', 'p',
+    '```orchard-request\n{ "id": "REQ-101", "title": "t2" }\n```', 'sdk-wo', null);
+  assert.equal(r2.source, UUID_A, 'no trigger this turn ⇒ stamped source still intact');
+});
+T('(a#4) an agent-declared uuid on a re-emit does NOT override the stamped source (override deleted)', () => {
+  // round-13 (a): there is no override path any more. `source` is write-once and
+  // owned solely by the server anchor, so even a resolvable uuid the agent puts on a
+  // re-emit cannot move it. (pre-fix: served UUID_B — the deleted override.)
+  const [r1] = requests.observeAssistantText('cs-wo-3', 'p',
+    '```orchard-request\n{ "id": "REQ-102", "title": "t" }\n```', 'sdk-wo', UUID_A);
+  assert.equal(r1.source, UUID_A);
+  const [r2] = requests.observeAssistantText('cs-wo-3', 'p',
+    `\`\`\`orchard-request\n{ "id": "REQ-102", "title": "t", "source": "${UUID_B}" }\n\`\`\``, 'sdk-wo', UUID_C);
+  assert.equal(r2.source, UUID_A, 'source stays the first stamp (write-once; no override)');
 });
 
 /* ─────────────────────────────────── summary ─────────────────────────────── */

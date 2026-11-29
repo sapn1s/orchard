@@ -80,6 +80,43 @@ const waitFor = async (events, pred, ms, what, from = 0) => {
     await sleep(120);
   }
 };
+/*
+ * Send `start` and wait for its ack. A freshly booted server refuses host
+ * sessions until its bundled-runtime check completes — a fatal error with the
+ * structured code `runtime-check-pending` (BUG-190 round 3: retry on the code,
+ * never on the prose). Without this the suite timed out on "start ack" whenever
+ * it was the first thing a new server did (FEAT-197 round 2 saw it twice).
+ */
+const startAndAck = async (sock, cmd, ms = 120_000) => {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const from = sock.events.length;
+    sock.send(cmd);
+    const r = await waitFor(sock.events, (e) => (e.t === 'ack' && e.of === 'start') || (e.t === 'error' && e.fatal), ms, 'start ack', from);
+    if (r.t === 'ack') return r;
+    if (r.code !== 'runtime-check-pending') throw new Error(`start refused: ${r.message}`);
+    await sleep(3000);
+  }
+  throw new Error('start: the runtime check never completed');
+};
+/*
+ * Close an IDLE session from its client and confirm it really closed. A brokered
+ * session is released first (its socket's sink detached) and then closed once
+ * its broker says no work outlives the turn (releaseSocketSession, BUG-187
+ * B4/I2) — so the closing socket gets the `close` ack, never `session-closed`.
+ * The proof of the close is the bridge leaving the live registry (GET /api/sessions).
+ */
+const closeIdle = async (sock, sid, ms = 30_000) => {
+  const from = sock.events.length;
+  sock.send({ type: 'close' });
+  await waitFor(sock.events, (e) => e.t === 'ack' && e.of === 'close', 15_000, 'close ack', from);
+  const t0 = Date.now();
+  for (;;) {
+    const j = await (await fetch(`${BASE}/api/sessions`)).json().catch(() => null);
+    if (j && !(j.sessions ?? []).some((x) => x.sdkSessionId === sid)) return true;
+    if (Date.now() - t0 > ms) return false;
+    await sleep(500);
+  }
+};
 /** Resolves on the NEXT turn-end after `from` (index into the log). */
 const waitTurn = async (events, from, ms = 180_000) => {
   const t0 = Date.now();
@@ -138,7 +175,13 @@ try {
   server.stderr.on('data', (d) => process.stderr.write(`  [server!] ${d}`));
   for (let i = 0; i < 80; i++) { try { await fetch(`${BASE}/api/health`); break; } catch { await sleep(250); } }
 
-  const project = (await post('/api/projects', { hostPath: WORK, name: 'Decisions' })).project;
+  // isolation:'direct' — these tests drive websocket DECISIONS (questions, plan,
+  // permission mode), none of which need a container. Without it a new project
+  // inherits the machine default (container when docker+reflink are available),
+  // and a scratch server cannot own a container (foreign-owner / not a declared
+  // live instance), so `start` emits a fatal error instead of an ack and the
+  // suite times out waiting for the start ack. (Pre-existing; unrelated to FEAT-197.)
+  const project = (await post('/api/projects', { hostPath: WORK, name: 'Decisions', isolation: 'direct' })).project;
   await post(`/api/projects/${project.id}`, { model: 'haiku', permissionMode: 'default' }, 'PATCH');
 
   if (RUN_Q) {
@@ -146,7 +189,7 @@ try {
   section('1. AskUserQuestion surfaces as a typed question-request');
 
   const A = await openWs(); sockets.push(A);
-  A.send({
+  await startAndAck(A, {
     type: 'start',
     projectId: project.id,
     prompt:
@@ -154,7 +197,6 @@ try {
       'Offer exactly two options: "Crimson" (a deep red) and "Emerald" (a rich green). ' +
       'Do nothing else first. After you have my answer, reply with exactly: FINAL CHOICE = <the label I picked>.',
   });
-  await waitFor(A.events, (e) => e.t === 'ack' && e.of === 'start', 120_000, 'start ack');
 
   const q1 = await waitFor(A.events, (e) => e.t === 'question-request', 180_000, 'question-request');
   check(
@@ -297,19 +339,60 @@ try {
   );
 
   /* ================================================================== 5 */
-  section('5. a question pending when the session ends does not wedge it');
+  /*
+   * The client sends `close` on every session switch (BUG-018), so a close with a
+   * card open must be no more destructive than a dropped socket: a BUSY session
+   * DETACHES and keeps the card (releaseSocketSession; BUG-018 / BUG-157), it is
+   * not closed and auto-denied. This section used to expect `session-closed` —
+   * the pre-BUG-018 behaviour — and failed against the deliberate one (repointed
+   * in FEAT-197 round 3). What "does not wedge" means now: ack, detach, and the
+   * question is still answerable from a client that reattaches, and the model
+   * receives that answer.
+   */
+  section('5. a question pending when the client closes: ack, detach, still answerable on reattach');
 
+  const sid5 = A.events.find((e) => e.t === 'session-init')?.sessionId;
   const before3 = A.events.length;
-  A.send({ type: 'send', prompt: 'Use AskUserQuestion to ask whether to paint the door "Black" or "White".' });
+  A.send({ type: 'send', prompt: 'Use AskUserQuestion to ask whether to paint the door "Black" or "White". After you have my answer, reply with exactly: DOOR = <the label I picked>.' });
   const q3 = await waitFor(A.events, (e) => e.t === 'question-request', 180_000, 'third question-request', before3);
+  const beforeClose = A.events.length;
   A.send({ type: 'close' });
-  const closed = await waitFor(A.events, (e) => e.t === 'session-closed', 30_000, 'session-closed');
+  const closeAck = await waitFor(A.events, (e) => e.t === 'ack' && e.of === 'close', 15_000, 'close ack', beforeClose);
+  await sleep(3000);
+  const closedEv = A.events.slice(beforeClose).find((e) => e.t === 'session-closed');
+  const liveRow = (await (await fetch(`${BASE}/api/sessions/live`)).json()).sessions?.find((x) => x.sessionId === sid5) ?? null;
   check(
-    'closing with a question pending resolves it and closes cleanly (no hang)',
-    !!closed && !!q3.requestId,
-    `pending requestId=${q3.requestId}; session-closed reason=${JSON.stringify(closed.reason)}`,
+    'closing with a question pending is acked and DETACHES the busy session — it is not closed (no session-closed), it stays live',
+    !!closeAck && !closedEv && !!sid5 && !!liveRow && liveRow.detached === true,
+    { sid: sid5, closeAck: !!closeAck, sessionClosed: closedEv ?? null, live: liveRow && { detached: liveRow.detached, busy: liveRow.busy } },
   );
   A.ws.close();
+
+  const R = await openWs(); sockets.push(R);
+  R.send({ type: 'start', projectId: project.id, resumeSessionId: sid5 });
+  const reAck = await waitFor(R.events, (e) => (e.t === 'ack' && e.of === 'start') || (e.t === 'error' && e.fatal), 30_000, 'reattach ack');
+  const replayed = await waitFor(R.events, (e) => e.t === 'question-request' && e.requestId === q3.requestId, 15_000, 'replayed question').catch(() => null);
+  check(
+    'a client reattaching to the detached session is handed the SAME pending question (it was kept, not auto-resolved)',
+    reAck.t === 'ack' && reAck.reattached === true && !!replayed,
+    { ack: { t: reAck.t, reattached: reAck.reattached, message: reAck.message }, replayedRequestId: replayed?.requestId ?? null, want: q3.requestId },
+  );
+  const beforeAns = R.events.length;
+  const spec3 = q3.questions?.[0];
+  const label3 = spec3?.options?.[1]?.label ?? 'White'; // the SECOND option: the first is what a guess would pick
+  R.send({ type: 'question-response', requestId: q3.requestId, answers: [{ question: spec3?.question, header: spec3?.header, selected: [label3], other: null }] });
+  const ack3 = await waitFor(R.events, (e) => e.t === 'ack' && e.of === 'question-response' && e.requestId === q3.requestId, 15_000, 'reattached answer ack', beforeAns);
+  check('the reattached client\'s answer is accepted (matched:true, answered:true)', ack3.matched === true && ack3.answered === true, JSON.stringify(ack3));
+  const end3 = await waitTurn(R.events, beforeAns);
+  const toolRes3 = R.events.slice(beforeAns, end3 + 1).find((e) => e.t === 'tool-result' && e.toolUseId === q3.toolUseId);
+  check(
+    'LOAD-BEARING: the model RECEIVED the answer given after the close (its tool_result carries the picked label)',
+    !!toolRes3 && toolRes3.preview?.includes(label3),
+    `label=${label3}; tool_result=${JSON.stringify(toolRes3?.preview?.slice(0, 160))}; reply=${JSON.stringify(textSince(R.events, beforeAns).slice(0, 80))}`,
+  );
+  const idleClosed = await closeIdle(R, sid5);
+  check('once the turn is done, an explicit close of the now-IDLE session closes it (acked; its bridge leaves the live registry)', idleClosed, { sid: sid5, closed: idleClosed });
+  R.ws.close();
   }
 
   if (RUN_PLAN) {
@@ -322,7 +405,7 @@ try {
   // follows raises a normal prompt. Answer those automatically; the plan itself
   // is still answered explicitly below.
   const stopAutoAllow = autoAllowApprovals(B);
-  B.send({
+  await startAndAck(B, {
     type: 'start',
     projectId: project.id,
     overrides: { permissionMode: 'plan' },
@@ -331,7 +414,6 @@ try {
       'then call ExitPlanMode to get my approval. Once approved, make that exact edit to that exact file ' +
       'and reply with exactly: PLAN APPROVED.',
   });
-  await waitFor(B.events, (e) => e.t === 'ack' && e.of === 'start', 120_000, 'start ack');
   const plan = await waitFor(B.events, (e) => e.t === 'plan-request', 240_000, 'plan-request');
   check(
     'ExitPlanMode surfaces as its own typed plan-request carrying the plan text',
@@ -387,8 +469,8 @@ try {
     JSON.stringify(modeEv ?? null),
   );
   stopAutoAllow();
-  B.send({ type: 'close' });
-  await waitFor(B.events, (e) => e.t === 'session-closed', 30_000, 'session-closed');
+  // Teardown, not a property of this section: the idle close is asserted in section 5.
+  await closeIdle(B, B.events.find((e) => e.t === 'session-init')?.sessionId);
   B.ws.close();
   }
 
@@ -397,8 +479,7 @@ try {
   section('7. mid-session permission mode: arming alone changes nothing');
 
   const C = await openWs(); sockets.push(C);
-  C.send({ type: 'start', projectId: project.id, prompt: `Use the Write tool to create the file ${path.join(WORK, 'a.txt')} containing exactly: alpha. Then say DONE1.` });
-  await waitFor(C.events, (e) => e.t === 'ack' && e.of === 'start', 120_000, 'start ack');
+  await startAndAck(C, { type: 'start', projectId: project.id, prompt: `Use the Write tool to create the file ${path.join(WORK, 'a.txt')} containing exactly: alpha. Then say DONE1.` });
   const cfg = await waitFor(C.events, (e) => e.t === 'effective-config', 30_000, 'effective-config');
   check('PRECONDITION: this session started in "default" mode (so any skipped prompt below is the mode change, not the start)',
     cfg.effective.permissionMode === 'default', `permissionMode=${cfg.effective.permissionMode}, source=${cfg.permissionModeSource}`);
@@ -460,8 +541,7 @@ try {
   const bad = await waitFor(C.events, (e) => e.t === 'ack' && e.of === 'set-permission-mode' && e.requestId === 'pm-3', 15_000, 'bad mode ack');
   check('an invalid mode is rejected with a specific error and ok:false', bad.ok === false && /must be one of/.test(String(bad.error)), JSON.stringify(bad));
 
-  C.send({ type: 'close' });
-  await waitFor(C.events, (e) => e.t === 'session-closed', 30_000, 'session-closed');
+  await closeIdle(C, C.events.find((e) => e.t === 'session-init')?.sessionId); // teardown (asserted in section 5)
   C.ws.close();
   }
 } catch (err) {

@@ -197,7 +197,14 @@ async function main() {
 
   const pollMs = await cdp.eval(`window.__station?.RAIL_POLL_MS ?? 0`);
   check('PRECONDITION: the page exposes a poll interval for the rail (the fix under test)', pollMs > 0, `RAIL_POLL_MS=${pollMs}`);
-  const waitMs = (pollMs > 0 ? pollMs : 5000) + 4000; // one full cycle + slack, no manual refresh call
+  // FEAT-202 — the BOARD now polls on its own slower cadence (BOARD_POLL_MS, 20s)
+  // than the fast outcomes/pending rail poll (RAIL_POLL_MS). The board grid is a
+  // live mirror still (no manual reload needed, the BUG-016 invariant), but a
+  // board change can take up to one BOARD cycle to reconcile — so the wait must
+  // cover a board cycle, not just a rail cycle. (Fallback 20000 covers a server
+  // that does not expose the constant.)
+  const boardMs = await cdp.eval(`window.__station?.BOARD_POLL_MS ?? 0`);
+  const waitMs = (boardMs > 0 ? boardMs : 20000) + 4000;
 
   // Open the answer flow for the card that STAYS, type a partial unsubmitted
   // answer, and focus it — exactly like a user paused mid-thought while a poll

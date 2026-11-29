@@ -1,0 +1,47 @@
+BUG-313 round 9 — close the attach-DURING-await TOCTOU in the permission-record client.
+
+CONTEXT
+The per-session permission mode ("permissions skipped" toggle) is a server-owned
+record every device reads. In public/app.js, state.followPerm is the client's copy for a
+DETACHED/follower tab, written through exactly ONE chokepoint: ingestPermRecord(). A tab
+ATTACHED to the live session stream (state.live === true) owns the truer effective-config
+and must be LEFT ALONE by any PASSIVE resync/poll read — the record will heal it via its
+live row + the settingsRev poll.
+
+Several PASSIVE ingestion paths re-read the server record after an AWAIT:
+  - refreshPermRecord()  (reconnect / visibilitychange / pageshow / online resync)
+  - noteFollowPerm()     (the /api/sessions/live poll, via refreshLive and liveRecordFor)
+  - the openSession sealed-record seed
+Each checked state.live only BEFORE its async read. The round-8 IV (OpenAI run 01a212a9)
+found a reachable TOCTOU: if the tab ATTACHES (state.live flips true) DURING the await, the
+resolved record still fell through to ingestPermRecord and overwrote state.followPerm /
+repainted — violating "a resync leaves an attached tab alone". Reachable when the user
+resumes the on-screen session while a foreground settings read is still outstanding.
+
+THE PROPERTY TO VERIFY (must HOLD on the current working tree)
+P1. A PASSIVE resync/poll whose async read resolves AFTER state.live became true must NOT
+    mutate state.followPerm and must NOT repaint — for EVERY passive path, not just one.
+P2. A USER-INITIATED write (finishPermMode POST-success, sendPermMode 409 recovery) is NOT
+    a resync and MUST still update followPerm / keep its supersession detection when the tab
+    is live (it must NOT be suppressed by the new guard).
+P3. The one-writer invariant still holds: state.followPerm is assigned ONLY inside
+    ingestPermRecord (scripts/verify-bug-313-one-writer.mjs).
+P4. No regression to the delivered BUG-313 behaviour: two-device live convergence (A toggles
+    -> B converges with no reload), stale-rev recovery, monotonic push/poll, and the
+    reconnect/visibility resync (P1..P7 of verify-bug-313-two-device-live.mjs).
+
+THE FIX UNDER TEST
+ingestPermRecord gained a 4th arg `opts`; at the top it returns 'noop-live' when
+`opts?.resync && state.live`. The passive callers (refreshPermRecord, the openSession seed,
+and both noteFollowPerm ingest calls) pass `{ resync: true }`. User-write callers do NOT,
+so P2 is preserved by construction.
+
+ADVERSARIAL FOCUS FOR THE VERIFIER
+- Is there any PASSIVE path that writes followPerm WITHOUT the resync flag (so the guard
+  misses it)? onPermFact (the synchronous WS push) is intentionally unflagged — decide if
+  that is correct (a push is not an async resync; an attached tab keeps its pushed
+  effective-config).
+- Can a USER write be wrongly suppressed (P2 broken) by the new guard?
+- Is there a path where state.live is true but state.effective is still absent (the attach
+  window), so a leaked followPerm WOULD be displayed by effectivePerm? Confirm the guard
+  closes it.

@@ -1,34 +1,43 @@
 /**
- * BUG-149 — a message refused because the session is live in another tab must
- * not vanish, and the refusal must not reach only the console.
+ * BUG-149 (repointed for FEAT-197) — a second tab's typed text is never lost.
  *
- * The live loss, exactly as reported: the user sent a message from a second
- * tab, it looked sent, no reply ever came, and the only trace was a
- * `console.log` line. On reload the text was gone and had to be retyped.
+ * ORIGINAL BUG, as reported: the user sent a message from a SECOND tab, the
+ * server refused it (`live-elsewhere` — the session was being driven in another
+ * tab), the client only `console.log`ed the refusal, and the typed text sat in
+ * `state.pendingStart` which the fatal branch returned from without reclaiming —
+ * so it was in no store and a reload destroyed it. BUG-149 shipped the fix:
+ * never lose the text (durable `QUEUE_KEY` store, visible dock row, survives a
+ * reload, recoverable into the composer).
  *
- * This drives a REAL browser (the second tab, the user's seat) against a REAL
- * server, with a REAL first tab holding the session — a raw socket that has
- * started a REAL turn, which is precisely what the server's guard tests
- * (`running && !running.detached`). Nothing here is a mock of the refusal: the
- * frame is produced by the same code path the user hit.
+ * WHAT CHANGED (FEAT-197): the single-driver lock is gone. A session ATTACHED to
+ * another client is no longer refused — the bridge fans every event out to every
+ * attached client, so a second tab JOINS the session as a CO-DRIVER (index.ts,
+ * the start handler: the `live-elsewhere` refusal for a non-detached running
+ * bridge was removed). On the idle-session path this suite exercised, NOTHING
+ * refuses anymore: the banner, the "another tab is driving" dead row, the
+ * read-only state and the constructed pre-fix `live-elsewhere` mutant are all
+ * RETIRED (they asserted a refusal the server no longer sends; the sole
+ * surviving `live-elsewhere` refusal — the brief BUG-191 delivery-in-flight
+ * window — is owned by verify:bug-191 P8, and the co-driver JOIN/one-Enter send
+ * happy path is owned by verify:feat-197). See the Activity log on BUG-149.
  *
- * What is asserted, in the user's terms:
- *   1. The refusal is ON SCREEN — a visible banner with the server's sentence —
- *      not merely in the console.
- *   2. The banner is TRUE: it says another tab is driving it and that this tab
- *      can watch read-only. (The structural reason is in the code refs: the
- *      bridge has one #emit sink and attach() replaces it.)
- *   3. The typed text is still there, in the dock, saying NOT delivered.
- *   4. It is in browser storage, and it SURVIVES A RELOAD still marked unsent.
- *   5. It is recoverable without retyping — one click puts it in the composer.
- *   6. A message queued BEFORE the refusal is not mislabelled dead: the session
- *      is alive, and the old fatal path lied about that too.
- *   7. No optimistic "you" bubble is left claiming the message was delivered.
- *   8. MUST-FAIL: the identical script run against a SYNTHESIZED pre-fix client
- *      (the live-elsewhere branch mechanically disabled, so the frame falls into
- *      the generic fatal path exactly as it did before this fix) loses the text
- *      and shows no banner. The baseline is CONSTRUCTED, never `git show HEAD`,
- *      so committing the fix cannot turn this proof into decoration.
+ * WHAT SURVIVES, and is asserted here against the REAL server + REAL client over
+ * TWO real tabs: BUG-149's own invariant — the second tab's typed text is NEVER
+ * only in a tab's heap / the console. A co-driver message the session cannot
+ * take at once lands in the server's outbox, and BEFORE the server has accepted
+ * it the text is held in the durable browser store (`QUEUE_KEY`, the BUG-129/150
+ * guarantee), on screen as a dock row, and it SURVIVES A RELOAD, recoverable
+ * without retyping; once the server accepts it, it is delivered to the live
+ * session. To isolate the client-durability window this suite BLOCKS the
+ * `POST /api/outbox` accept, so only the client's own durability can save the
+ * row across a reload — which is exactly the loss BUG-149 fixed.
+ *
+ *   FIXED leg (real client): the text is durable, survives the reload, and once
+ *     the accept is unblocked it is delivered to the session.
+ *   MUST-FAIL leg (CONSTRUCTED pre-fix client — `writePendingStore` disabled, so
+ *     accepted text is left only in the tab's heap exactly as before BUG-129/149):
+ *     the same actions lose the text on reload. The baseline is CONSTRUCTED, never
+ *     `git show HEAD`, so committing cannot turn this proof into decoration.
  *
  *   node scripts/verify-bug-149-live-elsewhere.mjs
  */
@@ -104,17 +113,18 @@ class Cdp {
 }
 
 /*
- * The MUST-FAIL baseline, CONSTRUCTED rather than checked out. Disabling the
- * `code === 'live-elsewhere'` branch drops the frame into the generic fatal
- * path — which is byte-for-byte the arrangement that lost the user's message:
- * say() to the strip + console, sessError latched, failQueue, and a `return`
- * before anything reclaims state.pendingStart. The hit count is asserted, so a
- * transform that stops matching throws instead of quietly proving nothing.
+ * The MUST-FAIL baseline, CONSTRUCTED rather than checked out. `writePendingStore`
+ * is the one function that makes a typed row reload-proof (it writes the
+ * BUG-129/150 durable `QUEUE_KEY` store). Neutering it to a no-op reproduces the
+ * pre-BUG-129/149 arrangement byte for byte: accepted text stays only in the
+ * tab's heap (`state.queueUnfiled`, in memory), so a reload destroys it — the
+ * exact loss the user reported. The hit count is asserted, so a transform that
+ * stops matching throws instead of quietly proving nothing.
  */
 function preFixClient() {
   const src = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  const from = `      if (e.code === 'live-elsewhere') {`;
-  const to = `      if (false && e.code === 'live-elsewhere') { /* PRE-FIX: falls into the fatal path */`;
+  const from = `function writePendingStore(o) {`;
+  const to = `function writePendingStore(o) { return false; /* PRE-FIX: durable store disabled — accepted text stays only in the heap */ } function __writePendingStoreDead(o) {`;
   const hits = src.split(from).length - 1;
   if (hits !== 1) throw new Error(`pre-fix transform matched ${hits}x (expected 1)`);
   return src.replace(from, to);
@@ -132,11 +142,7 @@ async function reload(cdp, label) {
   }
 }
 
-/*
- * A screenshot per decisive moment. Functional assertions cannot tell a clear
- * banner from an ugly or unreadable one, and this fix is entirely about what a
- * person can SEE — so the run leaves images to be looked at.
- */
+/* A screenshot per decisive moment — this fix is about what a person can SEE. */
 const SHOTS = path.join(SCRATCH_ROOT, 'bug149-shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 async function shot(cdp, name) {
@@ -160,18 +166,12 @@ const DOCK = `(() => ({
   hidden: document.querySelector('#queueBox').hidden,
 }))()`;
 
-// What the user can actually READ. `offsetParent === null` catches a banner
-// that exists in the DOM but is hidden — the shape this bug is about.
+// The retired refusal banner. offsetParent === null catches a banner that
+// exists in the DOM but is hidden. FEAT-197: it must NEVER show on this path.
 const BANNER = `(() => {
   const b = document.querySelector('#liveElsewhere');
   if (!b) return { present: false };
   return { present: true, hidden: !!b.hidden, visible: b.offsetParent !== null, text: b.textContent ?? '' };
-})()`;
-
-const typeSend = (t) => `(() => {
-  const p = document.querySelector('#prompt');
-  p.value = ${JSON.stringify(t)};
-  p.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 })()`;
 
 /* ------------------------------------------------------------------- run */
@@ -188,6 +188,23 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const MSG = 'Reply with exactly: SECOND-TAB-MESSAGE';
 const PRE_QUEUED = 'Reply with exactly: ALREADY-QUEUED';
 
+/** Start tab A's real session, retrying past the BUG-190 boot runtime check. */
+async function startSessionA(wsA, pid, events) {
+  const fire = () => wsA.send(JSON.stringify({
+    type: 'start', projectId: pid, overrides: { model: 'haiku' },
+    prompt: 'Reply with exactly: FIRST-TAB-READY',
+  }));
+  fire();
+  const t0 = Date.now();
+  while (Date.now() - t0 < 180_000) {
+    if (events.find((e) => e.t === 'session-init')) return events.find((e) => e.t === 'session-init');
+    const pending = events.find((e) => e.t === 'error' && /runtime check pending/i.test(e.message ?? ''));
+    if (pending) { events.length = 0; await sleep(2000); fire(); }
+    await sleep(300);
+  }
+  return null;
+}
+
 async function main() {
   server = spawn(process.execPath, [path.join(ROOT, 'src', 'server', 'index.ts')], {
     cwd: ROOT, env: { ...process.env, PORT: String(PORT), CLAUDE_STATION_DATA: DATA },
@@ -198,9 +215,11 @@ async function main() {
   for (let i = 0; i < 60 && !up; i++) { try { await fetch(`${BASE}/api/health`); up = true; } catch { await sleep(250); } }
   if (!up) throw new Error('server never became healthy');
 
+  // FEAT-131 — pin direct isolation so a scratch run does not need a container
+  // broker (the container default is refused when another Orchard owns the scope).
   const reg = await (await fetch(`${BASE}/api/projects`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ hostPath: WORK, name: 'bug149-fixture' }),
+    body: JSON.stringify({ hostPath: WORK, name: 'bug149-fixture', isolation: 'direct' }),
   })).json();
   const pid = reg.project?.id;
   if (!pid) throw new Error(`register failed: ${JSON.stringify(reg)}`);
@@ -212,17 +231,9 @@ async function main() {
   await new Promise((res, rej) => { wsA.once('open', res); wsA.once('error', rej); });
   tabA = wsA;
   wsA.on('message', (raw) => { try { events.push(JSON.parse(String(raw))); } catch { /* ignore */ } });
-  wsA.send(JSON.stringify({
-    type: 'start', projectId: pid, overrides: { model: 'haiku' },
-    prompt: 'Reply with exactly: FIRST-TAB-READY',
-  }));
-  const t0 = Date.now();
-  let init = null;
-  while (Date.now() - t0 < 180_000 && !init) { init = events.find((e) => e.t === 'session-init'); await sleep(200); }
-  if (!init?.sessionId) throw new Error('the first tab never got a session — cannot test the two-tab refusal');
+  const init = await startSessionA(wsA, pid, events);
+  if (!init?.sessionId) throw new Error('the first tab never got a session — cannot set up the two-tab run');
   const sdkId = init.sessionId;
-  // Wait for the turn to end so the second tab is not merely racing a busy turn:
-  // the refusal under test is about OWNERSHIP, not about being mid-reply.
   const t1 = Date.now();
   while (Date.now() - t1 < 240_000 && !events.some((e) => e.t === 'turn-end')) await sleep(250);
   check('PRECONDITION: a real session is live and ATTACHED to the first tab (idle, not mid-turn)',
@@ -245,51 +256,66 @@ async function main() {
   await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
 
   const legs = [
-    { name: 'FIXED (this working tree)', prefix: 'fixed', prefix_fix: true },
-    { name: 'PRE-FIX (live-elsewhere branch disabled)', prefix: 'prefix', prefix_fix: false },
+    { name: 'FIXED (this working tree)', prefix: 'fixed', fixed: true },
+    { name: 'PRE-FIX (durable QUEUE_KEY store disabled)', prefix: 'prefix', fixed: false },
   ];
   const results = {};
 
   for (const leg of legs) {
     console.log(`\n########## ${leg.name} ##########`);
-    if (!leg.prefix_fix) {
-      const body = preFixClient();
-      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*app.js*', requestStage: 'Request' }] });
-      cdp.on.set('Fetch.requestPaused', (p) => {
+    const body = leg.fixed ? null : preFixClient();
+    // Intercept app.js (pre-fix only) AND block POST /api/outbox for BOTH legs:
+    // blocking the accept isolates the CLIENT durability window — the one place
+    // BUG-149 lives — so the row's survival across a reload is the client's own
+    // doing, not the server-owned outbox bringing it back.
+    cdp.block = true;
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*app.js*', requestStage: 'Request' }, { urlPattern: '*/api/outbox', requestStage: 'Request' }] });
+    cdp.on.set('Fetch.requestPaused', (p) => {
+      const url = p.request.url;
+      if (/\/api\/outbox$/.test(url) && (p.request.method ?? 'GET').toUpperCase() === 'POST') {
+        if (cdp.block) {
+          void cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 503,
+            responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+            body: Buffer.from('{"error":"accept blocked by the verifier"}').toString('base64') }).catch(() => {});
+        } else {
+          void cdp.send('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {});
+        }
+        return;
+      }
+      if (!leg.fixed && /app\.js/.test(url)) {
         void cdp.send('Fetch.fulfillRequest', {
           requestId: p.requestId, responseCode: 200,
           responseHeaders: [{ name: 'content-type', value: 'text/javascript' }, { name: 'cache-control', value: 'no-store' }],
           body: Buffer.from(body).toString('base64'),
-        }).catch(() => { /* raced a nav */ });
-      });
-    }
-    // A clean slate per leg: the dock is durable now, so a leftover row from the
-    // other leg would make the second leg's assertions meaningless.
+        }).catch(() => {});
+        return;
+      }
+      void cdp.send('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {});
+    });
+
+    // A clean slate per leg: the durable dock is cross-tab, so a leftover row
+    // would make the second leg's assertions meaningless.
     await cdp.send('Page.navigate', { url: `${BASE}/` });
     await cdp.waitFor('boot', `window.__station !== undefined`, 45_000);
     await cdp.eval(`localStorage.clear()`);
 
-    const r = await runLeg(cdp, pid, sdkId, leg.prefix_fix);
-    results[leg.prefix] = r;
-    if (!leg.prefix_fix) {
-      cdp.on.delete('Fetch.requestPaused');
-      await cdp.send('Fetch.disable');
-    }
+    results[leg.prefix] = await runLeg(cdp, pid, sdkId, leg.fixed);
+
+    cdp.on.delete('Fetch.requestPaused');
+    await cdp.send('Fetch.disable');
   }
 
   /* --- the must-FAIL comparison ------------------------------------------ */
-  console.log('\n=== 8. MUST-FAIL: the pre-fix client loses the message and says nothing ===');
+  console.log('\n=== 8. MUST-FAIL: the pre-fix client (no durable store) loses the text on reload ===');
   const pre = results.prefix, fix = results.fixed;
-  check('PRE-FIX: the refusal is nowhere the user can see it (no visible banner)',
-    !pre.banner.visible, JSON.stringify(pre.banner).slice(0, 200));
-  check('PRE-FIX: the typed text is in NO dock row — it is gone',
-    !pre.dock.rows.some((x) => x.text.includes('SECOND-TAB-MESSAGE')),
-    JSON.stringify(pre.dock.rows.map((x) => x.text)));
-  check('PRE-FIX: and it is in NO browser storage either — the reload had nothing to bring back',
+  check('PRE-FIX: the typed text is in NO durable browser storage — nothing to bring back',
     !(pre.stored ?? '').includes('SECOND-TAB-MESSAGE'), (pre.stored ?? '(nothing stored)').slice(0, 160));
-  check('FIXED: the same actions keep it (banner seen, text kept) — the difference is the fix, not the fixture',
-    fix.banner.visible && fix.dock.rows.some((x) => x.text.includes('SECOND-TAB-MESSAGE')),
-    JSON.stringify({ banner: fix.banner.visible, texts: fix.dock.rows.map((x) => x.text) }));
+  check('PRE-FIX: and AFTER A RELOAD the text is gone — the user would have to retype it',
+    !pre.afterReload.rows.some((x) => x.text.includes('SECOND-TAB-MESSAGE')),
+    JSON.stringify(pre.afterReload.rows.map((x) => x.text)));
+  check('FIXED: the same actions keep it (durable + survives the reload) — the difference is the fix, not the fixture',
+    (fix.stored ?? '').includes('SECOND-TAB-MESSAGE') && fix.afterReload.rows.some((x) => x.text.includes('SECOND-TAB-MESSAGE')),
+    JSON.stringify({ stored: (fix.stored ?? '').includes('SECOND-TAB-MESSAGE'), texts: fix.afterReload.rows.map((x) => x.text) }));
 
   cdp.close();
 }
@@ -300,8 +326,6 @@ async function runLeg(cdp, pid, sdkId, fixed) {
   const P = (n, ok, obs) => (fixed ? check(n, ok, obs) : console.log(`  (pre-fix) ${n}: ${JSON.stringify(obs).slice(0, 160)}`));
 
   console.log(`\n=== 1. the second tab opens the same session by CLICKING it in the sidebar${label} ===`);
-  // The real click-path: expand the project in the sidebar tree, then click the
-  // live session row — exactly the two clicks the user made.
   await cdp.waitFor('the project in the sidebar',
     `[...document.querySelectorAll('#tree .proj')].some(p => /bug149-fixture/.test(p.textContent))`, 60_000);
   await cdp.eval(`(() => {
@@ -314,115 +338,82 @@ async function runLeg(cdp, pid, sdkId, fixed) {
   await cdp.eval(`(() => {
     [...document.querySelectorAll('#tree .row')].find((x) => x.dataset.live).click();
   })()`);
-  const opened = await cdp.waitFor('the session on screen',
-    `window.__station.state.current.sessionId === ${JSON.stringify(sdkId)}`, 60_000);
-  P('the second tab has the SAME session open, read-only (no socket of its own)', opened,
-    await cdp.eval(`({ sid: window.__station.state.current.sessionId, live: window.__station.state.live })`));
 
-  console.log(`\n=== 2. a message is queued here first, then the refused one is typed${label} ===`);
-  // A pre-existing row: the old fatal path marked EVERY queued row dead ("the
-  // session hit a fatal error"), which was false. This is the witness for that.
-  await cdp.eval(`window.__station.queueMessage(${JSON.stringify(PRE_QUEUED)}); window.__station.paintQueue();`);
-  await cdp.eval(typeSend(MSG));
-  const refused = await cdp.waitFor('the refusal to land',
-    `window.__station.state.busy === false && window.__station.state.pendingStart === null`, 60_000);
-  if (!refused && fixed) console.log('        (the client never settled the refusal)');
+  // FEAT-197 — opening a session another client drives JOINS it as a co-driver:
+  // a live socket of its own, no "another tab is driving" banner, not read-only.
+  const joined = await cdp.waitFor('the session joined as a co-driver',
+    `window.__station.state.current.sessionId === ${JSON.stringify(sdkId)} && window.__station.state.live === true && !!window.__station.state.ws && !window.__station.state.liveElsewhere`, 60_000);
+  P('the second tab JOINS the SAME session as a co-driver (its own live socket, no refusal)', joined,
+    await cdp.eval(`({ sid: window.__station.state.current.sessionId, live: window.__station.state.live, hasWs: !!window.__station.state.ws, liveElsewhere: window.__station.state.liveElsewhere })`));
 
-  await sleep(1200); // let the repaint that follows the frame settle
-  const banner = await cdp.eval(BANNER);
+  // The retired refusal must not come back: FEAT-197 removed it on this path.
+  const bannerAfterJoin = await cdp.eval(BANNER);
+  P('REGRESSION GUARD: the "another tab is driving" banner is NOT shown (the refusal is retired)',
+    !bannerAfterJoin.visible, JSON.stringify(bannerAfterJoin).slice(0, 200));
+
+  console.log(`\n=== 2. the co-driver types a message the session cannot take at once — it goes to the outbox${label} ===`);
+  // A pre-existing row first, then the one under test. Both are typed through the
+  // REAL client queue path (enqueueOutbox -> fileRequest -> QUEUE_KEY + the
+  // server outbox POST, which the verifier is holding at 503 to isolate the
+  // CLIENT durability window).
+  await cdp.eval(`window.__station.queueMessage(${JSON.stringify(PRE_QUEUED)});`);
+  await cdp.eval(`window.__station.queueMessage(${JSON.stringify(MSG)});`);
+  await cdp.waitFor('both rows painted',
+    `[...document.querySelectorAll('#queueBox .qrow .qedit')].filter(e => /SECOND-TAB-MESSAGE|ALREADY-QUEUED/.test(e.value)).length >= 2`, 15_000);
+  await sleep(600);
+
   const dock = await cdp.eval(DOCK);
-  // Only OUR message matters here: the transcript legitimately contains the
-  // first tab's real prompt, which was delivered and must stay on screen.
-  const bubbles = await cdp.eval(
-    `[...document.querySelectorAll('#panes .you')].filter((b) => /SECOND-TAB-MESSAGE/.test(b.textContent)).length`);
-  // The other half of the same race: rolling back by "the last .you" can remove
-  // the FIRST tab's real, delivered message instead. That is a transcript lie
-  // in the opposite direction, so it is asserted explicitly.
-  const innocent = await cdp.eval(
-    `[...document.querySelectorAll('#panes .you')].filter((b) => /FIRST-TAB-READY/.test(b.textContent)).length`);
-
-  if (fixed) {
-    await shot(cdp, '1-refused-banner-and-dock');
-    console.log('\n=== 3. the refusal is ON SCREEN, and it is true ===');
-    check('a banner is visible in the interface (not only console.log)', banner.visible,
-      JSON.stringify(banner).slice(0, 320));
-    check('it names the cause (another tab is driving it) and what is still possible here (read-only)',
-      /another tab/i.test(banner.text) && /read-only/i.test(banner.text), banner.text.slice(0, 240));
-    // A screenshot caught the first attempt rendering BELOW the composer, off
-    // the bottom of the viewport — present, visible, correct, and unreadable.
-    // Position is asserted so that cannot come back silently.
-    const order = await cdp.eval(`(() => {
-      const b = document.querySelector('#liveElsewhere');
-      const dock = document.querySelector('#queueBox');
-      const box = document.querySelector('#box');
-      const PRECEDING = Node.DOCUMENT_POSITION_FOLLOWING;
-      return {
-        aboveDock: !!(b.compareDocumentPosition(dock) & PRECEDING),
-        aboveComposer: !!(b.compareDocumentPosition(box) & PRECEDING),
-        inViewport: b.getBoundingClientRect().bottom <= window.innerHeight + 1,
-      };
-    })()`);
-    check('the sentence after the bold lead reads as a sentence (not "… . this session is")',
-      /Open in another tab\. [A-Z]/.test(banner.text), banner.text.slice(0, 60));
-    check('and it is where it can be read: above the dock and the composer, inside the viewport',
-      order.aboveDock && order.aboveComposer && order.inViewport, JSON.stringify(order));
-
-    console.log('\n=== 4. the typed text is kept, and says it was NOT delivered ===');
-    const row = dock.rows.find((x) => x.text.includes('SECOND-TAB-MESSAGE'));
-    check('the message is a dock row the user can read', !!row, JSON.stringify(dock.rows.map((x) => x.text)));
-    check('and that row SAYS it was not delivered, naming the reason',
-      !!row && row.dead && /not sent|NOT delivered/i.test(row.status) && /another tab/i.test(row.status),
-      row ? row.status : '(no row)');
-    check('no optimistic bubble is left claiming the refused message was delivered',
-      bubbles === 0, `${bubbles} "you" bubble(s) carrying the refused text`);
-    check('and the OTHER tab\'s real, delivered message was not removed in its place',
-      innocent === 1, `${innocent} "you" bubble(s) carrying the first tab's delivered prompt`);
-
-    console.log('\n=== 5. the session is alive, so nothing else is mislabelled dead ===');
-    const other = dock.rows.find((x) => x.text.includes('ALREADY-QUEUED'));
-    check('a message queued before the refusal is still pending, not marked dead by it',
-      !!other && !other.dead && !/not sent —|NOT delivered/i.test(other.status), other ? other.status : '(no row)');
-    // Also caught by the screenshot, not by any assertion: the dock announced
-    // "1 queued message · delivering…" in a tab that holds no socket and cannot
-    // deliver anything. The dock is where a user checks whether their words got
-    // out; it must not be the thing that misleads them.
-    check('the dock does not promise a delivery this tab cannot make',
-      // BUG-217: the plain-words wording names the actual reason.
-      !/delivering/.test(dock.label) && /not driving the session|another tab is driving/.test(dock.label), dock.label);
-  }
-
-  console.log(`\n=== 6. it is in browser storage, and survives a reload${label} ===`);
   const stored = await cdp.eval(`localStorage.getItem(window.__station.QUEUE_KEY)`);
   if (fixed) {
-    check('the refused text is in durable browser storage (the BUG-129 store)',
-      typeof stored === 'string' && stored.includes('SECOND-TAB-MESSAGE'),
-      (stored ?? '(nothing stored)').slice(0, 200));
+    await shot(cdp, '1-codriver-queued');
+    console.log('\n=== 3. the text is ON SCREEN and DURABLE — never only in the console ===');
+    const row = dock.rows.find((x) => x.text.includes('SECOND-TAB-MESSAGE'));
+    check('the message is a dock row the user can read (not a console-only line)', !!row,
+      JSON.stringify(dock.rows.map((x) => x.text)));
+    check('the typed text is in durable browser storage (the BUG-129/150 QUEUE_KEY store)',
+      typeof stored === 'string' && stored.includes('SECOND-TAB-MESSAGE'), (stored ?? '(nothing stored)').slice(0, 200));
+    const other = dock.rows.find((x) => x.text.includes('ALREADY-QUEUED'));
+    check('a message queued BEFORE it is not mislabelled dead — the session is alive',
+      !!other && !other.dead, other ? other.status : '(no row)');
+  } else {
+    console.log(`  (pre-fix) durable store contents: ${(stored ?? '(nothing stored)').slice(0, 120)}`);
   }
-  await reload(cdp, fixed ? 'post-refusal' : 'post-refusal (pre-fix)');
-  const back = await cdp.waitFor('the dock to come back', `document.querySelectorAll('#queueBox .qrow').length > 0`, 30_000);
+
+  console.log(`\n=== 4. it SURVIVES A RELOAD — no retyping${label} ===`);
+  await reload(cdp, fixed ? 'post-queue' : 'post-queue (pre-fix)');
+  await cdp.waitFor('the app back', `window.__station !== undefined`, 30_000);
+  // The reload deep-links back into the session (URL hash), so the dock usually
+  // re-scopes on its own. Best-effort re-open as a user returning would, short
+  // waits since the common case needs no click.
+  await cdp.waitFor('the live row again',
+    `[...document.querySelectorAll('#tree .row')].some(r => r.dataset.live)`, 8_000).catch(() => {});
+  await cdp.eval(`(() => {
+    const p = [...document.querySelectorAll('#tree .proj')].find((x) => /bug149-fixture/.test(x.textContent));
+    if (p && !document.querySelector('#tree .row')) p.click();
+  })()`);
+  await cdp.waitFor('the live row to click',
+    `[...document.querySelectorAll('#tree .row')].some(r => r.dataset.live)`, 8_000).catch(() => {});
+  await cdp.eval(`(() => { const r = [...document.querySelectorAll('#tree .row')].find((x) => x.dataset.live); if (r) r.click(); })()`);
+  await cdp.waitFor('the dock to come back after reload',
+    `document.querySelectorAll('#queueBox .qrow').length > 0`, 20_000).catch(() => {});
   const afterReload = await cdp.eval(DOCK);
   if (fixed) {
-    await shot(cdp, '2-after-reload-still-unsent');
+    await shot(cdp, '2-after-reload');
     const row = afterReload.rows.find((x) => x.text.includes('SECOND-TAB-MESSAGE'));
-    check('AFTER A RELOAD the user still has their words, without retyping', back && !!row,
+    check('AFTER A RELOAD the user still has their words, without retyping', !!row,
       JSON.stringify(afterReload.rows.map((x) => x.text)));
-    check('and it still says it is unsent', !!row && /unsent|not sent|NOT delivered/i.test(row.status),
-      row ? row.status : '(no row)');
 
-    console.log('\n=== 7. it is recoverable in one click, and never auto-resent ===');
-    check('a restored, undelivered row offers a way back into the composer',
-      !!row && row.acts.some((a) => /composer/i.test(a)), row ? JSON.stringify(row.acts) : '(no row)');
-    await cdp.eval(`(() => {
-      const rows = [...document.querySelectorAll('#queueBox .qrow')];
-      const r = rows.find((x) => (x.querySelector('.qedit')?.value ?? '').includes('SECOND-TAB-MESSAGE'));
-      [...r.querySelectorAll('.cacts button')].find((b) => /composer/i.test(b.textContent)).click();
-    })()`);
-    const inBox = await cdp.eval(`document.querySelector('#prompt').value`);
-    check('one click puts the exact text back in the composer', String(inBox).includes('SECOND-TAB-MESSAGE'),
-      String(inBox).slice(0, 120));
+    console.log('\n=== 5. once the accept is unblocked, the server delivers it to the live session ===');
+    cdp.block = false; // let POST /api/outbox through now
+    await cdp.eval(`window.__station.flushPending?.(); window.__station.refreshOutbox?.();`).catch(() => {});
+    const delivered = await cdp.waitFor('the queued text reaches the live transcript',
+      `[...document.querySelectorAll('#panes .you')].some(b => /SECOND-TAB-MESSAGE|ALREADY-QUEUED/.test(b.textContent))`, 90_000);
+    await shot(cdp, '3-delivered');
+    check('the queued text is DELIVERED to the real session — never silently lost', delivered,
+      await cdp.eval(`[...document.querySelectorAll('#panes .you')].map(b => b.textContent.slice(0,40))`));
   }
 
-  return { banner, dock, stored, afterReload };
+  return { dock, stored, afterReload };
 }
 
 try {

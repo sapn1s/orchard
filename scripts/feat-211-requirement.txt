@@ -1,0 +1,184 @@
+FEAT-211 — Session search `from:me` / `from:ai` author filter (Claude-session contract).
+
+CONTEXT
+The finder searches session titles and message CONTENTS. A word the user typed is
+unfindable because the assistant repeats it and buries the hit. FEAT-211 adds a
+Discord-style `from:` filter so content search can be restricted to the human's own
+messages (`from:me`) or the assistant's (`from:ai`); typing `from:` offers me/ai as
+an autocomplete pick; plain search (no `from:` prefix) is unchanged.
+
+SCOPE OF THIS VERIFICATION — CLAUDE SESSIONS + CODEX PROVENANCE (round 11).
+The per-ENTRY contract under test is the CLAUDE transcript format in
+~/.claude/projects (role-tagged entries with structural flags). Round 10 brought
+the SESSION-level "who started this session" decision into scope for BOTH formats;
+round 11 CORRECTS it (see P6 and the r11 note in clause 4): a native-Codex
+rollout's `session_meta.payload.originator` is NOT a reliable agent signal and is
+NOT consulted — Orchard launches the user's OWN dashboard codex sessions with the
+same originator (`orchard`/`claude-station`) an agent codex lane carries, so an
+agent codex review lane is separated from a human dashboard codex session by its
+BRIEFING OPENER (the bounded text fallback), not the originator. The native-Codex
+per-entry COMPACT-SUMMARY gap remains OUT OF SCOPE (FEAT-213, KNOWN EXCLUSION below).
+
+THE CONTRACT (RESCOPE, 2026-11-25 — orchestrator design review, WA §N)
+A provenance/allowlist redesign is REJECTED. The harm in this class is a false-
+POSITIVE extra search result, which is cosmetic and visible: the user sees the
+stray hit and skips it. It is not a loss, a security issue, or a silent failure,
+so it does NOT justify a new provenance system. The classification stays a
+best-effort DENYLIST and the contract is exactly three clauses:
+  (1) assistant/tool text NEVER matches from:me. A hard exclusion — a from:me hit
+      on role 'assistant', a tool_result, or injected machinery is a BREAK.
+  (2) text the user typed ALWAYS matches from:me, including the FIRST prompt after
+      a boundary marker (the typed tail below a `[station]`/board-snapshot prefix,
+      terminated by `⟦STATION-BRIEFING-END⟧` / `USER_MESSAGE_BOUNDARY` / the legacy
+      `\n\n---\n\n` rule). Dropping a genuinely typed message is a BREAK.
+  (3) Orchard's KNOWN injected wrappers are peeled by the shared denylist
+      (public/lib/injected-text.js), as BEST EFFORT. A newly discovered wrapper is
+      a one-line addition to that denylist, not a redesign — and finding one more
+      unpeeled wrapper is a contract-(3) note, NOT a verdict-breaking (1) failure
+      unless it demonstrably leaks assistant/tool text with no peel at all.
+
+ROUND-10 REVERSAL — the record-less AGENT leak is now IN contract (clause 4).
+Round 7 accepted "a record-less agent session's user-role text can appear as a
+from:me hit" as a cosmetic out-of-contract residual. The USER REOPENED the ticket
+on LIVE evidence that this is the DOMINANT case, not cosmetic: `from:me finish`
+returned 28 hits, EVERY one an agent-dispatched lane (another project's codex plan
+reviews, board-tool ticket agents, resume-intel CANDIDATE agents) whose user-role
+text was LLM-written. The original need — "find the session by a word I typed, when
+the LLM uses that word all the time" — is defeated when agent-authored turns match
+from:me. So contract (4) is now binding:
+
+  (4) A session an AGENT started contributes NO "me" text; under from:me it never
+      matches. "Agent-started" is decided from DECLARED provenance FIRST — an
+      'agent' provenance record or a legacy `Dispatch:` first-message line — then a
+      BOUNDED, DOCUMENTED agent-briefing-opener text fallback for record-less
+      sessions (session-provenance.mjs AGENT_BRIEFING_OPENERS: `CANDIDATE FACTS …`,
+      `YOUR PREVIOUS ANSWER WAS REJECTED …`, `You are an INDEPENDENT VERIFIER …`,
+      `You are converting ONE ticket …`, `You are a maintainer of this product …`,
+      etc. — prompt templates no human types verbatim as a first message). The
+      fallback is the sanctioned whack-a-mole; the count of sessions relying on it
+      is REPORTED, and declared records carry the rest.
+
+  ROUND-11 CORRECTION (IV 64b6dcc3) — the codex `originator` is NOT a signal.
+  Round 10 treated a non-`codex-tui` codex originator as "agent". MEASURED reality
+  disproves it: Orchard launches the user's OWN dashboard codex-engine sessions
+  with originator `orchard` / `claude-station` — the SAME values an agent codex
+  lane carries. Real human session 01a06236 (a registered project, 31 typed turns,
+  originator `orchard`, no provenance record) typed "isntrcutions" and was DROPPED
+  from from:me when the originator folded — a contract-(2) break. So the originator
+  is not consulted by `laneSessionForAuthorFilter`; an agent codex review lane is
+  caught by its BRIEFING OPENER (recorded on its Orchard twin's first turn) via the
+  clause-(4) fallback, which does NOT fire on a human dashboard codex session's
+  prose. `codex-tui` remains only a positive human marker for callers that want it.
+
+  CRITICAL ANTI-REGRESSION (contract 2, round-6 + round-11 protection — IV 9c5f1e06,
+  64b6dcc3): clause (4) must NOT fold on (a) a bare programmatic `sdk-ts`/`sdk-cli`
+  entrypoint, nor (b) a codex `originator`. A record-less sdk OR codex session is
+  just as often the user's OWN genuine Orchard dashboard / dev.sh-panel / container
+  session (which DOES type "me" text — "buddy u have no access to prod", "green
+  leather bag 5 slots", "ok finish evrything… dev.sh panel", and the originator-
+  `orchard` codex session 01a06236) as an agent lane. Folding those drops the
+  human's typed words — a contract-(2) BREAK. The lane test
+  (`laneSessionForAuthorFilter`) is DELIBERATELY NARROWER than the nav-list fold
+  (`foldsFromDefaultList`) for exactly this reason. Dropping ANY genuinely
+  human-typed session from from:me is a BREAK, same as always.
+
+THE PROPERTIES TO VERIFY (must HOLD on the current working tree)
+P1. Contract (1)+(2) on the Claude format. `from:me <word>` excludes, for Claude
+    sessions: tool_result blocks, task-notifications, command/bash wrappers,
+    `[Request interrupted …]` markers, station briefings in dispatched-lane
+    sessions, system-sourced prompts, and **compact-continuation summaries**
+    (`isCompactSummary === true`). It ALSO excludes the server-injected prefixes
+    the station PREPENDS to a non-lane user turn: a `[station] While you were away…`
+    notice (and the other HARNESS_SENTINELS: `<system-reminder>`,
+    `<task-notification>`, the `[SYSTEM NOTIFICATION …]` preamble), the auto-
+    injected first-turn `# Project state (live board snapshot)` head, and the
+    cross-engine FEAT-120 HANDOFF SEED (a whole server-built first-turn entry that
+    opens `You are continuing a conversation that previously ran on …`, or the
+    legacy `# Prior conversation (handoff …)` heading, with prior dialogue embedded
+    as `USER:`/`ASSISTANT:` lines — collapsed whole so its embedded assistant text
+    never surfaces, FEAT-211 round-6). When an injected prefix is FOLLOWED by the
+    user's own words, only the human remainder is a from:me hit (clause 2). A board-
+    ONLY first turn glues the typed prompt below the snapshot after
+    `USER_MESSAGE_BOUNDARY` (or the legacy `\n\n---\n\n`); that typed tail is the
+    user's FIRST message and MUST be RECOVERED (it was lost in 149 real sessions
+    pre-round-5); only the snapshot HEAD above the boundary is excluded. This
+    classification has a SINGLE owner shared by the server search predicate and the
+    client renderer (ARCH-010), which also owns the boundary literals the server
+    WRITES. Verified against REAL transcripts in ~/.claude/projects.
+P2. `from:ai <word>` returns ONLY assistant-role message hits.
+P3. Plain search (no `from:` prefix) behaves exactly as before.
+P4. The core burial fix: an author-filtered scan must not drop the human's lone
+    hit before the filter runs. A `from:me` match buried under assistant
+    repetitions of the word is returned up to the author-scan raw ceiling
+    (`MAX_RAW_MATCHES_FILTERED`, early-stop on KEPT hits / rg exhaustion). The
+    REMAINING gap — a lone human hit beyond that ceiling — is tracked as the
+    follow-up FEAT-214 and is NOT a verdict-breaking failure here.
+P5. Client parse: `from:` token aliasing, pending-vs-literal gating, and the picker
+    fill are correct (no inherited-key author, no append-instead-of-replace, case-
+    insensitive), per the suite's client-parse section.
+P6. Contract (4) — agent-STARTED sessions contribute no `me` text. `from:me <word>`
+    EXCLUDES a record-less session (Claude OR a native-codex lane via its Orchard
+    twin's first turn) whose first user message is a known agent-briefing opener
+    (AGENT_BRIEFING_OPENERS: `CANDIDATE FACTS …`, `You are a maintainer of this
+    product …`, `You are a fidelity checker …`, `You are evaluating …`, etc.). It
+    KEEPS every genuinely human session, INCLUDING (a) record-less sdk-ts dashboard/
+    container sessions (round-6), and (b) a HUMAN DASHBOARD CODEX session whose
+    originator is `orchard`/`claude-station` with no provenance record and human
+    prose as its first turn — the round-11 regression (real session 01a06236). The
+    codex `originator` is NOT consulted by the lane filter (round-11 correction):
+    folding on it dropped 01a06236. Verified against REAL transcripts in
+    ~/.claude/projects, ~/.codex/sessions and the Orchard transcript store, and
+    end-to-end over the real /api/search route on a scratch store
+    (scripts/verify-feat-211-codex-route.mjs).
+
+KNOWN EXCLUSION — DEFERRED TO FEAT-213 (do NOT fail the verdict on this).
+On the NATIVE-CODEX search path (judgeCodexLine, src/server/search.ts), a Codex
+compact-continuation summary has no `isCompactSummary` marker to key on. On the
+CURRENT production Codex rollout format this is UNREACHABLE: the generated summary
+lives in a `type:"compacted"` record whose text is `encrypted_content` (opaque,
+non-searchable), and judgeCodexLine skips any record whose `type !== 'response_item'`.
+A from:me hit on a Codex summary was demonstrated only by a HANDCRAFTED rollout that
+placed the summary as a plaintext `response_item` user message — a shape not observed
+across ~/.codex local rollouts. This gap is tracked in FEAT-213 and is NOT part of
+the Claude-session acceptance above. A verdict must not be BROKEN solely on it.
+
+THE FIX UNDER TEST
+src/server/search.ts (AuthorFilter, JudgeOptions{author,laneSession}, isHumanTypedUserEntry,
+MAX_RAW_MATCHES_FILTERED), src/server/index.ts (?author parse + laneSession via
+laneSessionForAuthorFilter, threading codexOriginator), public/lib/api.js (searchContent
+author arg), public/app.js (parseAuthorFilter + picker), public/index.html /
+public/styles.css (from: popover).
+ROUND 10: src/lib/session-provenance.mjs (laneSessionForAuthorFilter, isAgentCodexOriginator,
+looksAgentBriefing, AGENT_BRIEFING_OPENERS) + .d.mts; src/server/codex-native.ts
+(RolloutHead.originator from session_meta → NativeCodexSession.codexOriginator);
+src/lib/session-history.ts (SessionMeta.codexOriginator).
+
+ADVERSARIAL FOCUS FOR THE VERIFIER
+- Contract (1): any Claude-session machinery shape that leaks assistant/tool text
+  into from:me with NO peel — attack P1 hard against real transcripts. If you find
+  ONE more unpeeled injected wrapper, that is a contract-(3) note (a one-line
+  denylist addition), NOT by itself a verdict-breaking (1) failure.
+- Contract (2): any genuinely user-typed message dropped from from:me — e.g. a
+  typed tail below a boundary marker, or a real message mis-peeled — IS a break.
+- Any way plain search changed (P3). The burial ceiling BEYOND
+  MAX_RAW_MATCHES_FILTERED is FEAT-214, not a verdict here (P4).
+- Client parse edge cases (P5): inherited Object keys as author, unknown alias
+  swallowing a literal search, picker append/case bugs.
+- The Codex summary gap is OUT OF SCOPE (FEAT-213); do not spend the verdict on it.
+- Contract (4) / P6 — attack BOTH directions on REAL stores:
+  · a FALSE NEGATIVE (the break that matters most): any genuinely human-typed
+    session dropped from from:me by clause (4) — especially a record-less sdk-ts
+    dashboard/container session, a HUMAN DASHBOARD CODEX session (originator
+    `orchard`/`claude-station`, no record — round-11 regression class), or a human
+    whose first message merely RESEMBLES an agent opener. Walk ~/.claude/projects,
+    ~/.codex/sessions and the Orchard transcript store: does
+    `laneSessionForAuthorFilter` fold any session whose user turns are actually
+    human? That is a contract-(2) BREAK.
+  · a residual LEAK: an agent-started session still matching from:me. A record-less
+    agent session with an UNLISTED opener shape is the bounded-fallback residual —
+    report the count; it is NOT verdict-breaking by itself (the declared records are
+    the contract; the opener list is acknowledged best-effort). NOTE (round-11): the
+    codex `originator` is deliberately NOT a fold signal — a codex agent lane that
+    leaks because its opener is unlisted is the bounded residual, NOT a declared-
+    provenance break. Folding on the originator would drop human dashboard codex
+    sessions, which is the worse break.

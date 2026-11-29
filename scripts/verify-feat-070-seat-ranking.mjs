@@ -154,15 +154,19 @@ async function runFixture(appJsPath, BASE, PORT) {
  * to a sibling in public/ so its ./lib/* imports still resolve. */
 function buildPrefixSibling() {
   const src = fs.readFileSync(APP_JS, 'utf8');
-  const POST = `  const windowRank = (x) => (withinRecentWindow(x) ? 0 : 1);
+  const POST = `  const foldRank = (x) => (foldsFromList(x) ? 1 : 0);
+  const windowRank = (x) => (withinRecentWindow(x) ? 0 : 1);
   const briefRank = (x) => (isBriefSession(x) ? 1 : 0);
   const ranked = pool.slice().sort((a, b) =>
-    windowRank(a) - windowRank(b)
+    foldRank(a) - foldRank(b)
+    || windowRank(a) - windowRank(b)
     || briefRank(a) - briefRank(b)
     || (isAttentionSession(b) ? 1 : 0) - (isAttentionSession(a) ? 1 : 0));`;
-  const PRE = `  const briefRank = (x) => (isBriefSession(x) ? 1 : 0);
+  const PRE = `  const foldRank = (x) => (foldsFromList(x) ? 1 : 0);
+  const briefRank = (x) => (isBriefSession(x) ? 1 : 0);
   const ranked = pool.slice().sort((a, b) =>
-    briefRank(a) - briefRank(b)
+    foldRank(a) - foldRank(b)
+    || briefRank(a) - briefRank(b)
     || (isAttentionSession(b) ? 1 : 0) - (isAttentionSession(a) ? 1 : 0));`;
   if (!src.includes(POST)) throw new Error('could not find the post-fix ranking block to revert — update this test');
   const out = src.replace(POST, PRE);

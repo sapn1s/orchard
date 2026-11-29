@@ -90,6 +90,7 @@ function preChangeCopy() {
   const libDir = path.join(dir, 'lib');
   fs.mkdirSync(libDir);
   for (const f of fs.readdirSync(path.join(HERE, 'lib'))) {
+    if (fs.statSync(path.join(HERE, 'lib', f)).isDirectory()) continue; // e.g. lib/seccomp (a data dir, not a module)
     fs.copyFileSync(path.join(HERE, 'lib', f), path.join(libDir, f));
   }
   fs.writeFileSync(path.join(libDir, 'git-shim.mjs'), stripped);

@@ -475,7 +475,7 @@ async function main() {
     if (claude && !claude.disabled) { claude.click(); via = 'click'; } else s.pickProvider('anthropic');
     if (document.querySelector('#provPop')?.classList.contains('open')) btn?.click();
     let persisted = null;
-    try { persisted = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[key] ?? null; } catch { persisted = 'UNPARSEABLE'; }
+    try { persisted = (() => { const pre = `cs-ovr:${key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { persisted = 'UNPARSEABLE'; }
     return { via, view: s.providerView(), memArmed: 'provider' in s.state.overrides, persisted };
   }, OVR_KEY_A);
   const clickProject = (name) => page.evaluate((nm) => {
@@ -490,7 +490,7 @@ async function main() {
   // ---- (e) THE ROUND-2 BREAK: open the locked OpenAI session in project A
   // (default Claude), then click project B (default OpenAI — the verifier's worst
   // case: picking Claude there differs from B's default, so it would be ARMED).
-  await page.evaluate(() => localStorage.removeItem('cs-overrides'));
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('cs-ovr:')) localStorage.removeItem(k); }); // BUG-198 round 4 — per-field keys
   await page.evaluate((args) => {
     const s = window.__station;
     const p = s.state.projects.find((x) => x.id === args.pid);
@@ -538,19 +538,17 @@ async function main() {
     s.paintProvPop();
     s.pickProvider('anthropic');
     let unpinnedPersisted = null;
-    try { unpinnedPersisted = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[args.key] ?? null; } catch { unpinnedPersisted = 'UNPARSEABLE'; }
+    try { unpinnedPersisted = (() => { const pre = `cs-ovr:${args.key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { unpinnedPersisted = 'UNPARSEABLE'; }
     const unpinned = { memArmed: 'provider' in s.state.overrides, persisted: unpinnedPersisted };
     // the round-2 writer, constructed:
     s.state.overrides.provider = 'anthropic';
-    const all = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}');
-    all[args.key] = { ...(all[args.key] ?? {}), provider: 'anthropic' };
-    localStorage.setItem('cs-overrides', JSON.stringify(all));
+    localStorage.setItem(`cs-ovr:${args.key}:provider`, JSON.stringify('anthropic')); // BUG-198 round 4 — per-field keys
     let persisted = null;
-    try { persisted = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[args.key] ?? null; } catch { persisted = 'UNPARSEABLE'; }
+    try { persisted = (() => { const pre = `cs-ovr:${args.key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { persisted = 'UNPARSEABLE'; }
     const broken = { view: s.providerView(), persisted, unpinned };
     s.declareLockedProvider(args.id, saved); // the server's declaration — heals memory + storage
     let after = null;
-    try { after = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[args.key] ?? null; } catch { after = 'UNPARSEABLE'; }
+    try { after = (() => { const pre = `cs-ovr:${args.key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { after = 'UNPARSEABLE'; }
     return { broken, healed: { view: s.providerView(), persisted: after, memArmed: 'provider' in s.state.overrides } };
   }, { id: OAI_ID, key: OVR_KEY_A });
   check('MUST-FAIL (e, synthesized): the round-2 writer\'s state (Claude armed + PERSISTED under the locked key) is flagged by the persisted-file check',
@@ -583,7 +581,10 @@ async function main() {
   // next to a legitimate armed field), reopen the session, and it must be healed:
   // provider gone, the unrelated armed field kept.
   await page.evaluate((key) => {
-    localStorage.setItem('cs-overrides', JSON.stringify({ [key]: { provider: 'anthropic', permissionMode: 'plan' } }));
+    // BUG-198 round 4 — the store is per-field keys (the blob was migrated once at load).
+    for (const k of Object.keys(localStorage)) if (k.startsWith(`cs-ovr:${key}:`)) localStorage.removeItem(k);
+    localStorage.setItem(`cs-ovr:${key}:provider`, JSON.stringify('anthropic'));
+    localStorage.setItem(`cs-ovr:${key}:permissionMode`, JSON.stringify('plan'));
   }, OVR_KEY_A);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!window.__station?.state?.projects?.length, null, { timeout: 30000 });
@@ -597,7 +598,7 @@ async function main() {
   const healed = await page.evaluate((key) => {
     const s = window.__station;
     let saved = null;
-    try { saved = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[key] ?? null; } catch { saved = 'UNPARSEABLE'; }
+    try { saved = (() => { const pre = `cs-ovr:${key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { saved = 'UNPARSEABLE'; }
     return { saved, mem: { ...s.state.overrides }, view: s.providerView() };
   }, OVR_KEY_A);
   check('(g) a wrong provider override already persisted for a locked session is removed on reopen (memory AND storage)',
@@ -778,7 +779,10 @@ async function main() {
   ].map((l) => JSON.stringify(l)).join('\n') + '\n');
   const KEY3 = `${enc3} ${OAI3}`;
   await page.evaluate((key) => {
-    localStorage.setItem('cs-overrides', JSON.stringify({ [key]: { provider: 'anthropic', model: 'gpt-5-codex' } }));
+    // BUG-198 round 4 — the store is per-field keys (the blob was migrated once at load).
+    for (const k of Object.keys(localStorage)) if (k.startsWith(`cs-ovr:${key}:`)) localStorage.removeItem(k);
+    localStorage.setItem(`cs-ovr:${key}:provider`, JSON.stringify('anthropic'));
+    localStorage.setItem(`cs-ovr:${key}:model`, JSON.stringify('gpt-5-codex'));
   }, KEY3);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction((name) => {
@@ -832,7 +836,7 @@ async function main() {
   await page.waitForFunction((id) => window.__station.lockedProviderOf(id) === 'openai', OAI3, { timeout: 15000 }).catch(() => {});
   const afterJ = await page.evaluate((key) => {
     let saved = null;
-    try { saved = JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[key] ?? null; } catch { saved = 'UNPARSEABLE'; }
+    try { saved = (() => { const pre = `cs-ovr:${key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { saved = 'UNPARSEABLE'; }
     return { saved, view: window.__station.providerView() };
   }, KEY3);
   check('(j) afterwards the stale provider is gone from storage, the legitimate model pick survives, and the view shows openai',
@@ -976,7 +980,7 @@ async function main() {
   const m1 = await drawerTry();
   check('(m1) pre-pin (transcript fetch held): the drawer session-scope provider control is disabled, refuses the switch, and says why',
     m1.pinned === null && gradeDrawerRefused(m1), m1);
-  const m1Persist = await page.evaluate((key) => { try { return JSON.parse(localStorage.getItem('cs-overrides') ?? '{}')[key] ?? null; } catch { return 'UNPARSEABLE'; } }, `${enc3} ${M1}`);
+  const m1Persist = await page.evaluate((key) => { try { return (() => { const pre = `cs-ovr:${key}:`; const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith(pre)) o[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); return Object.keys(o).length ? o : null; })() /* BUG-198 round 4 — per-field keys */; } catch { return 'UNPARSEABLE'; } }, `${enc3} ${M1}`);
   check('(m1) pre-pin: nothing is persisted for the session', !persistedProvider(m1Persist), m1Persist);
   await closeDrawer();
   releaseM();

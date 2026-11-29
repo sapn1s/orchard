@@ -22,8 +22,9 @@
  *   A/B the incident: queued mid-turn, the page reloaded / switched away, the
  *       turn ended and the host closed — sent once, visible, answered.
  *   C.  reload while the turn still runs — once, after the turn, never into it.
- *   D.  another tab drives: this tab's typed Enter is NOT sent from here; the dock
- *       says so and offers Send now, which queues it for that session's pause.
+ *   D.  a second tab joins a session another tab is running (FEAT-197 co-driver;
+ *       was BUG-149's single-driver lock): its mid-turn Enter waits in the server
+ *       outbox, never enters the running turn, goes once after it, both tabs show it.
  *   E.  (round-1 attack) two real tabs — once; both docks agree.
  *   F.  order: three queued rows go as one turn in the order typed; rows across
  *       a server restart keep their order.
@@ -1190,9 +1191,18 @@ try {
     } finally { await ctx.close(); await waitIdleNoBridge(W, srv); }
   }
 
-  /* ═══ D. another tab drives ═══ */
+  /* ═══ D. a second tab on a session another tab is running ═══ */
+  /*
+   * Re-pointed 2026-11-11 (FEAT-197). This leg used to assert BUG-149's single-driver
+   * lock — the second tab was refused ("another tab is driving") and its Enter parked
+   * as a `failed` row for a manual Send again. FEAT-197 removed that lock on purpose:
+   * the second tab now JOINS the live session as a co-driver. What BUG-217 needs from
+   * this scenario never depended on the lock: a message typed in a tab that did NOT
+   * start the running turn is held by the SERVER's outbox, is never written into the
+   * running turn, is delivered exactly once after it, and every tab shows it.
+   */
   if (want('D')) {
-    console.log('\n=== D. another tab drives the session — this tab\'s Enter is not sent from here; Send now queues it ===');
+    console.log('\n=== D. a second tab joins the session another tab is running — its mid-turn Enter waits in the server outbox, then goes once, after the turn ===');
     const ctx = await browser.newContext();
     const driver = await newTab(ctx);
     const other = await newTab(ctx);
@@ -1201,20 +1211,23 @@ try {
       await typeSend(driver, 'seed D [[fake:{"op":"sleep","ms":6000}]]');
       await driver.waitForFunction(() => window.__station.state.busy === true && window.__station.state.live, null, { timeout: 45_000 });
       await openAt(other, W, srv);
-      await sleep(800);
-      await typeSend(other, 'QUEUED-D typed in the tab that does not drive');
-      const row = await other.waitForFunction(() => [...document.querySelectorAll('#queueBox .qrow')].some((r) => r.querySelector('.qedit')?.value.includes('QUEUED-D')), null, { timeout: 15_000 }).then(() => true, () => false);
-      await sleep(8000); // the seed turn ends; a `failed` row is never sent by itself
-      const dd = await dock(other);
-      check('D: while the other tab drives, the row is NOT sent from here (CLI never saw it)', row && countIn(W, 'QUEUED-D') === 0, { atCli: countIn(W, 'QUEUED-D') });
-      check('D: the dock says, in plain words, that another tab is driving — and offers Send again (the user\'s call)',
-        dd.rows.some((r) => r.text.includes('QUEUED-D') && /another tab is driving/.test(r.status) && r.acts.includes('Send again')), dd);
-      await other.evaluate(() => [...document.querySelectorAll('#queueBox .qrow')].find((r) => r.querySelector('.qedit')?.value.includes('QUEUED-D'))?.querySelector('.qgo')?.click());
-      const went = await waitFor(() => (countIn(W, 'QUEUED-D') >= 1 ? true : null), 30_000, 250);
+      const joined = await other.waitForFunction(() => window.__station.state.live === true && window.__station.state.busy === true && !window.__station.state.liveElsewhere, null, { timeout: 20_000 }).then(() => true, () => false);
+      check('D: the second tab JOINS the running session (live and busy, not refused as driven elsewhere — FEAT-197)', joined,
+        await other.evaluate(() => ({ live: window.__station.state.live, busy: window.__station.state.busy, elsewhere: !!window.__station.state.liveElsewhere })));
+      await typeSend(other, 'QUEUED-D typed in the tab that did not start the turn');
+      const row = await other.waitForFunction(() => window.__station.state.queue.some((q) => q.text.includes('QUEUED-D') && q.state !== 'pending'), null, { timeout: 15_000 }).then(() => true, () => false);
+      const midTurn = countIn(W, 'QUEUED-D');
+      check('D: its mid-turn Enter is held by the server outbox (a dock row the server acknowledged) and NOT written into the running turn',
+        row && midTurn === 0, { row, atCliMidTurn: midTurn, dock: await dock(other) });
+      const went = await waitFor(() => (countIn(W, 'QUEUED-D') >= 1 ? true : null), 40_000, 250);
       await sleep(2500);
-      check('D: the user\'s Send again queued it for that session — sent once, into the session the other tab drives', !!went && countIn(W, 'QUEUED-D') === 1, { atCli: countIn(W, 'QUEUED-D') });
+      const fr = cliFrames(W);
+      const iSeed = fr.findIndex((f) => f.text.includes('seed D'));
+      const iQ = fr.findIndex((f) => f.text.includes('QUEUED-D'));
+      check('D: delivered exactly once, AFTER the running turn', !!went && countIn(W, 'QUEUED-D') === 1 && iSeed >= 0 && iQ > iSeed, { atCli: countIn(W, 'QUEUED-D'), iSeed, iQ });
       const driverSaw = await driver.waitForFunction(() => [...document.querySelectorAll('#panes .you')].some((b) => b.textContent.includes('QUEUED-D')), null, { timeout: 10_000 }).then(() => true, () => false);
-      check('D: the driving tab shows the delivered message as a turn it now runs (outbox-turn)', driverSaw, { driverSaw });
+      const otherSaw = await other.waitForFunction(() => [...document.querySelectorAll('#panes .you')].some((b) => b.textContent.includes('QUEUED-D')), null, { timeout: 10_000 }).then(() => true, () => false);
+      check('D: BOTH tabs show the delivered message (the tab that started the turn too)', driverSaw && otherSaw, { driverSaw, otherSaw });
     } finally { await ctx.close(); await waitIdleNoBridge(W, srv); }
   }
 

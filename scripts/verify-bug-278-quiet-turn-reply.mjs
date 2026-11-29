@@ -389,7 +389,7 @@ async function clientRecoveryLeg(browser) {
  * CONTROLLABLE proxy, keepalive ON, a project registered, a page loaded through
  * the proxy, and a quiet subagent turn started. Returns the handles the leg needs.
  */
-async function recoveryHarness(browser, tag, token, quietMs, viewport = { width: 1180, height: 900 }) {
+async function recoveryHarness(browser, tag, token, quietMs, viewport = { width: 1180, height: 900 }, extraEnv = {}) {
   const serverPort = await freePort();
   const proxyPort = await freePort();
   const DATA = mkTmp('data');
@@ -405,6 +405,7 @@ async function recoveryHarness(browser, tag, token, quietMs, viewport = { width:
     CLAUDE_STATION_WS_PING_MS: String(PING_MS),
     CLAUDE_STATION_ALLOWED_ORIGINS: `http://127.0.0.1:${proxyPort}`,
     CLAUDE_STATION_ALLOWED_HOSTS: `127.0.0.1:${proxyPort}`,
+    ...extraEnv,
   });
   if (!(await waitHealth(serverPort))) throw new Error('scratch server never became healthy');
   const projectId = await registerProject(serverPort, WORK, `b278-${tag}`, { provider: 'openai', model: null, permissionMode: 'bypassPermissions' });
@@ -853,6 +854,15 @@ async function reloadControlLeg(browser) {
  * scroll position, never swallowed. A CONTROL with no recovery in flight shows the same
  * write happens normally (so a swallow would be a real regression, not a no-op).
  */
+/*
+ * FEAT-197 — legs N and P test the TRANSCRIPT recovery path (gap reads after a
+ * successful probe). Since FEAT-197 a dropped tab on a still-live session recovers
+ * from the stream ring first and never reaches those reads, so these two legs boot
+ * their server with the fast path off (CLAUDE_STATION_DISABLE_REPLAY_FASTPATH,
+ * index.ts) — the fallback they guard is still the path a tab takes whenever the
+ * ring cannot serve it (replay-gap, a restarted server, an ended session).
+ */
+const NO_FASTPATH = { CLAUDE_STATION_DISABLE_REPLAY_FASTPATH: '1' };
 async function userScrollUrlLeg(browser) {
   console.log(`\n========== LEG N — a user scroll DURING recovery writes the URL's &i= (r8 swallow must-FAIL) ==========`);
   const token = `SCROLL-${Date.now().toString(36)}`;
@@ -861,7 +871,7 @@ async function userScrollUrlLeg(browser) {
   // renders the persisted indexed tail (the prompt is persisted at #0 early) AND
   // reattaches the still-live bridge — exactly what a reload does. The view is then
   // both INDEXED and LIVE, the real r8 scenario (a reloaded, still-running session).
-  const h = await recoveryHarness(browser, 'N', token, 28000);
+  const h = await recoveryHarness(browser, 'N', token, 28000, undefined, NO_FASTPATH);
   await page_waitToken(h.page, token, 15000);
   await sleep(4000); // let the prompt (and early turn output) persist to the store
   await h.page.evaluate(() => window.__station.reopenAtLatest());
@@ -1004,7 +1014,7 @@ const isGapRead = (url) => /\/api\/transcript\//.test(url) && !isProbe(url);
 async function failedGapLeg(browser) {
   console.log(`\n========== LEG P — successful probe then FAILING gap reads: the user's own message bubble is PRESERVED (r9 must-FAIL) ==========`);
   const token = `FAILGAP-${Date.now().toString(36)}`;
-  const h = await recoveryHarness(browser, 'P', token, 18000);
+  const h = await recoveryHarness(browser, 'P', token, 18000, undefined, NO_FASTPATH);
   await page_waitToken(h.page, token, 10000);
   const before = await h.page.evaluate(VIEW_STATE(token));
   check('leg P PRECONDITION: the user\'s own message bubble is visible before the drop', before.hasToken, before);

@@ -95,3 +95,6 @@ BUG-313 made the per-session **permissionMode** have one server-owned, HMAC-seal
 
 ### 2026-11-29 — worker
 - **parked: never independently verified:** Drain 2026-11-29 finish lane: parked, no independent verdict recorded on any bytes. The code is committed in the drain commits (afdb2e3/d2dd8b9), unverified, so it blocks pushing origin/main..main. Next step: independent-verify --range over the committing commit (the --ticket mode cannot see committed bytes). Not run this round to keep quota (grey 5h near the stop).
+
+### 2026-11-29 — worker (drain fixing r2)
+- **not a push blocker: unbuilt:** IV mx1feyvd-f9933115 (run 5a1032b3, --range synthetic-base..e7dfba4) was BROKEN only on BUG-314 criteria; my requirement (r2/gA-req.md in the drain dir) wrongly listed BUG-314 as built. The committed bytes deliberately refuse model/effort at POST /settings with a 400 naming BUG-314, and WS set-model still drives the live model. That is the BUG-313 narrowing, not a BUG-314 fix. BUG-314 stays OPEN and unbuilt; no typed verdict recorded (the run judged absent work). The earlier 'code is committed in afdb2e3' note was wrong: only this ticket file is. BUG-293/313 re-run without BUG-314: mx1fjj3f-69ff37bb.

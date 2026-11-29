@@ -1588,6 +1588,21 @@
       "verify_mode": "mixed-state",
       "same_provider": true,
       "fallback_reason": "same-provider-requested"
+    },
+    {
+      "id": "FEAT-126",
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "4c05ba93-fea0-4476-be95-18e139b5bca0",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T05:59:14.387Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1feyxy --range synthetic-base..e7dfba4 (committed bytes). 4 REACHABLE: re-declared REQ id binds the stale answer (cross-restart and same station); identical re-observed answer flips seen to unread; answer for undeclared id pre-answers a later question. Cross-provider owed."
     }
   ]
 }

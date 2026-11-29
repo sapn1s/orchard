@@ -11,9 +11,9 @@
   "reported": "2026-11-20",
   "reported_by": "user",
   "owner": "unassigned",
-  "work_state": "done",
+  "work_state": "in_verification",
   "human_action": "none",
-  "updated": "2026-11-20",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -62,6 +62,20 @@
       "candidate": "a284329491acc4917e332c693c101464b2164e0b5527f48fb8669bab665beede",
       "verify_mode": "mixed-state",
       "note": "Clean-room HOLDS (same provider, OpenAI quota). Residuals: multi-row batch handed over under a server-minted uuid (no harm found); BUG-265 composer-restore fresh-uuid path not driven."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "c9c9dee3-960d-48b9-9b2a-a3d83d41c78c",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T05:59:33.841Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1feywm on committed bytes: editOutboxRow strips the row uuid, so a later create with the same uuid under a fresh nonce makes a 2nd row and both edited and original text deliver. Reach depends on a client fresh-nonce requeue (not traced). Cross-provider owed."
     }
   ],
   "verification_class": "fix",
@@ -117,3 +131,6 @@ The user's guess: maybe the same tab open on two devices.
 
 ### 2026-11-29 — worker
 - **HOLDS on older bytes, re-verify owed:** Drain 2026-11-29 finish lane: the latest verdict is HOLDS, but on OLDER bytes. Shared files in its candidate changed since (mostly public/app.js, src/server/index.ts and agent-bridge.ts, through other drained tickets). So the HOLDS does not cover HEAD, and the ticket blocks pushing origin/main..main until re-verified with independent-verify --range over the drain commits. Not re-dispatched this round (quota). Own suite on HEAD: verify-bug-302-double-delivery 22/0.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run c9c9dee3-960d-48b9-9b2a-a3d83d41c78c — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1feywm on committed bytes: editOutboxRow strips the row uuid, so a later create with the same uuid under a fresh nonce makes a 2nd row and both edited and original text deliver. Reach depends on a client fresh-nonce requeue (not traced). Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

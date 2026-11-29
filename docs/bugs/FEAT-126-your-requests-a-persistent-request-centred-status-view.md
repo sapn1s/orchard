@@ -3959,3 +3959,6 @@ UNREACHABLE. Round 27's two edits behave as specified and compose with the bound
 
 ### 2026-11-29 — worker
 - **HOLDS on older bytes, re-verify owed:** Drain 2026-11-29 finish lane: the latest verdict is HOLDS, but on OLDER bytes. Shared files in its candidate changed since (mostly public/app.js, src/server/index.ts and agent-bridge.ts, through other drained tickets). So the HOLDS does not cover HEAD, and the ticket blocks pushing origin/main..main until re-verified with independent-verify --range over the drain commits. Not re-dispatched this round (quota). Own suites on HEAD: verify-feat-126-r26 21/0, verify-feat-126-requests-store 70/0.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 4c05ba93-fea0-4476-be95-18e139b5bca0 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1feyxy --range synthetic-base..e7dfba4 (committed bytes). 4 REACHABLE: re-declared REQ id binds the stale answer (cross-restart and same station); identical re-observed answer flips seen to unread; answer for undeclared id pre-answers a later question. Cross-provider owed.. Typed entry in verification-ledger.json; this line is an echo, not proof.

@@ -13,7 +13,7 @@
   "owner": "unassigned",
   "work_state": "open",
   "human_action": "none",
-  "updated": "2026-11-25",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -59,7 +59,22 @@
     }
   ],
   "recurrence_evidence": [],
-  "verification": [],
+  "verification": [
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "4c05ba93-fea0-4476-be95-18e139b5bca0",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T05:59:17.302Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1feyxy on committed bytes: calm rail not wired into public/app.js (no railCalm/applyRailCollapse use, no collapse opt); #railCalm stays hidden. Matches the 2026-11-25 PARTIAL build (app.js lock-blocked). Cross-provider owed."
+    }
+  ],
   "verification_class": "fix",
   "body_slots": {
     "Diagnosis": false,
@@ -118,3 +133,6 @@ Thresholds drawn from the survey evidence:
 
 ### 2026-11-29 — worker
 - **parked: never independently verified:** Drain 2026-11-29 finish lane: parked, no independent verdict recorded on any bytes. The code is committed in the drain commits (afdb2e3/d2dd8b9), unverified, so it blocks pushing origin/main..main. Next step: independent-verify --range over the committing commit (the --ticket mode cannot see committed bytes). Not run this round to keep quota (grey 5h near the stop).
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 4c05ba93-fea0-4476-be95-18e139b5bca0 — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1feyxy on committed bytes: calm rail not wired into public/app.js (no railCalm/applyRailCollapse use, no collapse opt); #railCalm stays hidden. Matches the 2026-11-25 PARTIAL build (app.js lock-blocked). Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.

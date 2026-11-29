@@ -102,6 +102,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "IV mx1e0cki on range 9a08340^..9a08340. All data-loss attacks passed. BROKEN on F1: restore cleanup EACCES with a 0555 dir (reachable, no data lost; identical on origin/main, pre-existing) and F2: 0644 root not fatal (unreachable)."
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "fb2cbf20-146e-4184-a8ab-f5a8bf24653b",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T05:56:12.108Z",
+      "author": "worker (drain fixing r2)",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "IV mx1f9k5s on the rescoped contract: prune at keep limit guts a snapshot whose tree holds a 0555 dir (rmSync EACCES swallowed), then restore of it drops live files. Probe: identical on origin/main, pre-existing; same class as BUG-318."
     }
   ],
   "verification_class": "fix",
@@ -163,3 +177,6 @@
 
 ### 2026-11-29 — worker (drain fixing r2)
 - **design review: RESCOPE:** Clean-room IV on the r3 bytes: mx1e0cki-520ca6df (dispatch c52941b1, anthropic, same-provider, --range 9a08340^..9a08340) BROKEN, recorded. Every data-loss attack passed (mixed-depth unreadables, 0555/0644 dirs, symlinks, keep=1 side-effect-free refusal, 3 simulated races, partial-snapshot restore). Findings: F1 REACHABLE, restore of a fully readable tree with a 0555 dir throws raw EACCES at rmSync(staging) and strands a staging dir (no data lost); F2 UNREACHABLE, a 0644 root gives an empty snapshot. Author measurement: probe r2/t266/ro-restore.ts in the drain dir gives IDENTICAL results on origin/main snapshots.ts (a666fd8) and HEAD, so F1 predates BUG-266. Third break, so WA §N design review held: non-author reviewer (dispatch anthropic session 232a2445, read-only, plan+review) chose RESCOPE: BUG-266 = unreadable-tolerant create() + restore refuses before any side effect; nothing in BUG-266 delta left to patch; KEEP-PATCHING loses because fixing pre-existing cleanup/prune defects under this ticket only resets its verification; REDESIGN loses because r3 already has the refuse-before-side-effects chokepoint. Reviewer also code-traced a pre-existing data-loss path the IVs missed (undo point pruned by its own create() after a clock step-back, BUG-007 protect design). Filed: BUG-317 (undo-point self-eviction, high), BUG-318 (F1 + F2 cleanup on read-only dirs, medium). BUG-316 unchanged. Next: re-run the IV against the rescoped contract.
+
+### 2026-11-29 — worker (drain fixing r2)
+- **Verification recorded:** dispatch anthropic run fb2cbf20-146e-4184-a8ab-f5a8bf24653b — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1f9k5s on the rescoped contract: prune at keep limit guts a snapshot whose tree holds a 0555 dir (rmSync EACCES swallowed), then restore of it drops live files. Probe: identical on origin/main, pre-existing; same class as BUG-318.. Typed entry in the record's verification[]; this line is an echo, not proof.

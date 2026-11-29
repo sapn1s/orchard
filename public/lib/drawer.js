@@ -3541,6 +3541,8 @@ const WIRING_STATE = {
       if (n(res.removed)) parts.push(`${n(res.removed)} removed (in the pre-restore snapshot)`);
       if (n(res.preservedExcluded)) parts.push(`${n(res.preservedExcluded)} excluded dirs left untouched`);
       if (pre) parts.push(`undo: ${pre}`);
+      // BUG-318: the restore completed but its temporary copy was left behind.
+      if (res.cleanupWarning) parts.push(String(res.cleanupWarning));
       tell(tk, parts.join(' · '));
       d.restore = null;
     }

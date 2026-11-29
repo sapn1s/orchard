@@ -5831,7 +5831,8 @@ async function handleSnapshotsRoute(
           `${report.preservedExcluded.length ? report.preservedExcluded.join(', ') : 'none present'} ` +
           `(exclusions: ${report.exclusions.join(', ') || 'none'}). ` +
           `${report.removed.length ? `Removed ${report.removed.length} top-level entr(y/ies) that did not exist in the snapshot: ${report.removed.join(', ')}. ` : 'Nothing extra needed removing. '}` +
-          `Undo this with snapshot ${report.preRestoreSnapshotId}.`,
+          `Undo this with snapshot ${report.preRestoreSnapshotId}.` +
+          (report.cleanupWarning ? ` Note: ${report.cleanupWarning}` : ''),
       });
       return true;
     }

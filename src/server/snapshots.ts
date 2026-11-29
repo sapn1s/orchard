@@ -369,7 +369,10 @@ function planCopy(src: string, exclude: Set<string>): Plan {
       // names whose entries cannot be stat'ed or copied, so `cp -a` of its parent
       // would fail the whole snapshot. It is just as unreadable — same branch
       // (BUG-266 r2).
-      if (rel !== '') fs.accessSync(abs, fs.constants.X_OK);
+      // The ROOT is checked too: a 0644 project root lists but cannot be
+      // searched, and would otherwise give an empty "successful" snapshot
+      // (BUG-318 F2). Its failure falls through to the fatal branch below.
+      fs.accessSync(abs, fs.constants.X_OK);
     } catch (err) {
       // A directory we cannot read (permission) or that vanished mid-walk (a
       // race) is RECORDED and skipped, not silently dropped and not treated as
@@ -487,6 +490,71 @@ function cpReflink(sources: string[], destDir: string): void {
       );
     }
     throw new SnapshotError('copy-failed', `cp failed with exit ${r.status}`, stderr);
+  }
+}
+
+/**
+ * Delete a tree this module wrote (a snapshot, a staging dir), including one
+ * that holds read-only directories (BUG-318).
+ *
+ * `cp -a` reproduces a source dir's mode, so a project with a 0555 directory
+ * yields snapshot and staging trees with one, and plain `rmSync` then fails
+ * EACCES on its children — leaving a half-deleted tree behind. On that failure
+ * every real directory in the tree is made owner-writable+searchable (symlinks
+ * are never followed: lstat, and chmod only on what lstat says is a directory)
+ * and the delete retried. Only ever called on paths this module created.
+ */
+export function rmTree(target: string): void {
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EACCES' && code !== 'EPERM' && code !== 'ENOTEMPTY') throw err;
+  }
+  const open = (dir: string): void => {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(dir);
+    } catch {
+      return;
+    }
+    if (!st.isDirectory()) return;
+    if ((st.mode & 0o700) !== 0o700) fs.chmodSync(dir, (st.mode & 0o7777) | 0o700);
+    for (const n of fs.readdirSync(dir)) open(path.join(dir, n));
+  };
+  open(target);
+  fs.rmSync(target, { recursive: true, force: true });
+}
+
+/**
+ * rename() a top-level entry between parents. Linux refuses to move a DIRECTORY
+ * to a new parent unless the directory itself is writable (its `..` entry is
+ * rewritten), so a 0555 top-level dir would fail the swap. It is made
+ * owner-writable for the move and its own mode put back afterwards, on whichever
+ * side it ends up (BUG-318).
+ */
+function moveEntry(from: string, to: string): void {
+  let st: fs.Stats | null = null;
+  try {
+    st = fs.lstatSync(from);
+  } catch {
+    /* let rename report it */
+  }
+  const lift = st !== null && st.isDirectory() && (st.mode & 0o200) === 0;
+  if (lift) fs.chmodSync(from, (st!.mode & 0o7777) | 0o200);
+  try {
+    fs.renameSync(from, to);
+  } catch (err) {
+    if (lift) {
+      try { fs.chmodSync(from, st!.mode & 0o7777); } catch { /* best effort */ }
+    }
+    throw err;
+  }
+  // Never throws once the rename happened: the caller records a move only when
+  // this returns, and an unrecorded move would be skipped by the rollback.
+  if (lift) {
+    try { fs.chmodSync(to, st!.mode & 0o7777); } catch { /* mode stays u+w; content intact */ }
   }
 }
 
@@ -619,7 +687,7 @@ export function create(project: Project, opts: CreateOptions): CreateResult {
   const now = new Date();
   const id = newId(now);
   const staging = path.join(projDir, `.staging-${id}`);
-  fs.rmSync(staging, { recursive: true, force: true });
+  rmTree(staging);
   fs.mkdirSync(staging, { recursive: true });
 
   let meta: SnapshotMeta;
@@ -650,7 +718,7 @@ export function create(project: Project, opts: CreateOptions): CreateResult {
     // invisible rather than restorable-and-wrong.
     writeAtomic(path.join(staging, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
   } catch (err) {
-    fs.rmSync(staging, { recursive: true, force: true });
+    try { rmTree(staging); } catch { /* dot-prefixed: invisible to list(); the copy error is the one to report */ }
     throw err;
   }
 
@@ -710,7 +778,18 @@ export function remove(projectId: string, snapshotId: string): boolean {
     throw new SnapshotError('no-snapshot', `refusing to delete ${dir}: outside the snapshot store`);
   }
   if (!fs.existsSync(dir)) return false;
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Unlist FIRST, atomically: renamed to a dot-prefixed name in the same parent,
+  // which list() ignores. A delete that then fails part-way (a read-only dir in
+  // the tree, BUG-318) used to leave a still-LISTED snapshot with a gutted tree,
+  // and restoring it deleted live files the tree no longer held. Now the worst a
+  // failed delete leaves is unlisted litter, swept by the next prune.
+  const trash = path.join(path.dirname(dir), `.trash-${snapshotId}-${crypto.randomBytes(3).toString('hex')}`);
+  fs.renameSync(dir, trash);
+  try {
+    rmTree(trash);
+  } catch (err) {
+    console.warn(`[snapshots] ${snapshotId} unlisted but not fully deleted, left at ${trash}: ${(err as Error).message}`);
+  }
   return true;
 }
 
@@ -729,6 +808,14 @@ export function prune(projectId: string, keep: number, protect: readonly string[
   const all = list(projectId);
   const doomed = all.slice(k).filter((m) => !keepIds.has(m.id));
   const removed: string[] = [];
+  // Sweep litter from earlier deletes that could not finish (see remove()).
+  try {
+    for (const n of fs.readdirSync(projectSnapshotDir(projectId))) {
+      if (n.startsWith('.trash-')) {
+        try { rmTree(path.join(projectSnapshotDir(projectId), n)); } catch { /* retried next prune */ }
+      }
+    }
+  } catch { /* no store dir yet */ }
   for (const m of doomed) {
     try {
       if (remove(projectId, m.id)) removed.push(m.id);
@@ -794,6 +881,12 @@ export interface RestoreReport {
   snapshotCreatedAt: string;
   durationMs: number;
   forced: boolean;
+  /**
+   * Set when the restore itself COMPLETED but the redundant staging copy could
+   * not be deleted afterwards (BUG-318). The project is fully restored; this is
+   * leftover disk use beside it, named so the user can remove it.
+   */
+  cleanupWarning?: string;
 }
 
 /**
@@ -907,7 +1000,7 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
     const kids = fs.readdirSync(tree).map((n) => path.join(tree, n));
     for (let i = 0; i < kids.length; i += MAX_CP_ARGS) cpReflink(kids.slice(i, i + MAX_CP_ARGS), stageNew);
   } catch (err) {
-    fs.rmSync(staging, { recursive: true, force: true });
+    try { rmTree(staging); } catch { /* the staging error is the one to report */ }
     const e = err as Error;
     throw new SnapshotError(
       'stage-failed',
@@ -932,11 +1025,11 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
   const movedIn: string[] = [];
   try {
     for (const n of toMoveOut) {
-      fs.renameSync(path.join(hostPath, n), path.join(stageOld, n));
+      moveEntry(path.join(hostPath, n), path.join(stageOld, n));
       movedOut.push(n);
     }
     for (const n of snapNames) {
-      fs.renameSync(path.join(stageNew, n), path.join(hostPath, n));
+      moveEntry(path.join(stageNew, n), path.join(hostPath, n));
       movedIn.push(n);
     }
   } catch (err) {
@@ -944,20 +1037,23 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
     const rollbackErrors: string[] = [];
     for (const n of movedIn.reverse()) {
       try {
-        fs.renameSync(path.join(hostPath, n), path.join(stageNew, n));
+        moveEntry(path.join(hostPath, n), path.join(stageNew, n));
       } catch (r) {
         rollbackErrors.push(`${n}: ${(r as Error).message}`);
       }
     }
     for (const n of movedOut.reverse()) {
       try {
-        fs.renameSync(path.join(stageOld, n), path.join(hostPath, n));
+        moveEntry(path.join(stageOld, n), path.join(hostPath, n));
       } catch (r) {
         rollbackErrors.push(`${n}: ${(r as Error).message}`);
       }
     }
     const clean = rollbackErrors.length === 0;
-    if (clean) fs.rmSync(staging, { recursive: true, force: true });
+    // A cleanup failure here must not replace the typed rolled-back outcome.
+    if (clean) {
+      try { rmTree(staging); } catch { /* leftover beside the project; the rollback itself succeeded */ }
+    }
     throw new SnapshotError(
       clean ? 'restore-rolled-back' : 'restore-failed',
       clean
@@ -971,7 +1067,15 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
   // The old contents live on in the pre-restore snapshot, so the staging copy is
   // redundant and is removed. (It is a reflink copy — removing it frees nothing
   // that the snapshot is still holding.)
-  fs.rmSync(staging, { recursive: true, force: true });
+  // A failure HERE is after the swap completed: the project IS restored, so it
+  // must not be reported as a failed restore (BUG-318: it used to throw a raw
+  // EACCES for a project holding a read-only dir). It is surfaced as a warning.
+  let cleanupWarning: string | undefined;
+  try {
+    rmTree(staging);
+  } catch (err) {
+    cleanupWarning = `restore completed, but its temporary copy could not be deleted: ${staging} (${(err as Error).message})`;
+  }
 
   return {
     projectId: project.id,
@@ -985,6 +1089,7 @@ export function restore(project: Project, snapshotId: string, opts?: { forced?: 
     snapshotCreatedAt: meta.createdAt,
     durationMs: Date.now() - t0,
     forced: opts?.forced === true,
+    ...(cleanupWarning ? { cleanupWarning } : {}),
   };
 }
 

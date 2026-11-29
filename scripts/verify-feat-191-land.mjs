@@ -1345,6 +1345,53 @@ section('O. r11 — a packed-refs DUPLICATE or a non-UTF-8 ref name is refused u
   }
 }
 
+/* ───────────────────────────── P. r13 a promotable symref whose target is outside refs/ is unverifiable ───────────────────────────── */
+section('P. r13 fail-closed: a promotable symref to a pseudo-ref (ORIG_HEAD / CHERRY_PICK_HEAD) refuses the land');
+{
+  const landNow = (main, sr, journal, tip) => landTicket({ git: GIT, mainRepo: main, ticket: 'FEAT-P', scratchRoot: sr, journalPath: journal, orchardRoot: ORCHARD_ROOT, verifications: holdsFor(main, tip), title: 'x', runLandCheck: okStub, rawObjectScan: okScan });
+  const commonDirOf = (main) => gitOut(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  function setup() {
+    const { main, sr, journal } = freshMain();
+    const { tip } = branchCommit(main, sr, 'FEAT-P', { 'p.txt': 'feature\n' });
+    const c1 = gitOut(main, ['rev-parse', 'main']);
+    return { main, sr, journal, tip, c1 };
+  }
+  // P1 — the IV r12 finding, verbatim git commands: branch x -> ORIG_HEAD, then an ordinary `git reset --soft` moves ORIG_HEAD.
+  {
+    const s = setup();
+    git(s.main, ['update-ref', 'ORIG_HEAD', s.tip]);
+    const sym = git(s.main, ['symbolic-ref', 'refs/heads/x', 'ORIG_HEAD']);
+    const base = refLedgerSnapshot(s.main, { git: GIT }); appendJournal(s.journal, { type: 'baseline', snapshot: base });
+    const before = gitOut(s.main, ['rev-parse', 'refs/heads/x']);
+    git(s.main, ['reset', '-q', '--soft', 'HEAD']); // an ordinary command: ORIG_HEAD := HEAD (main's c1); main itself does not move
+    const after = gitOut(s.main, ['rev-parse', 'refs/heads/x']);
+    check('P1 setup: git accepted the symref and refs/heads/x really moved (tip -> c1) via ORIG_HEAD, main unmoved', sym.status === 0 && before === s.tip && after === s.c1 && gitOut(s.main, ['rev-parse', 'main']) === s.c1, JSON.stringify({ sym: sym.status, before, after }));
+    const snap = refLedgerSnapshot(s.main, { git: GIT });
+    check('P1 snapshot reports unverifiable symref-outside-refs (must-FAIL on r12: same=true, empty unverifiable)', (snap.unverifiable || []).some((u) => u.reason === 'symref-outside-refs'), JSON.stringify(snap.unverifiable));
+    const l = landNow(s.main, s.sr, s.journal, s.tip);
+    check('P1 land REFUSED unverifiable-worktree', l.ok === false && l.reason === 'unverifiable-worktree', `${l.ok} ${l.reason}`);
+  }
+  // P2 — hand-written tag `ref: CHERRY_PICK_HEAD` (a well-formed loose symref git can read).
+  {
+    const s = setup();
+    fs.writeFileSync(path.join(commonDirOf(s.main), 'refs', 'tags', 't'), 'ref: CHERRY_PICK_HEAD\n');
+    const snap = refLedgerSnapshot(s.main, { git: GIT });
+    check('P2 a tag symref to CHERRY_PICK_HEAD is unverifiable', (snap.unverifiable || []).some((u) => u.reason === 'symref-outside-refs'), JSON.stringify(snap.unverifiable));
+  }
+  // P3 controls — ordinary symrefs target refs/** and are never refused.
+  {
+    const s = setup();
+    git(s.main, ['update-ref', 'refs/remotes/origin/main', s.c1]);
+    git(s.main, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    git(s.main, ['symbolic-ref', 'refs/heads/alias', 'refs/heads/main']);
+    const snap = refLedgerSnapshot(s.main, { git: GIT });
+    check('P3 control: refs/remotes/origin/HEAD and a branch alias (symrefs into refs/) are NOT unverifiable', (snap.unverifiable || []).length === 0, JSON.stringify(snap.unverifiable));
+    appendJournal(s.journal, { type: 'baseline', snapshot: snap });
+    const l = landNow(s.main, s.sr, s.journal, s.tip);
+    check('P3 control: a normal land with ordinary symrefs SUCCEEDS', l.ok === true, `${l.ok} ${l.reason}`);
+  }
+}
+
 /* ───────────────────────────── summary ───────────────────────────── */
 console.log(`\n${failN === 0 ? 'ALL PASS' : 'FAILURES'}: ${pass} passed, ${failN} failed`);
 if (fails.length) for (const f of fails) console.log(`  ✗ ${f}`);

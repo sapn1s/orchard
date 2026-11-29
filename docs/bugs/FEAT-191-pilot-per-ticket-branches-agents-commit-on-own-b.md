@@ -5,7 +5,7 @@
   "title": "Pilot per-ticket branches: agents commit on own branch, land to main",
   "summary": "Agents in the Orchard project can never commit, so verified tickets end up mixed into hand-split batch commits. The pilot lets Claude lanes commit on their own local ticket branch only, verifies the branch, and lands each verified ticket on local main as one squash commit. Main and pushes stay gated.",
   "impact_if_we_wait": "Every verify lane keeps untangling foreign hunks (200–400 lane-min/month) and the user keeps splitting batch commits that mix verified and unfinished tickets.",
-  "current_need": "Closing clean-room IV of the r12 comment+test round (charter admits only findings reproduced with git commands or git-form writes). Blocks push of 433c323.",
+  "current_need": "Orchestrator: closing IV found a branch symref to a pseudo-ref (UNREACHABLE). (A) accept as out-of-contract, or (B) 3-line fail-closed rule + one IV (recommended). Blocks push of 433c323.",
   "severity": "medium",
   "area": "agent git grant / ticket flow",
   "reported": "2026-10-15",
@@ -206,6 +206,20 @@
       "same_provider": true,
       "fallback_reason": "same-provider-requested",
       "note": "x"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "01dba007-bf12-4062-9356-66bb21a3b7fa",
+      "verdict": "broken",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T09:40:27.355Z",
+      "author": "drain r3 lane",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "r12 closing IV (mx1n7ssv, range 795375b). Rescoped contract held on 20+ git-form probes; 1 finding UNREACHABLE: a branch/tag symref whose target is a pseudo-ref (git symbolic-ref refs/heads/x ORIG_HEAD) moves when the pseudo-ref moves, same=true. Suite 250/0."
     }
   ],
   "verification_class": "fix",
@@ -881,3 +895,9 @@ Order: C1 → C2 → C4 → C3 → C5. C1 alone is guard-class, which is the mos
 
 ### 2026-11-29 — worker (drain r3)
 - **build r12: comment+test round (rescope):** r12 comment+test round per design review 0df51d84 (NO logic change). Premise re-checked on current main first: the ref-ledger.mjs CONTRACT paragraph still claimed packed-refs coverage "in every admin dir" while scanRefStorage reads only <common>/packed-refs (and git never reads an admin dir's packed-refs) - review still applies. (1) scripts/lib/ref-ledger.mjs header: CONTRACT reworded to the review's contract - for ref storage in forms git itself writes (any git command, env-scrubbed/hooks-bypassed included, or a well-formed hand-write), any change to a promotable ref's effective value flips the diff or reports unverifiable; explicitly NOT a claim that the map equals git's resolution of arbitrary bytes; OUT OF SCOPE = bytes git never writes (IV r11 C1/C2/C4); r10/r11 fail-closed rules kept. (2) admin-dir packed-refs claim deleted. (3) scripts/verify-feat-191-land.mjs section M: 3 accepted out-of-contract pins ooc-c1 (packed refname + trailing space), ooc-c2 (+ trailing CR), ooc-c4 (loose oid + garbage), each over a REAL git repo: snapshot same=true, unverifiable empty, land not refused by the ledger; detail records git's own view (rev-parse --verify refs/heads/side -> unresolved in all 3, i.e. the residual is real and the edit took effect). Pins, not fixes: no must-FAIL applies (they pin present behaviour so a silent change either way is noticed). Results: land 250/0 (was 244/0, +6), branch-mode 129/0, flow 49/0, lifecycle 56/0, metrics 92/0; npm run gate exit 0. regressed-from: FEAT-191 r9 build (its CONTRACT header added the admin-dir packed-refs overclaim). Bucket: session-lifecycle/regression-prone - closing clean-room IV follows (anthropic, same-provider; cross-provider owed).
+
+### 2026-11-29 — drain r3 lane
+- **Verification recorded:** dispatch anthropic run 01dba007-bf12-4062-9356-66bb21a3b7fa — VERDICT: BROKEN — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — r12 closing IV (mx1n7ssv, range 795375b). Rescoped contract held on 20+ git-form probes; 1 finding UNREACHABLE: a branch/tag symref whose target is a pseudo-ref (git symbolic-ref refs/heads/x ORIG_HEAD) moves when the pseudo-ref moves, same=true. Suite 250/0.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker (drain r3)
+- **closing IV BROKEN (UNREACHABLE) — parked, orchestrator call:** r12 closing IV BROKEN, budget spent, PARKED for an orchestrator call. IV mx1n7ssv-cfba8834 (anthropic run 01dba007, same-provider, cross-provider owed), range 795375b (r12 commit). Fixer test 250/0. The rescoped contract HELD on 20+ git-form probes (update-ref with hooks bypassed and env scrubbed, a hand-written loose ref over a packed one, pack-refs, sha256 repos, tag/remote/notes/replace/stash refs, per-worktree refs, ghost worktree HEAD, symref retarget). ONE finding, tagged UNREACHABLE by the verifier: a promotable ref that is a SYMREF TO A PSEUDO-REF (git symbolic-ref refs/heads/x ORIG_HEAD, or a hand-written 'ref: CHERRY_PICK_HEAD' tag) changes effective value when the pseudo-ref moves (git update-ref ORIG_HEAD, or an ordinary git reset --soft), but diff same=true with empty unverifiable: scanRefStorage records only the symref text, and pseudo-refs are out of contract. It is reproduced with real git commands, so it falls inside the r12 contract as worded; reaching it takes a deliberate symbolic-ref to a root *_HEAD name. Options for the orchestrator: (A) ACCEPT and add 'promotable symref whose target is outside refs/**' to the out-of-contract list (comment + pin, no IV); (B) one fail-closed rule (a promotable symref whose target is not under refs/ is unverifiable; ordinary symrefs such as refs/remotes/origin/HEAD target refs/**), plus a test and one IV. Recommend B: about 3 lines, git never creates such a symref, and it removes the only git-command path. No change made in this lane.

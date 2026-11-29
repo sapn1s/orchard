@@ -908,3 +908,11 @@ worth its risk.
 
 ### 2026-11-29 — dispatch anthropic
 - **Verification recorded:** dispatch anthropic run 85af2753-82a8-44df-9ca2-3102218eac89 — VERDICT: HOLDS — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — IV mx1qq70m (fallback-C charter: P + H1-H4, 88e87e9..04192e6): fixer 26/0, r10 19/0, push-range 77/0; replace-refs attack held. Untested: concurrent pushes, mirror/all/tags forms, network URLs. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — drain-r6-lane
+- **landing: HOLDS; push blocked by stale service check until restart:** Landing (drain r6).
+  - IV mx1qq70m-5780c233 HOLDS (anthropic run 85af2753, same-provider; cross-provider owed). The charter was fallback C: property P plus H1-H4. The range was 88e87e9..04192e6 and the fixer scored 26/0.
+  - Gate passes. `install-hooks --all-registered` reports: 12 installed, 1 already in force (orchard), 0 failed, 10 non-git, 2 dir-gone.
+  - Ticket survey of origin/main..main (41 commits). The longest all-HOLDS prefix is 433c323 alone (ARCH-023, BUG-268, BUG-272, FEAT-191). The first blocker is 7525cb2, because FEAT-215 is BLOCKED with latest verdict BROKEN (2026-11-26).
+  - The push is NOT done. The running service's push check (old code) classifies the newly installed v3 hook as an "OLDER Orchard pre-push hook (not v2)", so `orchard-leak-check --push` exits 2 and the PreToolUse guard refuses the push as a gate failure. The repo's current preflight on the same repo says PASS: 41 commits, 0 hits.
+  - To unblock: restart claude-station (it loads the v3-aware check), then push 433c323:refs/heads/main. The service was not restarted, per the charter.

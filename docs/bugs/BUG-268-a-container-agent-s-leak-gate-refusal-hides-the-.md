@@ -5,7 +5,7 @@
   "title": "a container agent's leak-gate refusal hides the hits it must fix",
   "summary": "A containerised project's commit was refused by the host leak gate, but the refusal collapsed to an elided blob that dropped all 25 hits; the agent could not re-run the authoritative gate on demand, and the repo-local preflight passed regardless, so it guessed.",
   "impact_if_we_wait": "Agents in container projects keep getting unactionable leak refusals, cannot see or confirm fixes, waste rounds hand-reproducing the gate, and may ship wrong guesses or give up on legitimate commits.",
-  "current_need": "Greenlight an implement round: safe first slice is the --summary hits-first/waiver-collapse fix; endpoint + preflight + onboard migration need the external (openai) review on quota reset.",
+  "current_need": "none: HOLDS same-provider on committed bytes (IV mx1b82bm); cross-provider verify owed.",
   "severity": "high",
   "area": "server / leak-gate",
   "reported": "2026-10-23",
@@ -13,7 +13,7 @@
   "owner": "unassigned",
   "work_state": "verified",
   "human_action": "none",
-  "updated": "2026-10-24",
+  "updated": "2026-11-29",
   "decision": null,
   "decision_history": [],
   "success_criteria": [
@@ -113,6 +113,20 @@
       "harness": "scripts/independent-verify.mjs",
       "candidate": "488d46e3acc6f50abfa72355e62be2c89348f884c95817173d7a05ca1b54e8ad",
       "verify_mode": "mixed-state"
+    },
+    {
+      "provider": "anthropic",
+      "model": null,
+      "run_id": "6c7fe49d-b262-4b46-aa4e-4a9eb2471d10",
+      "verdict": "holds",
+      "verdict_on": "2026-11-29",
+      "recorded_at": "2026-11-29T04:03:52.384Z",
+      "author": "dispatch anthropic",
+      "recorded_by": "board-tool",
+      "harness": "scripts/independent-verify.mjs",
+      "same_provider": true,
+      "fallback_reason": "same-provider-requested",
+      "note": "HOLDS on committed bytes via --range 433c323^..HEAD (IV mx1b82bm). Fixer 43/0 confined. Not run: live container refusal, real host endpoint over the wire. Cross-provider owed."
     }
   ],
   "verification_class": "plan+review",
@@ -354,3 +368,9 @@ not authoritative instead of printing PASS.
 
 ### 2026-11-29 — worker (drain lane)
 - **parked: IV cannot freeze committed bytes:** Drain re-verify (2026-11-29), PARKED. Since HOLDS f53c72df (candidate 488d46e3, 2026-10-24), 5 of its 6 frozen files changed: the leak gate +453/-98, claude-runtime +140/-12, the git shim +20/-1, leak-source +4/-1, the leak-check suite +10/-2. So the old HOLDS does not cover the bytes being pushed. Suites on the current bytes (confined) are green: leak-check-client 43/0, leak-check 19/0, secret-value 44/0, feat-130 173/0, feat-156 73/0. A fresh clean-room IV could not run (mx19jcg1 exit 2): the --ticket mixed freeze diffs against HEAD, and committed files have nothing to freeze. --range on commit 433c323 is an 83-file, 17k-line diff. Reason parked: tool gap; it needs IV support for re-verifying committed ticket bytes (a freeze against a chosen base), or a pre-commit freeze. Cross-provider owed.
+
+### 2026-11-29 — dispatch anthropic
+- **Verification recorded:** dispatch anthropic run 6c7fe49d-b262-4b46-aa4e-4a9eb2471d10 — VERDICT: HOLDS — SAME-PROVIDER (fallback: same-provider-requested; cross-provider decorrelation did not happen) — HOLDS on committed bytes via --range 433c323^..HEAD (IV mx1b82bm). Fixer 43/0 confined. Not run: live container refusal, real host endpoint over the wire. Cross-provider owed.. Typed entry in the record's verification[]; this line is an echo, not proof.
+
+### 2026-11-29 — worker
+- **HOLDS on committed bytes:** Correction to the earlier entry today ('parked: IV cannot freeze committed bytes'): that reason was wrong. --ticket only sees uncommitted diffs, but independent-verify --range verifies committed bytes. Re-verified with --range 433c323^..HEAD, so the room is HEAD: IV mx1b82bm-6fe7f66e, dispatch run 6c7fe49d-b262-4b46-aa4e-4a9eb2471d10, anthropic, same-provider, VERDICT: HOLDS, contract VALID, manifest-backed, adversarial case overflow-hits-awkward-lines. Fixer test verify-bug-268-leak-check-client (confined) 43/0 in the room. The verifier could not run the real containerised refusal end to end or the live host leak-check endpoint over the wire; those rest on the fixture suites. Cross-provider verify owed (OpenAI at 96% weekly).

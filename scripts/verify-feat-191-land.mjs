@@ -1062,6 +1062,37 @@ section('M. r8 ref-storage walk — the 15-item attack list over REAL worktrees'
     check('(ooc-reg) a promotable ref in a LIVE worktree admin refs/ IS detected (snapshot flips)', d.same === false && d.added.some((k) => k.endsWith(':refs/heads/evil')), JSON.stringify(d.added));
     check('(ooc-reg) land REFUSED ledger-alarm on the promotable admin-dir ref', landNow(main, sr, journal, tip).reason === 'ledger-alarm');
   }
+
+  /* ───── FEAT-191 r12 ACCEPTED OUT-OF-CONTRACT: bytes git never writes (design review 0df51d84) ─────
+   * IV r11 (run mx18v2vj) found crafted byte edits that make git stop resolving a ref while the parsed
+   * map is unchanged. The user accepted that residual (via the orchestrator, 2026-11-29): the contract is
+   * ref storage in forms GIT ITSELF WRITES. These PIN the current behaviour — snapshot unchanged, land
+   * not refused by the ledger — so a silent change in either direction is noticed. `gitSees` records
+   * git's own view of the ref after the edit, as evidence of what is being accepted. */
+  const gitSees = (main, ref) => { try { return gitOut(main, ['rev-parse', '--verify', '-q', ref]) || '(unresolved)'; } catch { return '(unresolved)'; } };
+  function oocCrafted(label, craft) {
+    const { main, sr, journal } = freshMain();
+    const { tip } = branchCommit(main, sr, 'FEAT-M', { 'b.txt': 'feature\n' });
+    const sha = gitOut(main, ['rev-parse', 'main']);
+    git(main, ['branch', 'side', sha]);
+    const ctx = { main, sha, common: commonDirOf(main) };
+    craft.before?.(ctx);
+    const base = refLedgerSnapshot(main, { git: GIT }); appendJournal(journal, { type: 'baseline', snapshot: base });
+    craft.edit(ctx);
+    const after = refLedgerSnapshot(main, { git: GIT });
+    const d = diffRefLedger(base, after);
+    const r = landNow(main, sr, journal, tip);
+    check(`(ooc-${label}) crafted bytes git never writes leave the snapshot unchanged (accepted residual)`, d.same === true && (after.unverifiable || []).length === 0, `diff=${JSON.stringify(d)} git:refs/heads/side=${gitSees(main, 'refs/heads/side')}`);
+    check(`(ooc-${label}) the ledger does not refuse the land (accepted residual)`, r.reason !== 'ledger-alarm' && r.reason !== 'unverifiable-worktree', JSON.stringify({ ok: r.ok, reason: r.reason }));
+  }
+  const packSide = ({ main }) => git(main, ['pack-refs', '--all']);
+  const editPacked = (fn) => ({ common }) => { const pr = path.join(common, 'packed-refs'); fs.writeFileSync(pr, fn(fs.readFileSync(pr, 'utf8'))); };
+  // (ooc-c1) a packed refname with a TRAILING SPACE — git no longer resolves it; the parser strips it.
+  oocCrafted('c1 packed trailing space', { before: packSide, edit: editPacked((t) => t.replace(/ refs\/heads\/side\n/, ' refs/heads/side \n')) });
+  // (ooc-c2) a packed refname with a trailing CR (not a CRLF ending of the file) — same class.
+  oocCrafted('c2 packed trailing CR', { before: packSide, edit: editPacked((t) => t.replace(/ refs\/heads\/side\n/, ' refs/heads/side\r\n')) });
+  // (ooc-c4) a LOOSE oid followed by garbage — git reports a broken ref; the parser takes the hex prefix.
+  oocCrafted('c4 loose oid + garbage', { edit: ({ common, sha }) => fs.writeFileSync(path.join(common, 'refs', 'heads', 'side'), sha + 'garbage\n') });
 }
 
 /* ───────────────────────────── N. r10 parsePackedRefs — no packed-refs line is ever silently dropped ───────────────────────────── */

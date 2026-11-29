@@ -74,6 +74,8 @@ import { resolveLaunchAccountDir } from './claude-accounts.ts';
 import { getSessionAccount, setSessionAccount } from './session-accounts.ts'; // FEAT-160 — the server-owned session→account binding.
 import { getSessionSettings, setSessionSetting } from './session-settings.ts'; // BUG-313 — the server-owned per-session permissionMode/model/effort record.
 import { effectiveLaunchAccount, type LaunchAccountSubject } from './launch-account.ts'; // BUG-255 r4 — the one launch-account authority.
+import { spawn as nodeSpawn } from 'node:child_process';
+import { agentSliceName, agentSpawnArgs, sliceSystemdRunAvailable } from './agent-slice.ts'; // FEAT-217 r8 — SURVIVE=0 Claude spawns join agents.slice
 import { brokerLifetimeForClose, reapHost, spawnSurvivable, survivalEnabled, type AttachHandle, type HostStatus, type SpawnedProcessLike, type SurvivalHandle, type SurvivalProbe } from './survival.ts';
 /*
  * ARCH-001: the bridge no longer decides its own liveness. It supplies the
@@ -2022,6 +2024,27 @@ export class AgentSession {
           );
           this.#survivalHandle = handle;
           return proc as never;
+        };
+      } else if (provider !== 'openai' && agentSliceName() && sliceSystemdRunAvailable()) {
+        /*
+         * FEAT-217 r8 — survival OFF (CLAUDE_STATION_SURVIVE=0, the operator
+         * kill-switch) used to fall through to the SDK's own in-cgroup spawn,
+         * so a direct Claude CLI ran as a plain server child OUTSIDE the
+         * memory-capped agents.slice (IV mx1fjj4o). Memory containment is
+         * orthogonal to restart-survival: hand the SDK the same seam with a
+         * scope-only wrapper from the shared chokepoint. `--scope` execs the
+         * CLI in place, so pid/stdio/env are the CLI's. Codex wraps itself
+         * (codex-runtime). Slice opt-out or no systemd-run: SDK default, as
+         * before. stderr is drained (bounded) so a chatty CLI never blocks on
+         * a full pipe — the SDK reads it only on its own spawn path.
+         */
+        spawnProcess = (o) => {
+          const plan = agentSpawnArgs(o.command, o.args, { collect: true });
+          const signal = (o as { signal?: AbortSignal }).signal;
+          const child = nodeSpawn(plan.command, plan.args, { cwd: o.cwd, env: o.env, stdio: ['pipe', 'pipe', 'pipe'], signal, windowsHide: true });
+          child.stderr?.on('data', () => {});
+          child.on('error', () => {}); // the SDK attaches its own error listener; never crash the server on an unhandled one
+          return child as never;
         };
       }
     } else {

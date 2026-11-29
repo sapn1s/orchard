@@ -637,10 +637,12 @@ function pushLabelsOnly(out: string): string {
 /**
  * BUG-272 — run EXACTLY what the ARCH-023 pre-push hook runs, for the CURRENT branch vs its
  * upstream, so an agent can see (and fix) what the user's `git push` will be refused for BEFORE
- * the user pushes. The hook runs `leak-gate.mjs --summary --push-range --push-remote=<remote>`
- * fed `<local ref> <local sha> <remote ref> <remote sha>` on stdin; the remote sha is taken from
- * the remote-tracking ref (what the destination last advertised to us) so already-published tips
- * are subtracted, exactly as a real push would. No `--own-project` is passed — the gate self-
+ * the user pushes. The hook runs `leak-gate.mjs --summary --push-range --push-url=<push URL>`
+ * once per push location, fed `<local ref> <local sha> <remote ref> <remote sha>` on stdin.
+ * ARCH-023 r10: the preflight does the same for each `git remote get-url --push --all` location.
+ * It sends an all-zero remote sha, so the gate subtracts only what that destination advertises
+ * (`git ls-remote`). The host's remote-tracking refs are never used: they are stale after a
+ * set-url, and cover a second push location they were never fetched from. No `--own-project` is passed — the gate self-
  * resolves the owner from the registry (own-project.mjs), identical to the hook. Read-only,
  * never writes, fail-closed on any scan error.
  */
@@ -677,19 +679,27 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
     remote = remotes[0];
   }
   const ZERO = '0'.repeat(40);
-  let remoteSha = ZERO;
-  let haveTracking = false;
-  try { remoteSha = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${remoteBranch}`]); haveTracking = !!remoteSha; }
-  catch { remoteSha = ZERO; haveTracking = false; }
-  const range = { branch, upstream, remote, remoteBranch, local: localSha, remoteSha: haveTracking ? remoteSha : null };
-  if (haveTracking && remoteSha === localSha) {
-    return { ok: true, verdict: 'nothing-to-push', reason: `${branch} is already at ${remote}/${remoteBranch} — nothing to push`, range };
-  }
+  // Informational only (shown in `range`). ARCH-023 r10: the remote-tracking ref is the host's own,
+  // possibly stale view of the remote, so it never decides what is judged or whether anything is
+  // pending. The gate learns what is published from the destination itself.
+  let remoteSha: string | null = null;
+  try { remoteSha = (await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${remoteBranch}`])) || null; }
+  catch { remoteSha = null; }
+  const range = { branch, upstream, remote, remoteBranch, local: localSha, remoteSha };
+  // ARCH-023 r10: the hook runs once per push LOCATION (git passes each URL as $2), so the preflight
+  // does the same. `get-url --push --all` lists every pushurl, or the url when there is no pushurl.
+  let urls: string[] = [];
+  try { urls = (await git(['remote', 'get-url', '--push', '--all', remote as string])).split('\n').map((s) => s.trim()).filter(Boolean); }
+  catch { return { ok: false, verdict: 'error', reason: `cannot resolve the push location(s) of remote ${remote}`, range }; }
+  if (!urls.length) return { ok: false, verdict: 'error', reason: `remote ${remote} has no push location`, range };
   const gate = hostLeakGatePath();
-  const stdinLine = `refs/heads/${branch} ${localSha} refs/heads/${remoteBranch} ${remoteSha || ZERO}\n`;
-  // Feed the hook's stdin to the gate via a spawned child (promisified execFile cannot write stdin).
-  const result = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
-    const cp = spawn(process.execPath, [gate, '--summary', '--push-range', `--push-remote=${remote}`], { cwd: repoPath });
+  // The stdin remote sha is all-zero: the gate subtracts what the destination advertises
+  // (`git ls-remote <url>`), never a host-side guess. If the destination cannot be listed, the
+  // gate scans the full history, which is more conservative than the real push.
+  const stdinLine = `refs/heads/${branch} ${localSha} refs/heads/${remoteBranch} ${ZERO}\n`;
+  const runGate = (url: string) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    // Feed the hook's stdin to the gate via a spawned child (promisified execFile cannot write stdin).
+    const cp = spawn(process.execPath, [gate, '--summary', '--push-range', `--push-url=${url}`], { cwd: repoPath });
     let out = ''; let err = '';
     const cap = LEAK_GATE_MAX_BUFFER;
     cp.stdout.on('data', (d) => { if (out.length < cap) out += d.toString(); });
@@ -699,24 +709,34 @@ export async function runPushLeakCheckForRepoAsync(repoPath: string | undefined 
     cp.stdin.on('error', () => { /* gate read all it needed */ });
     try { cp.stdin.end(stdinLine); } catch { /* child already gone */ }
   });
-  const combined = `${result.stdout}${result.stdout && result.stderr ? '\n' : ''}${result.stderr}`.trim();
-  if (result.code === 0) {
-    return { ok: true, verdict: 'pass', text: capGateOutput(pushLabelsOnly(combined)), range };
-  }
-  if (result.code === 1) {
-    return { ok: false, verdict: 'fail', text: capGateOutput(pushLabelsOnly(combined)), range };
-  }
-  // BUG-272 — surface the REAL abort cause, not the first stdout line. The gate's "LEAK GATE: ran …"
-  // banner is on STDOUT and sorts first in `combined`, so taking the first non-empty line reported the
-  // banner and dropped the actual reason (e.g. "LEAK GATE: ABORT — 1 invalid .leakgate-allow entry").
-  // Prefer the gate's ABORT line (on stderr), then any stderr line, then the first combined line.
   const lines = (s: string): string[] => s.split('\n').map((l) => l.trim()).filter(Boolean);
-  const cause = lines(result.stderr).find((l) => /ABORT|invalid|unreadable|cannot|refus|fail-closed/i.test(l))
-    ?? lines(result.stderr)[0]
-    ?? lines(combined)[0]
-    ?? 'the push-range scan could not be run';
-  return { ok: false, verdict: 'error', reason: `push-range scan aborted (fail-closed): ${cause.slice(0, 300)}`, range };
+  const texts: string[] = [];
+  let failed = false;
+  for (let i = 0; i < urls.length; i++) {
+    const result = await runGate(urls[i]);
+    const combined = `${result.stdout}${result.stdout && result.stderr ? '\n' : ''}${result.stderr}`.trim();
+    // Never echo the URL itself: it can carry an embedded credential.
+    const label = urls.length > 1 ? `PUSH LOCATION ${i + 1}/${urls.length} of ${remote}:\n` : '';
+    if (result.code === 0 || result.code === 1) {
+      if (result.code === 1) failed = true;
+      texts.push(`${label}${pushLabelsOnly(combined)}`);
+      continue;
+    }
+    // BUG-272 — surface the REAL abort cause, not the first stdout line. The gate's "LEAK GATE: ran …"
+    // banner is on STDOUT and sorts first in `combined`, so taking the first non-empty line reported the
+    // banner and dropped the actual reason (e.g. "LEAK GATE: ABORT — 1 invalid .leakgate-allow entry").
+    // Prefer the gate's ABORT line (on stderr), then any stderr line, then the first combined line.
+    const cause = lines(result.stderr).find((l) => /ABORT|invalid|unreadable|cannot|refus|fail-closed/i.test(l))
+      ?? lines(result.stderr)[0]
+      ?? lines(combined)[0]
+      ?? 'the push-range scan could not be run';
+    const where = urls.length > 1 ? ` (push location ${i + 1}/${urls.length} of ${remote})` : '';
+    return { ok: false, verdict: 'error', reason: `push-range scan aborted (fail-closed)${where}: ${cause.slice(0, 300)}`, range };
+  }
+  const text = capGateOutput(texts.join('\n'));
+  return failed ? { ok: false, verdict: 'fail', text, range } : { ok: true, verdict: 'pass', text, range };
 }
+
 
 /** FEAT-108 round 2 — one stderr line per permitted/blocked-by-gate agent git
  *  write, so a runtime grant is never a silent standing permission. */

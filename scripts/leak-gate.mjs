@@ -206,12 +206,25 @@ const CHANGED = rawArgs.includes('--changed') && !STAGED;
 // be enumerated or read aborts (exit 2), which the hook turns into a refused push.
 const PUSH_RANGE = rawArgs.includes('--push-range');
 const PUSH_REFS_FILE = (rawArgs.find((a) => a.startsWith('--push-refs=')) ?? '').slice('--push-refs='.length) || null;
-// ARCH-023 r2 — the remote NAME git hands the pre-push hook ($1). Commits already reachable from
-// that remote's tracking refs (refs/remotes/<name>/*) are already published: refusing a push
-// cannot un-publish them, so they are subtracted from every ref's range (new branches and tags
-// too). With no tracking refs (a first push, or a push to a bare URL) nothing is subtracted and
-// the full history is scanned.
-const PUSH_REMOTE = (rawArgs.find((a) => a.startsWith('--push-remote=')) ?? '').slice('--push-remote='.length) || null;
+// ARCH-023 r10 (REDESIGN, design review bba1368a) — the push DESTINATION's location, i.e. the
+// URL git hands the pre-push hook as $2. This is the URL git really pushes to: a pushurl, or one
+// hook run per pushurl when a remote has several. What is already published is learned ONLY
+// from what that destination advertises:
+//   (a) the per-ref remote shas on the hook's stdin, and
+//   (b) every tip `git ls-remote <url>` lists that exists in this repository
+//       (no terminal prompt, bounded by a timeout).
+// The destination holds those commits and all their history, so refusing the push cannot
+// un-publish them. They are subtracted from every ref's range, new branches and tags included.
+// If (b) cannot be listed, only (a) is subtracted, a new ref scans its full history, and a note
+// says so; unjudged content never passes.
+// The old source, refs/remotes/<remote NAME>/*, is DELETED. It is the host's own and often
+// stale view: after `git remote set-url` to a fresh repository, or a second push location, it
+// hid history that the push really sent (IV run 852f687e). A legacy `--push-remote=` from an
+// older hook is IGNORED, with a note; it only means (b) is skipped, so the gate scans more and
+// never less.
+const PUSH_URL = (() => { const a = rawArgs.find((x) => x.startsWith('--push-url=')); return a === undefined ? null : a.slice('--push-url='.length); })();
+const LEGACY_PUSH_REMOTE = rawArgs.some((a) => a.startsWith('--push-remote='));
+const LS_REMOTE_TIMEOUT_MS = 20_000;
 // BUG-272 r7 — internal: a multi-group push parent runs each allowlist group as a child with this
 // flag; a FAILING child writes its structured verdict (hits, notes, waiver counts) here instead of
 // printing a refusal, so the parent prints ONE bounded refusal for the whole push (BUG-300).
@@ -380,21 +393,56 @@ function allowlistBlobAt(tip) {
   }
   return m[3];
 }
+/**
+ * ARCH-023 r10 — the tips the push DESTINATION advertises that this repository has.
+ * Returns { shas, listed, note }.
+ * - `git ls-remote <PUSH_URL>` runs with GIT_TERMINAL_PROMPT=0 (no credential prompt) and a
+ *   timeout.
+ * - Only shas present locally are returned: a tip we do not have cannot be subtracted, and
+ *   rev-list would abort on it.
+ * - On any failure (no URL, an unusable URL, a network or auth error, a timeout) it returns no
+ *   shas and listed:false, plus a note.
+ * - Never echoes the URL or git's stderr, since a URL can carry an embedded credential.
+ */
+function destinationAdvertisedTips() {
+  const fallback = (why) => ({ shas: [], listed: false, note: `LEAK GATE: push destination — ${why}; only the per-ref remote tips git handed this hook are subtracted (a new ref scans its full history).` });
+  if (PUSH_URL === null) return fallback(LEGACY_PUSH_REMOTE ? 'an older pre-push hook passed --push-remote (a remote NAME, ignored since ARCH-023 r10); reinstall it with scripts/install-hooks.mjs' : 'no --push-url given');
+  if (!PUSH_URL || PUSH_URL.startsWith('-') || /[\0\n\r]/.test(PUSH_URL)) return fallback('the --push-url value is not a usable location');
+  let out;
+  try {
+    out = execFileSync('git', ['ls-remote', PUSH_URL], {
+      cwd: scanRoot, encoding: 'utf8', maxBuffer: GIT_MAX, timeout: LS_REMOTE_TIMEOUT_MS, killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+  } catch (e) {
+    const why = e && (e.code === 'ETIMEDOUT' || e.signal) ? `listing its refs timed out after ${LS_REMOTE_TIMEOUT_MS / 1000}s` : `listing its refs failed (git ls-remote exit ${e && e.status != null ? e.status : '?'})`;
+    return fallback(why);
+  }
+  const HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+  const cand = [...new Set(out.split('\n').map((l) => l.split('\t')[0]).filter((s) => HEX.test(s)))];
+  if (!cand.length) return { shas: [], listed: true, note: null };
+  const have = gitIn(['cat-file', '--batch-check=%(objectname) %(objecttype)'], `${cand.join('\n')}\n`).toString('utf8').split('\n')
+    .map((l) => l.split(' ')).filter((f) => f.length === 2 && HEX.test(f[0]) && f[1] !== 'missing').map((f) => f[0]);
+  return { shas: have, listed: true, note: null };
+}
 function enumeratePushRange(updates) {
   const ZERO = ZERO_SHA;
   push.updates = updates;
-  // Already published: every tip of the destination remote's tracking refs.
-  let published = [];
-  if (PUSH_REMOTE && !PUSH_REMOTE.includes('\0')) {
-    published = gitIn(['for-each-ref', '--format=%(objectname)', `refs/remotes/${PUSH_REMOTE}/`]).toString('utf8').split('\n').filter(Boolean);
-  }
+  // Already published: ONLY what the push destination itself advertises (ARCH-023 r10).
+  const adv = destinationAdvertisedTips();
+  const published = adv.shas;
   push.published = published.length;
+  push.advertisedListed = adv.listed;
+  if (adv.note) tipNotes.add(adv.note);
   for (const s of published) push.nots.push(s);
   for (const u of push.updates) {
     if (ZERO.test(u.local)) continue; // a ref deletion transmits no objects
     if (!objectExists(u.local)) throw new Error(`pushed object ${u.local} (${u.localRef}) is not in this repository`);
     push.tips.push(u.local);
-    if (ZERO.test(u.remote)) { if (!published.length) push.fullHistory.push(`${u.remoteRef} (new on the remote; no remote-tracking refs to subtract)`); }
+    if (ZERO.test(u.remote)) {
+      if (!published.length) push.fullHistory.push(`${u.remoteRef} (new on the remote; ${adv.listed ? 'the destination advertises nothing this repository has' : "the destination's refs could not be listed"})`);
+    }
     else if (objectExists(u.remote)) push.nots.push(u.remote);
     else push.fullHistory.push(`${u.remoteRef} (the remote's tip ${u.remote.slice(0, 12)} is not in this repository)`);
   }
@@ -1203,7 +1251,7 @@ if (DRAFT) {
   for (const d of drafts) console.log(d);
   process.exit(hits > 0 ? 1 : 0);
 }
-const mode = TREE_MODE ? `TREE ${scanRoot}` : PUSH_RANGE ? `PUSH ${push.updates.length} ref update(s), ${push.commits.length} commit(s), ${push.tags.length} tag(s), ${push.names.size} path name(s)${PUSH_REMOTE ? `; ${push.published} published tip(s) of ${PUSH_REMOTE} subtracted` : ''}${push.fullHistory.length ? `; full history for ${push.fullHistory.join(', ')}` : ''}` : STAGED ? 'REPO (staged index)' : CHANGED ? 'REPO (changed vs HEAD)' : 'REPO (git-tracked)';
+const mode = TREE_MODE ? `TREE ${scanRoot}` : PUSH_RANGE ? `PUSH ${push.updates.length} ref update(s), ${push.commits.length} commit(s), ${push.tags.length} tag(s), ${push.names.size} path name(s)${push.advertisedListed ? `; ${push.published} tip(s) advertised by the push destination subtracted` : '; destination refs not listed (per-ref remote tips only)'}${push.fullHistory.length ? `; full history for ${push.fullHistory.join(', ')}` : ''}` : STAGED ? 'REPO (staged index)' : CHANGED ? 'REPO (changed vs HEAD)' : 'REPO (git-tracked)';
 
 // BUG-268 — --json: a STRUCTURED, labels-only verdict and nothing else on stdout.
 // Each hit carries file:line, the LABEL, and the kind — NEVER the matched value or

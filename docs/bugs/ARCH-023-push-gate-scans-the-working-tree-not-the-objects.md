@@ -5,7 +5,7 @@
   "title": "Push gate scans the working tree, not the objects git transmits",
   "summary": "The agent push gate scans the working tree and the staged index and treats that as what the push publishes. But git transmits commit objects and blobs addressed by content, including path names. Three secrets slip past: one living only in a file name, one inside a .png blob bytes, and one committed then deleted but still in history.",
   "impact_if_we_wait": "A granted agent can publish a secret to a remote while the push gate returns a clean PASS, so the gate core promise is unmet. Allowlist curation unblocks benign old hits but closes none of the three holes.",
-  "current_need": "Build the REDESIGN (destination-advertised subtraction set): 1 build + 1 IV, non-renewable. Blocks push of 433c323.",
+  "current_need": "Clean-room IV of r10 (1 IV, non-renewable; on a careless-reachable break ship stdin-sha-only). Blocks push of 433c323.",
   "severity": "high",
   "area": "leak-gate / git-grant / push",
   "reported": "2026-10-07",
@@ -564,3 +564,45 @@ worth its risk.
 
 ### 2026-11-29 — worker (drain r2)
 - **design review (WA §N): REDESIGN:** Non-author reviewer (anthropic session bba1368a; prompt/output in drain-2026-11-29/r2/arch-023-review.*). DECISION: REDESIGN. PATH-FOUND: yes — enumeratePushRange subtracts refs/remotes/<name>/* by remote NAME; the pre-push hook discards its second argument (the destination location). Careless-reachable via set-url to a new repo, an added push location (a mirror inherits the subtraction), or a repo recreated at the same location; on this repo a push to a fresh destination named origin would judge 19 of 150 commits (read-only rev-list). SCOPE: the subtraction set comes from ONE destination-advertised source = pre-push stdin remote shas plus ls-remote tips of the actual destination that exist locally (no terminal prompt, timeout; on failure stdin shas only, full history for new refs, with a note, never a pass of unjudged content); the hook passes the destination location instead of the remote name; delete the refs/remotes read and the remote-name flag; the runtime preflight runs once per push location; ticket-land unchanged; keep the r9 per-parent diff. Must-FAIL: set-url to a fresh bare repo with stale refs; a fresh second push location; update-ref refs/remotes/origin/main HEAD. Must-PASS: new branch/tag to a remote that has main judges only new commits; unreachable destination gives a full scan + note. BUDGET: 1 build + 1 IV, non-renewable; if that IV finds a careless-reachable break, drop the ls-remote source and ship stdin-sha-only subtraction, no further design rounds. Out of scope: config making ls-remote resolve a different host than the push (deliberate evasion).
+
+### 2026-11-29 — drain-r3-lane
+- **orchestrator decision (r10 REDESIGN):** ORCHESTRATOR DECISION (relayed by the drain r3 lane, 2026-11-29; the orchestrator's call, reopenable from this ticket): build the REDESIGN from design review bba1368a, with 1 build and 1 clean-room IV, non-renewable. The subtraction set comes from ONE destination-advertised source: the pre-push stdin remote shas plus the ls-remote tips of the actual push destination that exist locally. ls-remote runs with no terminal prompt and a timeout; if it fails, subtract the stdin shas only and print a note. The hook passes the destination location ($2). Delete the refs/remotes read and the remote-name flag. The runtime preflight runs once per push location. ticket-land is unchanged. Keep the r9 per-parent diff. The bar includes the measured case: after a set-url, every one of this repo's commits is judged on push. If the IV finds a careless-reachable break, drop the ls-remote source and ship stdin-sha-only subtraction. Premise re-checked on current main (82060d3): enumeratePushRange still subtracts refs/remotes/<name>/* via --push-remote, and the hook still passes $1. The premise holds.
+
+### 2026-11-29 — drain-r3-lane
+- **r10 build — destination-advertised subtraction:** r10 build (REDESIGN from review bba1368a, 1 build + 1 IV, non-renewable).
+
+  GATE (scripts/leak-gate.mjs): the subtraction set comes only from what the push DESTINATION advertises:
+  - the per-ref remote shas on the hook's stdin, plus
+  - destinationAdvertisedTips(): `git ls-remote <--push-url>`, run with GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, under a 20 s SIGKILL timeout, keeping only the tips this repo has (a cat-file --batch-check filter).
+  On failure (no URL, an unusable URL, a network or auth error, a timeout), only the stdin shas are subtracted, a new ref scans its full history, and a note is printed. The URL and git's stderr are never echoed, because a URL can carry a credential. The refs/remotes/<name>/* read and the --push-remote flag are DELETED. A legacy --push-remote from an older hook is ignored with a reinstall note, which only means more is scanned. The summary now says "N tip(s) advertised by the push destination subtracted" or "destination refs not listed". The r9 per-parent diff is unchanged.
+
+  HOOK (scripts/lib/pre-push-hook.mjs + tracked .githooks/pre-push, byte-identical): passes --push-url="$2". The marker is bumped to v3, so checkPrePushHook reports a v2 hook as OLDER with the install command, and installPrePushHook upgrades it in place.
+
+  RUNTIME (src/server/runtime/claude-runtime.ts runPushLeakCheckForRepoAsync): runs the gate once per `git remote get-url --push --all <remote>` location. Each run gets an all-zero stdin remote sha, so the destination's own advertisement decides. Results are aggregated: worst verdict wins; with more than one location the output is labelled by location index, never by URL. The tracking ref is now informational only (range.remoteSha); the tracking-equality "nothing-to-push" shortcut is removed. ticket-land is unchanged.
+
+  SUITE scripts/verify-arch-023-r10.mjs (real git, run confined): 19/0.
+  Must-FAIL, the same suite run from an export of HEAD 82060d3: 8 passed, 11 failed. M1 (set-url to a fresh bare repo), M2 (a fresh second pushurl) and M3 (update-ref refs/remotes/origin/main HEAD hiding a new secret commit) all fail, and the old gate lets the secret land.
+  MEASURED M4: a clone of THIS repo with its real stale origin/main a666fd8, set-url to a fresh repo. HEAD judged 24 of 155 commits; the new code judges ALL 155 (about 11 s; refused on 17 old published hits, as expected for a first push).
+  P1-P7 are anti-regressions:
+  - a new branch to a remote that has main judges 1 commit;
+  - a tag on a published commit judges 0;
+  - one new secret commit is refused;
+  - a fast-forward judges 1;
+  - an unreachable URL gives a full scan plus a note, never a pass;
+  - the stdin sha is still subtracted when listing fails;
+  - a credential in the URL is never echoed;
+  - a legacy flag gets a full scan plus a note.
+  H1-H3: the hook passes $2; the tracked copy is identical; a v2 hook is reported OLDER and is upgraded.
+  R1-R3: the runtime preflight FAILs after set-url and with a second fresh location (both labelled), and PASSes judging 1 commit for an ordinary pending commit.
+  P1 and P5 fail on HEAD only through the new wording; M2b, P2, P3, P4, P5b, P6, H2 and R3 pass on both trees.
+
+  Anti-regressions: verify-arch-023-push-range 77/0 (two wording assertions updated to the r10 note text: P3c, P3e); verify-arch-023-bug-272-r7 49/0; verify-arch-023-bug-272-r8 39/0; verify-arch-023-r9 15/0; verify-bug-272-r3 27/27; verify-bug-272 47/0; verify-bug-268-leak-check 19/0; verify-bug-268-leak-check-client 43/0; verify-feat-164-release 116/0; verify-feat-191-land 250/0 unconfined (4 confined failures are environmental: real-/proc ancestry and must-FAIL anchors). Typecheck clean.
+
+  This repo's own .git/hooks/pre-push was upgraded to v3 with the sanctioned scripts/install-hooks.mjs, because the gate refuses an OLDER hook. 12 other registered repos still have v2 hooks (dry-run). The running service loaded the old marker check, and a v2 hook run against the new gate only scans more, so nothing breaks before a restart. After HOLDS: run `node scripts/install-hooks.mjs --all-registered`.
+
+  Limits:
+  - ls-remote opens a second connection: an ssh key with a passphrase and no agent may prompt again, or time out into the stdin-only fallback.
+  - Config that makes ls-remote resolve a different host than the push is out of scope (deliberate evasion, per the review).
+  - An upstream that is a LOCAL branch (remote ".") now gives a preflight error instead of a full scan.
+
+  regressed-from: ARCH-023 r2 (the refs/remotes subtraction introduced there; IV 852f687e). Bucket: SECURITY (publish coverage), so a clean-room IV follows (anthropic, same-provider; cross-provider owed).

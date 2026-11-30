@@ -435,29 +435,6 @@ export function candidateContentKey(manifest) {
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 }
-/**
- * FEAT-215 r15 (critique #1): a candidate's content as sorted [path, sha256|null] rows (null =
- * deleted). null when there are no files.
- */
-export function candidateContentRows(manifest) {
-  const files = Array.isArray(manifest?.files) ? manifest.files : null;
-  if (!files || !files.length) return null;
-  return files.map((f) => [String(f.path), f.deleted === true ? null : String(f.sha256 ?? '')])
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-}
-/**
- * "The same code" for retry-shopping (critique #1): one run's frozen rows are a byte-identical
- * SUBSET of the other's, in either direction. So adding or dropping files around a BROKEN set
- * (via --files, or a different mode) is still the same question; changing any shared file's
- * bytes is new code. Empty or missing rows never match.
- */
-export function sameCodeRows(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || !a.length || !b.length) return false;
-  const key = (r) => JSON.stringify([r[0], r[1] ?? null]);
-  const A = new Set(a.map(key)); const B = new Set(b.map(key));
-  const sub = (x, y) => [...x].every((k) => y.has(k));
-  return sub(A, B) || sub(B, A);
-}
 export function contractGatingOn(env = process.env) {
   return !contractGatingOff(env);
 }
@@ -494,7 +471,7 @@ export function contractPassOffer({ contract, verdict, findings, candidate = nul
  *
  * @returns {{ code: string|null, problems: string[], policy: object|null, deferred: Array<{k:number,hit:string,reach:string,sev:string}> }}
  */
-export function contractPassCheck({ contract, words = contract?.source?.words, runRecords, allRecords = [], ticket, boardDir, candidate, rowsOf = null }) {
+export function contractPassCheck({ contract, words = contract?.source?.words, runRecords, allRecords = [], ticket, boardDir, candidate }) {
   const fail = (code, ...problems) => ({ code, problems, policy: null, deferred: [] });
   if (!contractGatingOn()) return fail('contract-gating-off', 'contract gating is switched off (CONTRACT_GATING / ORCHARD_CONTRACT_GATING=off): record the raw verdict');
   if (!contract) return fail('no-contract', `${ticket} has no valid closure contract — declare it with board-tool contract first`);
@@ -530,12 +507,8 @@ export function contractPassCheck({ contract, words = contract?.source?.words, r
   // under the contract (or was BROKEN with no contract policy) keeps the ticket open — a re-run
   // with friendlier labels does not override it. New code (a new candidate) is a new question.
   const key = facts.content_key ?? null;
-  // r15 (critique #1): the same code also when one run's frozen files are a byte-identical subset of
-  // the other's — rows from the record, else from the candidate store via `rowsOf` (board-tool).
-  const rowsFor = (r, h) => (Array.isArray(r?.closure_facts?.content_files) ? r.closure_facts.content_files : null) ?? (rowsOf && h ? rowsOf(h) : null);
-  const myRows = rowsFor(rec, candidate);
   const others = (allRecords ?? []).filter((r) => r && r.run_id !== rec.run_id && r.ticket === ticket
-    && (r.candidate === candidate || (key && r.closure_facts?.content_key === key) || sameCodeRows(myRows, rowsFor(r, r.candidate))));
+    && (r.candidate === candidate || (key && r.closure_facts?.content_key === key)));
   // r8 (IV mx1tqfeu A1/A1b): an earlier run on the same candidate in which the fixer's own test
   // FAILED (a non-zero exit), or whose verdict was a filed draft with uncited later runs, also
   // holds the candidate — re-running until the test passes or the draft goes away is the same

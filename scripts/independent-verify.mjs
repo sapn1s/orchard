@@ -100,7 +100,7 @@ import { mkdtempScratch, scratchRootInfo, scratchRoot, checkSameFilesystem, SCRA
 // snapshot is a dangling commit built via a throwaway index — real repo untouched.
 import { snapshotWorkingTree } from './lib/tree-snapshot.mjs';
 // FEAT-170: verify an immutable, content-hashed candidate instead of the shared tree.
-import { materializeCandidate, CandidateError, freezeMixed, freezeCommitted, cleanCandidateUsable, bindsOnly } from './lib/candidate-store.mjs';
+import { materializeCandidate, CandidateError, freezeMixed, cleanCandidateUsable } from './lib/candidate-store.mjs';
 import { warnIfLaneWorkLost } from './lib/lane-snapshot.mjs';
 import { readTicketFlow } from './lib/ticket-flow.mjs';
 import { eventsPath, recordVerifyOverlap } from './lib/ticket-branch-metrics.mjs';
@@ -465,10 +465,7 @@ if (IS_ENTRY) {
   if (!opts.requirement && !opts.ticket) die(`--requirement is required\n${USAGE}`);
   if (opts.workingTree && opts.range) die('--working-tree and --range are mutually exclusive: one verifies the dirty tree, the other a committed range');
   if (opts.candidate && (opts.workingTree || opts.range)) die('--candidate is mutually exclusive with --range and --working-tree: it verifies one frozen candidate, nothing else');
-  if (opts.ticket && (opts.candidate || opts.workingTree)) die('--ticket is mutually exclusive with --candidate and --working-tree: it picks the clean candidate, the mixed-state freeze, or (with --range) the committed freeze itself');
-  // FEAT-215 r15: --ticket T --range A..HEAD verifies T's COMMITTED code (a committed freeze);
-  // --mixed is for uncommitted work, so the two never combine.
-  if (opts.ticket && opts.range && opts.mixed) die('--mixed verifies UNCOMMITTED work; --ticket with --range verifies COMMITTED work — pick one');
+  if (opts.ticket && (opts.candidate || opts.workingTree || opts.range)) die('--ticket is mutually exclusive with --candidate, --range and --working-tree: it picks the clean candidate or the mixed-state freeze itself');
   if ((opts.mixed || opts.files.length) && !opts.ticket) die('--mixed and --files go with --ticket <TICKET>');
   if (opts.branchTip && (opts.candidate || opts.workingTree || opts.range || opts.mixed || opts.files.length)) die('--branch-tip verifies a ticket-branch commit tip; it cannot be combined with --candidate/--range/--working-tree/--mixed/--files');
   if (opts.branch && !opts.ticket) die('--branch goes with --ticket <TICKET> (it verifies refs/heads/ticket/<TICKET>)');
@@ -1838,31 +1835,6 @@ ${lines.join('\n') || '  (none attributable — no other ticket\'s frozen change
 `;
 }
 
-/** The record's name for a candidate's mode (board-tool uses the same mapping). */
-export function candidateModeName(m) { return m?.mode === 'mixed' ? 'mixed-state' : m?.mode === 'committed' ? 'committed' : 'clean-candidate'; }
-
-/**
- * FEAT-215 r15: the disclosure for a COMMITTED candidate — BY COMMIT, since drained code has no
- * per-ticket frozen copies to attribute hunks against: each commit in the range that touches a
- * frozen file, the ticket ids its message names, and which frozen files it touched. Ids, short
- * shas and paths only — never commit prose.
- */
-export function committedDisclosureText(m) {
-  const d = m.disclosure || { byCommit: [], otherTickets: [] };
-  const rows = (d.byCommit || []).map((c) => `  ${String(c.commit).slice(0, 12)} ${c.names_ticket ? '[carries ' + m.ticket + ']' : '[does NOT name ' + m.ticket + ']'} tickets: ${c.tickets.join(', ') || 'none named'} — files: ${c.files.join(', ')}`);
-  return `=== COMMITTED CODE — OTHER TICKETS' WORK IN THESE FILES (disclosed by commit) ===
-The change under test is ALREADY COMMITTED. Your working copy is the whole committed tree at
-${String(m.head).slice(0, 12)}. The diff below is the WHOLE of every commit that carries this
-ticket's code (every file those commits changed), from ${String(m.base).slice(0, 12)} to that
-tree, so it ALSO holds other tickets' changes committed in the same commits or later ones.
-Attack the REQUIREMENT in this real committed state; a hunk is in scope only where it breaks
-the requirement. Line-level ownership is NOT recorded — only which commits touched which file.
-Commits in the range touching these files:
-${rows.join('\n') || '  (none)'}
-Other tickets these commits name: ${(d.otherTickets || []).join(', ') || 'none'}
-`;
-}
-
 function composePrompt({ requirement, diff, truncated, fullDiffBytes, runs, tests, cwd, mixed = null, contract = null, budgetMin = opts.timeoutMin }) {
   // FEAT-215 (advisory): a declared contract is the requirement; the fixer's text is context only.
   const requirementBlock = contract
@@ -2052,14 +2024,11 @@ async function main() {
   if (opts.ticket && ticketFlow === 'branch' && (opts.candidate || opts.mixed || opts.files.length)) {
     die(`--ticket ${opts.ticket} is a BRANCH-flow ticket — it is verified only on its ticket branch, never via a candidate or a mixed-state freeze; drop --candidate/--mixed/--files`);
   }
-  if (opts.ticket && opts.range && ticketFlow === 'branch') {
-    die(`--ticket ${opts.ticket} is a BRANCH-flow ticket — it is verified only on its ticket branch, never via a committed freeze; drop --range`);
-  }
   let branchTip = null;
   if (opts.branchTip) {
     branchTip = git(opts.repo, 'rev-parse', '--verify', '--quiet', `${opts.branchTip}^{commit}`).stdout.trim();
     if (!branchTip) die(`--branch-tip ${opts.branchTip} is not a commit in ${opts.repo}`);
-  } else if (opts.ticket && !opts.mixed && !opts.files.length && !opts.range) {
+  } else if (opts.ticket && !opts.mixed && !opts.files.length) {
     const ref = `refs/heads/ticket/${opts.ticket}`;
     const r = git(repo, 'rev-parse', '--verify', '--quiet', ref);
     if (r.code === 0) branchTip = r.stdout.trim();
@@ -2104,16 +2073,6 @@ async function main() {
         recordVerifyOverlap(eventsPath(), { mainRepo: repo, ticket: opts.ticket, branchTip, runGit });
       } catch { /* metrics best-effort */ }
     }
-  } else if (opts.ticket && opts.range) {
-    // FEAT-215 r15 — COMMITTED: T's code is already committed (e.g. a drain commit carrying many
-    // tickets). Freeze the WHOLE of every commit in the range that names T (minus the prose surface
-    // the verifier never sees — the same predicate the diff filter uses), bound to HEAD.
-    const include = makeIsDeclared({ proseRoots: await declaredProseRoots(repo), allowed: [] });
-    let mc;
-    try { mc = freezeCommitted({ repo, id: opts.ticket, range: opts.range, files: opts.files, include, why: ['--ticket with --range: committed code'] }); }
-    catch (e) { die(e instanceof CandidateError ? `--ticket ${opts.ticket} (committed freeze): ${e.message}` : String(e?.stack || e)); }
-    opts.candidate = mc.hash; verifyMode = 'committed';
-    console.error(`  mode       COMMITTED for ${opts.ticket} — range ${mc.base.slice(0, 12)}..${mc.head.slice(0, 12)} (HEAD); froze ${mc.files.length} file(s): the whole of ${mc.commits.length} commit(s) naming ${opts.ticket}; ${mc.disclosure.byCommit.length} commit(s) touch them, other tickets named: ${mc.disclosure.otherTickets.join(', ') || 'none'}`);
   } else if (opts.ticket) {
     let why = ['--mixed was requested'];
     if (!opts.mixed) {
@@ -2228,7 +2187,7 @@ async function main() {
   const changedPaths = (nameOnly.stdout ? nameOnly.stdout.toString('utf8') : '').split('\0').filter(Boolean);
   // Mixed state: the room is the whole shared tree (so the ticket's code boots with its
   // co-owners' companions), but the diff the verifier attacks is the ticket's own files.
-  const mixedFiles = bindsOnly(candidate?.manifest) ? new Set(candidate.manifest.files.map((f) => f.path)) : null;
+  const mixedFiles = candidate?.manifest.mode === 'mixed' ? new Set(candidate.manifest.files.map((f) => f.path)) : null;
   const allowedPaths = changedPaths.filter(isDeclared).filter((p) => !mixedFiles || mixedFiles.has(p));
   if (!allowedPaths.length) {
     die(`range ${base.slice(0, 8)}..${head.slice(0, 8)} has no verifiable diff after excluding the board/methodology surface (${changedPaths.length} changed path(s), none the verifier may see) — nothing for the verifier to attack`);
@@ -2308,7 +2267,7 @@ async function main() {
   const roomManifest = {
     base, head,
     verifyMode: verifyMode ?? (opts.workingTree ? 'working-tree' : 'range'),
-    candidate: candidate ? { hash: candidate.manifest.hash, ticket: candidate.manifest.ticket, mode: candidateModeName(candidate.manifest), deps: candidate.manifest.deps, files: candidate.manifest.files.map((f) => ({ path: f.path, owner: f.owner, sha256: f.sha256, deleted: f.deleted })), ...(bindsOnly(candidate.manifest) ? { disclosure: candidate.manifest.disclosure } : {}), ...(candidate.manifest.mode === 'committed' ? { head: candidate.manifest.head, commits: candidate.manifest.commits } : {}) } : null,
+    candidate: candidate ? { hash: candidate.manifest.hash, ticket: candidate.manifest.ticket, mode: candidate.manifest.mode === 'mixed' ? 'mixed-state' : 'clean-candidate', deps: candidate.manifest.deps, files: candidate.manifest.files.map((f) => ({ path: f.path, owner: f.owner, sha256: f.sha256, deleted: f.deleted })), ...(candidate.manifest.mode === 'mixed' ? { disclosure: candidate.manifest.disclosure } : {}) } : null,
     proseRoots: room.proseRoots,
     ambientStripped: AMBIENT_INSTRUCTION_NAMES,
     allowedInputs: room.allowed,
@@ -2324,7 +2283,7 @@ async function main() {
     requirement: opts.requirement ? readRequirement(opts.requirement) : null,
     contract,
     diff, truncated, fullDiffBytes, runs: opts.runs, tests, cwd: room.dir,
-    mixed: candidate?.manifest.mode === 'mixed' ? mixedDisclosureText(candidate.manifest) : candidate?.manifest.mode === 'committed' ? committedDisclosureText(candidate.manifest) : null,
+    mixed: candidate?.manifest.mode === 'mixed' ? mixedDisclosureText(candidate.manifest) : null,
   });
 
   if (opts.printPrompt) {
@@ -2644,7 +2603,6 @@ ${REACH_RULE}${contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : ''}`;
         draft: !!usedDraft, draftLaterRuns: usedDraft ? usedDraft.later.length : 0,
         gitCommonDir: CC.gitCommonDirOf(repo), candidateTicket: candidate?.manifest?.ticket ?? null,
         contentKey: CC.candidateContentKey(candidate?.manifest),
-        contentFiles: CC.candidateContentRows(candidate?.manifest),
       } : null;
       const file = appendReachRecord(buildReachRecord({ runId, ticket: opts.ticket ? String(opts.ticket).toUpperCase() : (candidate?.manifest?.ticket ?? null), repo,
         provider: opts.provider, model: opts.model ?? null, candidate: candidate?.manifest?.hash ?? null, verdict: v.verdict, findingLines: v.findings, policy, closureFacts,
@@ -2668,7 +2626,7 @@ ${REACH_RULE}${contract ? `\n\n${CC.CONTRACT_FINDING_RULE}` : ''}`;
       // typed entry on the ticket states it too — not just this transient printout.
       `${sameProvider ? ` --same-provider${fallbackReason ? ` --fallback-reason=${fallbackReason}` : ''}` : ''}`);
     if (sameProvider) console.log(`  (this verdict is SAME-PROVIDER — ${fallbackReason ?? 'cross-provider decorrelation did not happen'}; keep the --same-provider/--fallback-reason flags so the ticket records it)`);
-    if (candidate) console.log(`  (bound to ${candidate.manifest.mode === 'mixed' ? 'MIXED-STATE' : candidate.manifest.mode === 'committed' ? `COMMITTED (HEAD ${String(candidate.manifest.head).slice(0, 12)} — record before HEAD moves)` : 'clean'} candidate ${candidate.manifest.hash.slice(0, 12)}: a later edit to its files makes a new candidate, which needs its own verdict; board-tool records the mode from the candidate itself)`);
+    if (candidate) console.log(`  (bound to ${candidate.manifest.mode === 'mixed' ? 'MIXED-STATE' : 'clean'} candidate ${candidate.manifest.hash.slice(0, 12)}: a later edit to its files makes a new candidate, which needs its own verdict; board-tool records the mode from the candidate itself)`);
     if (!runId) console.log('  WARNING: the dispatch printed no run id — the board tool will refuse the command above.');
   }
   process.exit(exit);

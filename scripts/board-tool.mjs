@@ -891,7 +891,7 @@ async function verbVerified(root, flags) {
   // candidate store can reproduce — a typo or a foreign hash binds to nothing.
   let candidate = null;
   let verifyMode = null;
-  let branchTip = null; let branchBase = null; let branchTree = null; let cases = null; let candidateManifest = null; let committedBinding = null;
+  let branchTip = null; let branchBase = null; let branchTree = null; let cases = null; let candidateManifest = null;
   if (flags.has('candidate') && flags.has('branch-tip')) {
     throw new Refusal('bad-flags', 'verified: --candidate and --branch-tip are mutually exclusive — a verdict binds to a frozen candidate (legacy flow) OR a ticket-branch tip (FEAT-191 branch flow), never both');
   }
@@ -901,21 +901,8 @@ async function verbVerified(root, flags) {
     const CS = await import('./lib/candidate-store.mjs');
     // The MODE is read from the stored candidate, never from a flag: a mixed-state
     // verdict (other tickets' hunks were in the verified files) is recorded as such.
-    try { candidateManifest = CS.loadCandidate(CS.repoInfo(root).store, candidate); verifyMode = candidateManifest.mode === 'mixed' ? 'mixed-state' : candidateManifest.mode === 'committed' ? 'committed' : 'clean-candidate'; }
+    try { candidateManifest = CS.loadCandidate(CS.repoInfo(root).store, candidate); verifyMode = candidateManifest.mode === 'mixed' ? 'mixed-state' : 'clean-candidate'; }
     catch (e) { throw new Refusal('unknown-candidate', `verified: --candidate ${candidate.slice(0, 12)} cannot be reproduced from this repo's candidate store — ${e.message}`); }
-    if (candidateManifest.mode === 'committed') {
-      // FEAT-215 r15: a COMMITTED candidate binds T's code as committed at its freeze HEAD. Any verdict on
-      // it (plain or contract) is for the ticket it was frozen for only, and only while HEAD is still the
-      // one the run judged: a moved HEAD means the run saw code that may no longer be what is pushed.
-      if (candidateManifest.ticket !== id) throw new Refusal('candidate-mismatch', `verified: committed candidate ${candidate.slice(0, 12)} was frozen for ${candidateManifest.ticket}'s commits, not ${id} — a verdict over another ticket's files never counts for ${id}; nothing was written`);
-      const headNow = (() => { const r = spawnSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD^{commit}'], { encoding: 'utf8' }); return (r.status ?? 1) === 0 ? String(r.stdout).trim() : null; })();
-      if (headNow !== candidateManifest.head) throw new Refusal('head-moved', `verified: HEAD is ${String(headNow).slice(0, 12)}, but committed candidate ${candidate.slice(0, 12)} was frozen (and verified) at ${String(candidateManifest.head).slice(0, 12)} — HEAD moved since the run, so record nothing; verify again at the current HEAD`);
-      const VSm = await import('./lib/verification-source.mjs');
-      const bound = candidateManifest.files.map((f) => ({ path: f.path, blob: f.deleted ? null : f.blob, mode: f.deleted ? null : f.mode })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-      const drift = VSm.committedBindingDrift(root, bound);
-      if (drift) throw new Refusal('head-moved', `verified: committed candidate ${candidate.slice(0, 12)}'s frozen files are not what HEAD holds (${drift}); nothing was written`);
-      committedBinding = { bound_head: candidateManifest.head, bound_ticket: candidateManifest.ticket, bound_files: bound };
-    }
   } else if (flags.has('branch-tip')) {
     // FEAT-191 (review #7): a NEW typed record bound to a ticket/<ID> tip. base and tree are DERIVED
     // from the repo at record time (merge-base(main,tip) and tip^{tree}), never claimed by a flag, so
@@ -966,9 +953,7 @@ async function verbVerified(root, flags) {
     // a plain verdict — its runs bind to a branch tip, never a frozen candidate, so no contract pass.
     if (branchTip || parsed.record?.flow === 'branch') throw new Refusal('branch-flow', `verified: ${id} is a branch-flow ticket (FEAT-191): it closes only on a plain verdict — record what the run said (--verdict=${branchTip ? 'BROKEN --branch-tip=…' : 'BROKEN'}), fix and verify again; a contract pass is not available in branch flow; nothing was written`);
     if (rc.problems.length) throw new Refusal('contract-unreadable', `verified: ${id}'s contract file is invalid — nothing was written`, rc.problems);
-    const CSr = await import('./lib/candidate-store.mjs');
-    const rowsOf = (h) => { try { return CC.candidateContentRows(CSr.loadCandidate(CSr.repoInfo(root).store, h)); } catch { return null; } };
-    pass = CC.contractPassCheck({ contract: rc.contract, runRecords: runRecs, allRecords: allRunRecs, ticket: id, boardDir, candidate, rowsOf });
+    pass = CC.contractPassCheck({ contract: rc.contract, runRecords: runRecs, allRecords: allRunRecs, ticket: id, boardDir, candidate });
     if (pass.code) throw new Refusal(pass.code, `verified: run ${runId} cannot close ${id} on its contract — ${pass.problems.join('; ')}; nothing was written`, pass.problems);
     if (candidateManifest?.ticket && !String(candidateManifest.ticket).split(/[\s,+]+/).includes(id)) {
       throw new Refusal('candidate-mismatch', `verified: candidate ${candidate.slice(0, 12)} was frozen for ${candidateManifest.ticket}, not ${id}; nothing was written`);
@@ -998,7 +983,6 @@ async function verbVerified(root, flags) {
     recorded_by: 'board-tool',
     harness: 'scripts/independent-verify.mjs',
     ...(candidate ? { candidate, verify_mode: verifyMode } : {}),
-    ...(committedBinding ?? {}),
     ...(branchTip ? { verify_mode: verifyMode, branch_tip: branchTip, base: branchBase, tree: branchTree, cases: cases || [] } : {}),
     same_provider: storedSame,
     ...(storedSame === true && storedReason ? { fallback_reason: storedReason } : {}),
@@ -1030,10 +1014,7 @@ async function verbVerified(root, flags) {
     const myKey = CC.candidateContentKey(candidateManifest);
     const CSm = await import('./lib/candidate-store.mjs');
     const keyOf = (h) => { try { return CC.candidateContentKey(CSm.loadCandidate(CSm.repoInfo(root).store, h)); } catch { return null; } };
-    // r15 (critique #1): also the same code when one candidate's files are a byte-identical subset of the other's.
-    const myRows = CC.candidateContentRows(candidateManifest);
-    const rowsOfH = (h) => { try { return CC.candidateContentRows(CSm.loadCandidate(CSm.repoInfo(root).store, h)); } catch { return null; } };
-    const sameContent = (h) => h === candidate || (typeof h === 'string' && /^[0-9a-f]{64}$/.test(h) && ((!!myKey && keyOf(h) === myKey) || CC.sameCodeRows(myRows, rowsOfH(h))));
+    const sameContent = (h) => h === candidate || (!!myKey && typeof h === 'string' && /^[0-9a-f]{64}$/.test(h) && keyOf(h) === myKey);
     // A raw BROKEN re-instated for a WITHDRAWN contract pass (r11: amendment / kill switch) is not
     // a block: that run deferred everything; it simply no longer stands.
     const stands = current.entries.filter((e) => e.verdict === 'broken' && e.run_id !== runId && sameContent(e.candidate)

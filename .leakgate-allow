@@ -1,0 +1,10 @@
+# .leakgate-allow — reviewed leak-gate waivers (FEAT-156 / BUG-236 format).
+# Only the COMMITTED/STAGED copy of this file counts.
+
+# FEAT-231: third-party licence notices ship VERBATIM, as their licences require
+# (public/ui/THIRD-PARTY-NOTICES.txt). These are the public author contacts inside
+# two upstream MIT copyright lines. Each entry waives ONE exact address. No `in:`
+# scope, deliberately: the address also appears on its own line here, and the gate
+# refuses an `in:` that targets this file.
+token:personal email match:luke.edwards05@gmail.com because: verbatim upstream MIT copyright line of clsx (author Luke Edwards), required in the bundled third-party licence notice
+token:personal email match:thekashey@gmail.com because: verbatim upstream MIT copyright line of react-remove-scroll-bar (author Anton Korzunov), required in the bundled third-party licence notice

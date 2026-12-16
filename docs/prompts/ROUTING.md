@@ -34,8 +34,10 @@ entirely and route by SKILL within that provider's ladder.**
   differ. With one provider, still use an independent reviewer — same provider, separate clean-room
   process.
 - **`plan+review` dispatches (WA §I) are cross-provider by default** when you have two providers —
-  the plan's reviewer is the OTHER provider than the implementer. `explore` may be cross-provider;
-  optional.
+  the plan's reviewer is the OTHER provider than the implementer. With one provider, or when the
+  other's window is exhausted, the reviewer is same-provider in a separate clean-room process — it
+  **never waits on quota**. The critique round itself is optional: run it for high cost-of-mistake
+  tickets, skip trivial ones (WA §I, FEAT-236). `explore` may be cross-provider; optional.
 - **BUDGET (per-operator capacity — configuration, not physics):** which provider is ABUNDANT and
   which is SCARCE depends on the operator's actual subscriptions/billing, *not* on the models. Your
   machine's real holdings are supplied by an operator-local overlay if one is injected (see the

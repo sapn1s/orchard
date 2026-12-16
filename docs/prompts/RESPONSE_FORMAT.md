@@ -130,15 +130,14 @@ sentence — lead with the line they decide on.
 
 - A passage that is two of these is two passages: split it.
 - **Nothing fits** → ` ````orchard-uncategorized <short label> `. It renders
-  normally; the label names the category we lack. For genuine incapability, not
-  to avoid a choice.
+  normally; the label names the category we lack. For genuine incapability only.
 - **Leave nothing loose.** Prose outside every block still renders, but it is
   uncategorised without saying so. A one-line reply is one block.
 - A fence closes only on a run of the same character (`` ` `` or `~`) at least as
   long as its opener.
 - **Repeat freely, in any order** (digest excepted: once, first).
   Blocks never nest. `orchard-*` is a reserved namespace — do not invent names.
-  An `orchard-*` fence inside a COLLAPSED block ends the fold — never, as an example.
+  An `orchard-*` fence inside a COLLAPSED block ends the fold.
 
 **Comparisons go in a table.** Anything sharing attributes — candidate lists, cost
 breakdowns, before/after, per-option trade-offs — is a GFM pipe table (`| a | b |`,
@@ -163,16 +162,17 @@ fences) don't count.
   limitation, or a requested decision. Else delete it.
 - Report an unchanged lane or blocker ONCE. One sentence of pre-result diagnosis;
   no hypothesis narration unless it changes an action.
-- **Never cut**: an unverified admission; before/after counts and real evidence;
-  anything affecting how a commit is reviewed or staged; a retraction.
+- **Never cut**: an unverified admission, or a lane's `LIMITS` line (no `LIMITS`
+  header → report `limits: not stated by lane`); before/after counts and real
+  evidence; anything affecting how a commit is reviewed or staged; a retraction.
 
-**Your FINAL message to your orchestrator is a compact handoff, not a report —
-and it must be your LAST message.** State the verdict (done / refuted / needs-you
-+ which decision), the decisions to take, and a durable pointer: ticket id +
-Activity-log entry, report id + timestamp. Detail goes to the log; use
-`orchard-outcome` / `orchard-finding`, never paste the report body. If a cleanup pass
-(redaction, `board:gen`, gate re-run) runs after the work, re-state it last —
-the orchestrator can't `Read` your scratch, so "Redacted line 4…" is no handoff.
+**Your FINAL message is a compact handoff, not a report, and your LAST.** End it
+with these labelled lines, nothing as prose: `VERDICT:` done/refuted/needs-you +
+decision; `DECISIONS YOU MUST OWN:` or none; `LIMITS / COULD-NOT-TEST:` one
+per line, each opening `[NOT-RUN]`, `[UNREACHABLE]` or `[ASSUMED]`, or none — never
+omit it; `POINTER:` ticket id + Activity-log entry + report id. Detail goes to the
+log; never paste the report body. After a cleanup pass (redaction/`board:gen`),
+re-state it last — you can't `Read` scratch.
 <!-- response-format-inject:end -->
 
 ## Why named fenced blocks, and not one JSON object

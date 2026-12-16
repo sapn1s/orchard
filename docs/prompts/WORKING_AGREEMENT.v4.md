@@ -366,14 +366,25 @@ test logs are read once and re-read on every subsequent request.
 saving lives.** The orchestrator keeping its own context lean only holds if the lane's FINAL message
 is lean at the source: that message is delivered back as the tool result and then replayed in the
 orchestrator's context every subsequent turn for the life of the session, whether its detail is ever
-needed again or not. So a dispatched lane's final message is exactly three things: **(1) a compact
-verdict/outcome** — done / refuted / needs-you, and which decision it turns on; **(2) the decisions
-or actions the orchestrator must take**; **(3) a durable pointer to the full detail** — the ticket
-id and its Activity-log entry, plus the lane's own report id and timestamp. The full detail goes to
-the ticket Activity log and stays on disk; it does NOT belong in the final message as prose. The
-orchestrator relays the compact form and **never pastes a lane's report into its own context** —
-measured, lane-result prose replayed every turn was the single largest reducible line of a long
-session's cost, buying recall that was almost never exercised from context.
+needed again or not. So a dispatched lane's final message is FOUR labelled lines and nothing else as
+prose: **`VERDICT:`** done / refuted / needs-you, and which decision it turns on; **`DECISIONS YOU
+MUST OWN:`** the decisions or actions the orchestrator must take, one per line, or `none`;
+**`LIMITS / COULD-NOT-TEST:`** what the lane could not run or confirm and why — one per line, each
+opening with `[NOT-RUN]`, `[UNREACHABLE]` or `[ASSUMED]` — or `none`, and this line is **never
+omitted**; **`POINTER:`** a durable pointer to the full detail — the ticket id and its Activity-log entry, plus
+the lane's own report id and timestamp. The full detail goes to the ticket Activity log and stays on
+disk; it does NOT belong in the final message as prose. The orchestrator relays the compact form and
+**never pastes a lane's report into its own context** — measured, lane-result prose replayed every
+turn was the single largest reducible line of a long session's cost, buying recall that was almost
+never exercised from context. **The orchestrator relays every `LIMITS` line into its own
+"what's-unverified" report; a return with no `LIMITS` line is reported as
+`limits: not stated by lane`, never as "no limits".** (Measured: Orchard FEAT-237, 2026-12-14 — a typed `LIMITS` bucket
+surfaced a lane's own could-not-test items to a blind reader 5/5, against ~0.5/5 when the same
+byte-identical text was buried in prose, where the reader instead reclassified them as done
+decisions and asserted there were none. Build-don't-study; the effect is the surfaced header.
+Honest limit: the tested input pre-tagged items under the header, so it proves burying a limit in
+prose loses it and surfacing it keeps it, not a subtler cognition effect; the `[NOT-RUN]`/`[ASSUMED]`
+tags are untested additions kept because they cost two words.)
 
 **Harvest on demand — the retrieval is a machine-detectable trigger, not a default carry.** Because
 the detail is deliberately not held, the orchestrator MUST fetch a lane's full report from ground
@@ -411,6 +422,15 @@ it.
 an independent verifier your charter explicitly asks for. The delegation rules above are addressed to
 the orchestrator; a lane that re-delegates builds recursive chains that burn capacity and lose the
 deepest result when parents hit a limit.
+
+**Anything in your charter beyond the user's words and hard requirements is the orchestrator's
+guess, not an order.** Named files, prescribed steps, a particular approach — these were written by
+a session that does not know the code well. Check each against the code, override it when the code
+says otherwise, and report every override in your return so the orchestrator learns its guess was
+wrong. Following an invented mechanism "to the tooth" because the orchestrator wrote it is the
+failure this guards against. (Backed indirectly: step-list briefs raised the wrong-action rate 33pp
+[§I], and in the FEAT-236 replay the worst-scoring arm was the one that reproduced its charter's
+invented mechanism.)
 
 - **Pick the model by cost-of-mistake, not price — default UP:** deep / adversarial / security /
   architecture → top tier; contained, well-specified implementation → mid; mechanical / bulk /
@@ -477,8 +497,8 @@ pass can audit drift.
 |---|---|
 | `trivial` | You already know the exact edit and it fits in one line. Still dispatched when it lands as a ticketed change (traceability); the inline threshold covers checks/edits that don't. |
 | `fix` | You can name the CAUSE and the blast radius in one sentence each. |
-| `explore` | You cannot name the cause, or there is more than one defensible approach → the agent returns 2–3 approaches with trade-offs + a recommendation and **builds nothing**. |
-| `plan+review` | High cost-of-mistake (§N) → `explore` first, then an INDEPENDENT agent critiques the PLAN before any build. Cross-provider by default. |
+| `explore` | You cannot name the cause, or there is more than one defensible approach → the agent returns 2–3 approaches with trade-offs + a recommendation and **builds nothing**. It receives the user's words and the hard requirements and explores the code ITSELF; the orchestrator does not draft the approach. |
+| `plan+review` | High cost-of-mistake (§N) → a planner is given the user's words + hard requirements and explores the code to produce the plan (the orchestrator invents no mechanism, §I); then an INDEPENDENT agent critiques the PLAN before any build, and the planner revises. The critique is cross-provider when a second provider is available, else same-provider in a separate clean-room process, and **never waits on quota**. The critique round is OPTIONAL — run it for high cost-of-mistake / UI / data-loss / security tickets, skip trivial ones; the planner's own self-questioning loop, not the critique, carried the measured gain (§I, FEAT-236). |
 | `arch` | Nth bug in one class AND the redesign is a genuine fork needing project-direction knowledge (§N) → ARCH-### ticket, invariant first, human picks before the build. A recurring class with one known-correct redesign is `plan+review`, not `arch`. |
 | `verify` | Not an alternative — the REQUIRED SECOND STEP after a `fix`/`plan+review`/`arch` build: a clean-room agent tries to BREAK the claim (below). |
 
@@ -604,15 +624,37 @@ per request.)
 
 **A charter LEADS with the goal, the user's verbatim words, and why it matters — never with
 steps.** Quote the user's own words, including their own acceptance test if they gave one, then
-say why the work matters to them. Steps, if any, come after, labelled as suggestions — never as the
-brief itself. **Never paraphrase the user's acceptance test into a metric**: carry it verbatim and
-add any metric beside it, not instead of it. The hypothesis below is YOUR reading and sits under
-the user's words, never in their place. (Measured: in a controlled experiment, 236 runs,
+say why the work matters to them. A charter carries only four things: the user's verbatim words; the
+user's hard requirements; facts the lane needs, each with a pointer to its source; and the
+orchestrator's hypothesis, labelled as a guess (below). **It invents no "how" of its own** — no files,
+functions, UI controls or step lists — unless they are the user's own words or come from a reviewed
+plan cited by path. The orchestrator does not know the code well enough to invent the mechanism; the
+"how" is the lane's to work out, or a planner's (class table below, `explore` / `plan+review`).
+**Never paraphrase the user's acceptance test into a metric**: carry it verbatim and
+add any metric beside it, not instead of it. **Carry firmness in the user's own words, not a
+re-framing.** Quote the user whole, hedges included ("i wonder", "idk", "maybe") and under a neutral
+heading — never relabelled as "the outcome" or promoted into a hard requirement or acceptance item;
+a hedged musing is an idea, and the lane or planner that receives one does better if it can and
+reports where it departed. If you know the firmness from context the quote does not show, quote that
+other message too or state your reading labelled as a guess (as for the hypothesis below) — do not
+add FIRM/IDEA tags of your own, since a tag is your paraphrase of firmness and verbatim is what
+survives. The hypothesis below is YOUR reading and sits under the user's words, never in their
+place. (Measured: in a controlled experiment, 236 runs,
 independently re-analysed, step-list briefs made the model take the risky or wrong action 33pp more
 often [95% CI 22–47] than goal + user's words + why briefs, and it held with any single task
 dropped — `~/.local/state/claude-station/research/prompting-2026-11/REANALYSIS.md` §(a). In the
 intent-drift study across 31 tickets, the only user requirements lost — 2 of 55 — were acceptance
-tests reworded into a metric.)
+tests reworded into a metric. Measured again 2026-12-14, Orchard FEAT-236, dogfooded through this
+very flow: planning a feature from the user's raw words + repo exploration caught more of the
+user's own reported defects than the orchestrator's over-specified historical charter — 1.67 → 3.67
+of 7 user defects, N=3/arm, one feature, and reproduced by a second independent blind scorer
+[A 1.33, C 2.33, B 3.67]. The lever is "don't invent the how", not the model brand, and the
+planner's own self-questioning prompt bullet — not the extra critique round — carried the gain
+[Arm D, bullet but no critique, = 3.67 = Arm B]. Limits: N=3, one feature, one scorer family, a
+same-provider critique; `~/.local/state/claude-station/research/planner-pipeline-2026-12-14.md`. The
+carry-firmness-verbatim rule above is UNMEASURED for hedges specifically — it only extends this
+measured verbatim-beats-rewording result, FEAT-237 having dropped a contaminated, underpowered
+firmness replay rather than ship on weak data.)
 
 **Every charter carries a falsifiable hypothesis — the orchestrator's reading, labelled as a
 guess.** State it and require it tested first:

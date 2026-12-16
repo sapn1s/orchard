@@ -77,11 +77,23 @@ Standing rules that apply to every dispatch here:
 - **If your context is compacted mid-lane, re-read before continuing (FEAT-206).** Worker lanes
   auto-compact near 200k tokens. After a compaction, re-read your ticket's Activity log and your
   charter's Dispatch line before your next step: the ticket, not your memory, is the state.
-- **Your FINAL message to your orchestrator is a compact handoff, not a report (ARCH-016).** State
-  only: the verdict (done / refuted / needs-you + which decision); the decisions the orchestrator
-  must take; and a durable pointer — the ticket id + its Activity-log entry, and your report id +
-  timestamp. Full detail goes to the Activity log, NOT into this message as prose to replay. The
+- **Your FINAL message to your orchestrator is a compact handoff, not a report (ARCH-016).** End it
+  with these four labelled lines and nothing else as prose:
+  - `VERDICT:` done / refuted / needs-you — and which decision it turns on;
+  - `DECISIONS YOU MUST OWN:` the decisions the orchestrator must take, one per line, or `none`;
+  - `LIMITS / COULD-NOT-TEST:` what you could not run or confirm and why — one per line, each opening
+    `[NOT-RUN]`, `[UNREACHABLE]` or `[ASSUMED]` — or `none`, and **never omit this line** (a buried
+    limit is read as "done"; FEAT-237 measured a typed LIMITS bucket surfaced to a reader 5/5 vs
+    ~0.5/5 in prose);
+  - `POINTER:` the ticket id + its Activity-log entry, and your report id + timestamp.
+  Full detail goes to the Activity log, NOT into this message as prose to replay. The
   orchestrator re-fetches on demand with `scripts/harvest-agent.mjs <agent-id>`; it never pastes a
   lane's report into its own context. This keeps the tool_result the parent ingests small AT THE
   SOURCE — the one place an in-process lane's result can be made lean, since Orchard cannot rewrite
   it downstream.
+- **If your task is to find a cause** (FEAT-237 pilot): before you conclude, name at least two
+  candidate causes and the measurement that tells them apart; run it if you can, otherwise return it
+  under LIMITS as the next step. A hypothesis in your charter counts as one candidate. (Protective
+  against premature closure: on an ambiguous case, requiring competing causes kept the true cause
+  alive 3/3 vs 0/3 symptom-only; evidence N=3, one case, reasoning-only — a pilot, remove by
+  deleting this bullet.)

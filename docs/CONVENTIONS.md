@@ -410,6 +410,185 @@ sandbox and logs a warning. The host is reached only through the logged opt-out:
 `eval "$(npm run -s sandbox:docker -- host-env '<reason>')"` in a shell. The live server's own
 process and container sessions keep the host daemon.
 
+## SSH server access grants — targets, the grant socket, what a lane may do (FEAT-222, 2026-12-02)
+
+**The invariant.** A lane can SSH to a server ONLY through a per-grant `ssh-agent` the server
+provisions, reached ONLY through that grant's broker: a grant works on any server that presents the
+target's pinned host key and accepts the user key, ONLY within the granted window, ONLY from the
+process group it is bound to (a container grant: the project's container; a direct grant: the asking
+session's own systemd scope), and the lane NEVER reads the key or its passphrase. Orchard cannot see a server's full host-key set or its
+authorized_keys, so it does not promise "only the one destination". **Key separation is the guard:**
+a prod (or confirm-each-use) target may never use the same user key as any dev target, in any
+project. Keys are compared by resolved file, file bytes, AND public-key value, read from the key
+file itself (the unencrypted OpenSSH header, or `ssh-keygen -y` for an unencrypted key). A `.pub`
+sidecar is never trusted. An encrypted old-PEM key is unreadable, so it is refused (fail closed) until
+it is converted with `ssh-keygen -p -f KEY`. The
+targets save refuses it (400 `shared-key`, with the `ssh-keygen` fix), but only for conflicts that
+involve the saving project's own targets. Every grant re-checks it at decide, unlock and commit. A
+shared HOST key (canonical key material, so `ssh-rsa`/`rsa-sha2-*` aliases match), whether
+prod↔dev or dev↔dev across projects, is only a save WARNING. Never relax key separation to a
+warning, and never promise host-key checks as a guarantee. A project's
+SSH targets are user-curated METADATA (host/user/key-PATH/env) — they name a key by path and pin the
+host key; they hold no secret and grant nothing by themselves.
+
+**What exists now (built).** The user adds/edits/removes targets in the in-app SSH panel (the header
+`⚿ SSH` pill → "Servers": an Add-a-server form with a live `ssh-keyscan` hint for the host-key line,
+per-server max-window + confirm-each-connection options, and Edit/Remove on each row), with
+`node scripts/ssh-target.mjs <project> --add …` (which requires `--env dev|prod` and `--known-host`
+explicitly), or over the `/api/projects/:id/ssh-targets`
+route — all USER-ONLY, like a git-write grant; a lane cannot add a target to widen its own reach. A
+CONTAINER lane of a project that has ≥1 target gets
+`$ORCHARD_SSH_DIR` (= `/run/orchard-ssh`), a read-only bind of that project's grant-socket directory.
+When a grant is live, its socket is `$ORCHARD_SSH_DIR/<grantId>.sock`; a lane uses it by composing
+`SSH_AUTH_SOCK=$ORCHARD_SSH_DIR/<grantId>.sock` for exactly the granted destination. An empty dir =
+no reachable socket = no access, by construction. `env: 'prod'` targets are stricter (shorter TTL
+ceiling, per-use confirm); anything not exactly `dev` is treated as prod (fail-closed).
+
+**Direct projects (r13, 2026-12-03).** A DIRECT session of a project with ≥1 target gets
+`$ORCHARD_SSH_DIR` (the host path of the project's grant dir) and `$ORCHARD_ACCESS_DIR` (the project's
+ssh inbox; only `ssh` requests are accepted there) at session start, and asks exactly like a container
+lane. Its grant admits only processes of the asking session's own `claude-station-host-*.scope`
+(SO_PEERCRED → cgroup); end/revoke kills ssh-family clients in THAT scope's `cgroup.procs` only, never
+by PPID. A session with no scope of its own (no systemd --user) gets no grant. Honest limit, say it this
+way and no stronger: the time limit, the session binding and ask-before-connect stop MISTAKES; a
+hostile process running as the user can still use an open grant (join the session's cgroup, drive the
+session, or answer the confirm card as the user), and the passphrase is NOT protected from it (it can
+rewrite Orchard's code or web assets, or take over the server's port after killing it, and catch the
+next one). What is closed: the r12 class — no file, pipe or socket path in Orchard's unlock carries the
+passphrase or the decrypted key (r12's helper swap has nothing to swap), no core of the server or broker
+is written (hard core limit 0), and the key cannot be read out of the broker. Codex direct sessions do not get the env yet (codex-runtime ignores `config.env`).
+
+**The unlock path (r13) — keep it this way (FEAT-238 changed only how LONG the broker lives, see below).** The passphrase goes from the popup's raw body to ONE
+non-dumpable per-grant broker (`scripts/lib/ssh-grant-broker.py`, run as `python3 -I -c <text read at
+boot>`) over its stdin SOCKETPAIR, and the broker decrypts the key itself (python-cryptography) and IS
+the grant's ssh-agent: it signs only a sign-in to a server whose session-bind proves the pinned host
+key (first use: the key the server has just pinned on its ask, BUG-338 r3), as the target's user, before the window's absolute end, for a peer in the bound cgroup (a container
+grant's cgroup must also be root-owned). Never reintroduce `ssh-add` + an askpass helper, an `ssh-agent`
+behind a socket path, a helper/script FILE in a data dir, a FIFO/pipe, or a socket PATH that the
+passphrase or the decrypted key crosses: each is writable or reopenable by any process of the user's
+uid (r12: helper swap 3/3). Ask-before-connect is answered over the broker's stdin, not an askpass.
+python3 + `cryptography` missing = the unlock is refused (no fallback).
+
+**How an agent requests access (built, steps 4/6/7).** A container lane or a direct session asks. It reads
+`$ORCHARD_SSH_DIR/targets.json` (id, label, dev/prod, max minutes — metadata only), then writes the
+FEAT-200 inbox file with ONLY `{"reason": "...", "ssh": {"target": "<id or label>", "minutes": N}}`
+(tmp + mv, read the `.reply`) and ENDS ITS TURN. The user sees it on the header `⚿ SSH` pill ("N waiting",
+any project; BUG-338 — SSH requests are NOT board/Needs-You items, an `ssh-…` id is not a ticket) and answers
+in the SSH panel's request card: window (BUG-338 r6 — ANY length the user picks, from 1 min up to the target's
+ceiling = a 365-day absolute max ∩ the server's optional `maxTtlMs` self-limit; the user may EXTEND past the agent's
+ask, not only shorten — it is their own key and their call; there is no separate "permanent" flow, a 365-day window
+IS the "no limit" choice), key passphrase, Approve &
+unlock in ONE press. Nothing about the server is checked at Add or Approve (BUG-338 r3, FileZilla-style; `host:port` typed in
+Address is split into host + port). A server with no pinned host key is pinned from the user's ~/.ssh/known_hosts at
+unlock, else on FIRST USE: the grant's broker accepts the first server that proves a host key (session-bind) and, BEFORE
+its first signature, asks the server, which saves that key as the target's pin through `setSshTargets` (synchronously,
+only if the target is still unpinned and unchanged) and only then answers allow; from then on the broker, the client
+known_hosts and every later grant accept only that key. Residual (say it this way): an impostor on the network at that
+very first connection gets that session and the pin. A wrong address/port reaches the AGENT as ssh's own error; the
+user fixes it in the panel (an Address/Port change drops the old pin), the edit ends the grant and the agent is told to
+ask again. SSH state reaches the UI through the `ssh` fingerprint on `/api/versions` (no fast SSH poll). The
+lane is resumed with `[station] ssh access granted: …` naming the one command form to use:
+`ssh -F "$ORCHARD_SSH_DIR/<grantId>.config" <alias> '<cmd>'` (scp/sftp `-F`, rsync `-e 'ssh -F …'`).
+Never ask the user to paste a key or passphrase into chat; never build an SSH config of your own
+around the grant socket. **BUG-338 r5 — the per-connection confirm is RETIRED.** A grant is approved for a
+time window and then just works within it (the user's model: one per-server choice — always allowed, or ask to
+grant a window — with no third per-connection step); an approved grant with time left never prompts again. Every
+grant is provisioned non-confirming regardless of the saved `requireConfirmEachUse` flag, which is kept only so the
+key-separation guard still treats a once-strict server as needing a separate user key. The broker CONFIRM path and the
+`ssh-confirms` route stay in the code but are never exercised (dead, reversible). **BUG-338 r6 — long windows / "no
+separate permanent flow".** The former 24h absolute cap is now a 365-day ceiling, so "always allowed / permanent" is
+served by simply approving a 365-day window — no distinct mode. The decrypted key still lives ONLY in the per-grant
+broker process. Since FEAT-238 Part B that process SURVIVES an Orchard restart (next paragraph), so a 365-day window
+now means 365 days, restarts included; a machine reboot still ends it (fail closed, the agent re-asks). The
+JS expiry timer re-arms across Node's ~24.8-day setTimeout ceiling; the broker enforces the same absolute end on its own
+1-second-polled clock. Expiry or the user's
+Revoke (⚿ SSH readout → dashboard) tears the broker and agent down and kills the grant's live ssh
+clients — in the container, or in the asking direct session's scope (best-effort: a masked/renamed
+client can evade the kill — the documented residual).
+
+**SSH grants survive an Orchard restart (FEAT-238 Part B, 2026-12-14 — the user's decision:
+approvals survive a restart, for SSH and git alike).** This supersedes r13's "the broker dies with the server" and the old
+boot rule "every 'granted' record ends at boot". The invariants now are:
+- **Where the key lives.** It is decrypted ONLY in the per-grant broker, which runs in its OWN systemd scope
+  `orchard-ssh-broker-<grantId>.scope`. The broker is spawned through `systemd-run --user --scope`, which execs it in
+  place, so the stdin socketpair is unchanged. Before it decrypts anything, the broker checks /proc/self/cgroup to
+  confirm it is in that scope. Such a broker drops `PR_SET_PDEATHSIG` and outlives `systemctl restart`, which kills
+  only the service's own cgroup.
+- **Fallback.** Without systemd --user (or with `ORCHARD_SSH_SURVIVE=0`), a broker is the old kind: death signal on,
+  stdin EOF means exit, nothing persisted, and the boot reaps it.
+- **What is on disk.** Nothing holds the key or the passphrase. `<dataDir>/ssh-grant-live.json` holds one keyless row
+  per surviving grant: ids, binding, window, broker pid + start ticks + boot id, and a nonce. The row is HMAC-sealed
+  under the FEAT-164 seal key and bound to the project (id + hostPath). Paths and the unit name are derived from the
+  grant id, never read from the row.
+- **The control channel after a restart.** When its server goes away, the broker keeps serving the lanes and listens on
+  ONE host-only control socket: `$XDG_RUNTIME_DIR/orchard-sshb-<hash>/<grantId>.ctl`, in a 0700 dir checked as ours
+  (no symlink, our uid). No container sees it.
+- **How a restarted server proves itself.** Before sending a byte, the server checks that the socket's listening end
+  (SO_PEERCRED) is the recorded broker pid with the same start time. Then it proves the per-grant control key, which
+  is derived from the seal key and the row's nonce and never stored. A mutual HMAC is used, so the key never crosses
+  the socket. The broker answers with what it actually holds: its gate, its window end, its signer pids and the
+  identity of its lane socket.
+- **The channel carries no secret.** It carries only what stdin did: admit answers, stop, and events.
+- **Re-adoption at boot.** A grant is re-adopted only when ALL of these hold:
+  - the row seal-verifies for the current project;
+  - the incarnation, target fingerprint and isolation are unchanged;
+  - its request is still 'granted';
+  - its window is open;
+  - it is the same boot;
+  - the recorded broker is still the same process (pid + start time + argv + its own scope);
+  - the broker proved the control key;
+  - the lane socket at the path is the one the broker bound (dev + ino + ctime);
+  - a container grant's container is unchanged;
+  - a first-use grant had already locked its host key.
+- **Then what.** The JS timer is re-armed to the ABSOLUTE end: exact, never early, and the broker's own clock enforces
+  it too. Revoke, expiry, removal and a project change work exactly as before.
+- **Fail closed.** If any check fails, the broker is killed (the recorded process only, plus its unit), the grant ends
+  ('restart') and the agent is told `[station] ssh access to X ended: Orchard restarted …; ask again`. This covers a
+  reboot, a dead broker, a forged or edited row, a squatted control path and a missing seal key.
+- **The broker also fails closed on its own.** It exits when its lane or control socket path is unlinked or
+  replaced.
+- **First-use pins.** A first-use pin is answered ONLY by the server that spawned the broker (stdin). It is never
+  answered over the control socket.
+- **Shutdown.** A graceful shutdown leaves surviving brokers running, because `systemctl restart` is a SIGTERM too.
+- **Proof.** `scripts/verify-feat-238-ssh-restart.mjs`: 16/16, and 4/12 must-fail on the pre-change tree.
+
+Residual (say it this way):
+- **The key stays alive.** The decrypted key lives in the surviving broker's memory for the whole window (≤365 days)
+  and survives restarts. Nothing on disk ever holds it or the passphrase.
+- **Same-uid processes.** A process running as the user can still use an open grant (the r13 residual). It can now
+  also read the seal key, derive a control key, and drive a surviving broker's admit answers while Orchard is DOWN
+  (one seal-key read covers every surviving grant). It cannot extract the key, and it cannot pin a host key.
+- **Orchard stopped, not restarted.** If Orchard is stopped, brokers keep serving until their window ends.
+  `systemctl --user stop 'orchard-ssh-broker-*'` ends them.
+- **Logging out.** Logging out without linger stops user@ and the brokers with it (fail closed).
+
+**Load-bearing invariants (regression-guarded by `scripts/verify-feat-222.mjs`).** (1) The server binds
+127.0.0.1 ONLY; a bridged session container has no route to it (measured, review C1), so it cannot
+reach the decide / passphrase / confirm / revoke routes — and those are `requireUserCaller`-gated on
+top. Never bind the server to another address without re-doing that analysis. (2) The passphrase
+travels ONLY as a raw `application/octet-stream` body to `…/ssh-requests/:rid/passphrase`, is read as
+bytes, written to the grant broker's stdin socketpair, then zeroed — never a decide body, log line, outbox row, ledger entry,
+transcript or board file (`--journey` greps them all: 0 hits). (3) The base image has no
+`openssh-client`; a project that deploys over SSH needs it in its own image (follow-up: base v2).
+
+## Git-write grants and a restart — what survives (FEAT-164 permanent, FEAT-238 duration)
+
+Three git-write grant kinds, three restart behaviours:
+- **PERMANENT / standing grant** (FEAT-164): a SEALED `settings.gitWrite` registry setting. Survives a
+  restart; revoke clears it. The user's "no limit / 365-day" git need is served by this.
+- **DURATION grant** (FEAT-108/175 + FEAT-238, 2026-12-14): now SURVIVES a restart. A live duration
+  grant is persisted to a host-only sealed store (`<dataDir>/git-grant-duration.json`), HMAC-sealed under
+  the FEAT-164 seal key and bound to the project (id + hostPath), and RE-ADOPTED at boot with its
+  ABSOLUTE `expiresAt` (index.ts `setDurationGrantSink` / store `loadDurationGrant`). Fail-closed is
+  intact: a forged/edited/copied/relocated row does not seal-verify → no grant; an expired row re-seeds
+  nothing; a revoke deletes the row so a later restart cannot resurrect it. No secret is stored (git has
+  none); a granted write still runs the mandatory leak gate. Regression-proven on a real scratch-server
+  restart (grant → kill → reboot → still authorises, no re-ask) plus must-fail + seal-attack coverage.
+- **ONCE grant**: still memory-only, dies on restart by design (inherently ephemeral).
+
+NOTE (FEAT-238): SSH grants now survive a restart too (Part B, built 2026-12-14). See "SSH grants survive an Orchard
+restart" in the SSH section above for its invariants and residual.
+
 ## Restart checkpoint protocol (2026-09-30)
 
 Snapshot every file before your first edit. On "CHECKPOINT NOW", follow "Restart
@@ -451,20 +630,33 @@ path and bails unless `isDirectory()`. That is benign and load-bearing: the real
 store is swept once, by the default account, under its own settings. Do not
 "fix" it by chasing the symlink.
 
-**`CLAUDE_CONFIG_DIR` must never be forwarded into a container.** Only the
-credential file's host side moves — `desiredBinds()` binds that one file and
-nothing else. The account dir's `projects` and `settings.json` are HOST-path
-symlinks that dangle inside a container, so pointing the containerised CLI at
-the account dir gives it a broken transcript path; pointing it at an unset dir
-gives it a fresh one with `cleanupPeriodDays` back to 30. There is a comment on
-`ENV_PASSTHROUGH` saying so; keep it there.
+**The HOST `CLAUDE_CONFIG_DIR` must never be forwarded into a container.** The
+host account dir's `projects` and `settings.json` are HOST-path symlinks that
+dangle inside a container, so pointing the containerised CLI at it gives it a
+broken transcript path; pointing it at an unset dir gives it a fresh one with
+`cleanupPeriodDays` back to 30. There is a comment on `ENV_PASSTHROUGH` saying
+so; keep it there. The ONE in-container `CLAUDE_CONFIG_DIR` is an account slot
+(FEAT-228, below), set by `execArgv` from `ExecSpec.claudeConfigDir`, which
+refuses any path not under `/home/claude/.orchard-accounts/<id>`.
 
-**Container account selection is project-scope only, never per-session.**
-`desiredBinds()` is the container drift oracle, so a per-session account switch
-recreates the container under every OTHER session on that project. This is the
-same reason `mounts` is project-scope-only. Direct (non-containerised) projects
-get the per-session override; container projects get an explicit refusal, never
-a silent no-op.
+**Container accounts: the project account is the container's own credential
+bind; any other account a session runs on is an ACCOUNT SLOT (FEAT-228).** The
+slot SET is the project-scope fact `project.containerAccounts` (server-written
+only: the launch adds, the switch adds and prunes; never accepted from a
+PATCH), so `desiredBinds()` stays a project-scope drift oracle. A slot is a rw
+FILE bind of the account's host credential at
+`/home/claude/.orchard-accounts/<id>/.credentials.json` inside one rw DIR bind
+of `<dataDir>/container-accounts/<project>/` — the same carrier as the project
+bind (in-place refresh persists, host atomic replace caught by the inode probe).
+Slot drift is reported as `accounts:` and is DEFERRABLE: never a recreate under
+a live lease, never a refused launch for the other sessions; the FEAT-175
+reconciler recreates once the project is idle. A launch that needs a slot the
+running container lacks is refused retryably by admission BEFORE its lease
+(`account-slot-pending` → `rebuild-hold`), so a waiting session never blocks
+the recreate it waits for. With no slot wanted the bind list and the exec argv
+are byte-identical to before. Every agent in the container can read every
+slot's credential: a per-session account there is a billing choice, not a
+security boundary (the picker says so).
 
 **A container's real `.git` is read-only unless the project holds a permanent or
 live duration git-write grant (BUG-244, FEAT-175).** `desiredBinds()` overlays every real git dir reachable
@@ -615,6 +807,26 @@ lane for 30 minutes before it is denied. Fetches to REMOTE hosts stay
 prompt-gated by design — untrusted pages are a prompt-injection / exfiltration
 vector (BUG-279); do not add a blanket `curl`/WebFetch allow to get around it.
 
+## "Ready to commit" → dispatch the commit agent; do NOT improvise git (FEAT-223, 2026-12-01)
+
+When a session finishes work and reaches "ready to commit", it does NOT hand-roll the commit —
+not the orchestrator, not a subagent it spawns. The safe sequence (snapshot so nothing is lost,
+split the dirty tree by ticket, run the gate unpiped, scan for leaks, draft a per-ticket message,
+hand back exact per-ticket commands or land under a FEAT-191 grant) is vetted once and lives in
+ONE place: the **commit agent** (`.claude/agents/commit.md`, dispatched via `/commit`). Route
+"commit this" to it rather than re-deriving the steps — 213 sessions re-improvised this hand-off
+and 88 tripped the git-write guard at the commit moment because each reinvented it.
+
+The commit agent composes only tools that already exist (`lane-snapshot`, `candidate`, `npm run
+gate`, `orchard-leak-check --push`, `board-tool`, FEAT-191 `land`) — it adds no new safety
+mechanism. It never runs `git add -A`, never puts identity on a git command line (see next
+section), never pushes, and never self-grants; it reports anything it cannot place rather than
+dropping it. The real `git commit`/`git push` still stays with the user everywhere except a
+FEAT-191 opted-in project, where it lands verified work under the existing grant. The detailed
+rules each step relies on (frozen candidates FEAT-170, the leak gate below, the commit-identity
+rule below, no-work-lost snapshots FEAT-176) are unchanged — the commit agent is the one caller
+that runs them in the right order so no session has to remember them.
+
 ## Git — never put an identity on a commit command line (BUG-148, 2026-08-25)
 
 `git -c user.email=… -c user.name=… commit`, `--author=…`, and `GIT_AUTHOR_EMAIL` /
@@ -664,6 +876,38 @@ checks that use it; publishing does not need it.
   that session's instructions, board snapshot and framing — contaminated by construction.
   Verification goes out through the project's dispatch CLI (Orchard:
   `scripts/independent-verify.mjs --ticket <ID>`, which wraps `scripts/dispatch.mjs`).
+
+## Planner flow for `plan+review` / `explore` dispatches (FEAT-236, 2026-12-14)
+
+The orchestrator relays the user's words + hard requirements; a planner owns the "how" (WA §I).
+Prompt templates live in `docs/planning/`. Run the three phases as `dispatch.mjs` calls, each
+backgrounded with 240 s foreground waits (a planner run can exceed one 10-minute Bash call — the
+FEAT-236 dogfood run did). Keep the run state (plan, critique, meta) under a scratch dir.
+
+1. **Plan** — append the ticket's verbatim user words to the template and pipe to Fable or Opus:
+   `cat docs/planning/planner-prompt.md <words-file> | node scripts/dispatch.mjs --provider anthropic
+   --model claude-opus-5-5 --sandbox read-only --timeout-min 30 --prompt-stdin --meta-out <dir>/plan-meta.json
+   --ticket <ID> --phase fixing --class plan+review` (model brand is not the lever — FEAT-236 — so
+   default to a capable model your weekly budget allows).
+2. **Critique (OPTIONAL — high cost-of-mistake / UI / data-loss / security only; skip trivial).**
+   `cat docs/planning/critic-prompt.md <plan-file> <words-file> | node scripts/dispatch.mjs --provider
+   openai --ticket <ID> --phase fixing --class plan+review ...` — cross-provider when OpenAI has quota
+   (`npm run usage`), else `--provider anthropic --model claude-opus-5-5` in a FRESH session. Never
+   wait on quota.
+3. **Revise** — resume the planner's own session with the critique:
+   `... dispatch.mjs --provider anthropic --model <planner-model> --resume <planner-session-id>
+   --ticket <ID> --phase fixing --class plan+review --prompt-stdin`.
+
+Each of these three commands declares `--class plan+review` (not `verify`), so `dispatch.mjs` appends
+the FEAT-237 typed lane-return trailer (`scripts/lib/lane-return-trailer.mjs`): the planner/critic
+deliverables gain the mandatory `LIMITS / COULD-NOT-TEST:` bucket without a per-template edit. The
+`verify` class is the only one that gets NO trailer, because `independent-verify.mjs`'s verifier
+output is machine-parsed.
+
+**Real Fable vs the Agent alias:** the Agent tool's `fable` alias is rerouted to Opus by
+`scripts/lib/fable-tier-policy.mjs` (FEAT-124) unless the prompt carries a `fable-justified: <reason>`
+line — a deliberate cost gate, not a bug. Real Fable is only
+`node scripts/dispatch.mjs --provider anthropic --model claude-fable-5-2`.
 
 <!-- conventions-inject:end -->
 

@@ -37,6 +37,11 @@ How to work:
   assumptions and open questions explicitly — an independent reviewer will critique this plan and
   you will get to revise.
 - Respect the hard requirements verbatim. Do not invent requirements the user did not state.
+- Read the user's firmness from their own words. Where they hedge ("i wonder", "idk", "maybe", "or
+  something better"), treat it as an IDEA, not an order: design the best answer you can, which may
+  depart from their literal suggestion if the code points somewhere better, and say where and why you
+  departed. Only statements the user made firmly become fixed constraints. (This reading-hedges rule
+  is UNMEASURED for hedges specifically; it extends the measured verbatim-beats-rewording result.)
 - Change no files. Read-only.
 
 Deliverable: output the full PLAN as your FINAL MESSAGE TEXT — the invariant / key property, the

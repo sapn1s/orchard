@@ -288,8 +288,12 @@ function setupExpr(name, ids) {
         return true;
       })()`;
     case 'guide-pill':
+      // FEAT-227 — Guide lives in the crown ⋯ menu now; open it and let the
+      // shot light the Guide entry inside the opened menu.
       return `(() => {
         window.__guide.select(${JSON.stringify(auroraId)}, null);
+        const btn = document.querySelector('#moreBtn');
+        if (btn) { btn.hidden = false; btn.click(); }
         return true;
       })()`;
     case 'board-portal':
@@ -318,6 +322,7 @@ const shotOpts = {
 /** The selector each shot waits for before annotating (defaults to the target). */
 const shotWait = {
   'board-portal': '#tvList a.tv-row',
+  'guide-pill': '#moreMenu.open .mi',
 };
 
 async function main() {

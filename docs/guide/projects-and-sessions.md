@@ -15,9 +15,9 @@ three isolation tiers differ, and how sessions behave across restarts.
 hold the top of their project, and a not-yet-sent "New session" rides above all
 (synthetic data).*
 
-![The isolation chip: Direct / Sandbox / Container, with the permission mode and instruction stack beside it](../assets/guide/isolation-chip.png)
-*The isolation chip names the tier for this session (Direct / Sandbox /
-Container); the permission-mode chip and the instruction stack sit beside it
+![The Settings door in the header: isolation tier, permission mode and the instruction stack all live behind it](../assets/guide/isolation-chip.png)
+*Isolation tier (Direct / Sandbox / Container), permission mode and the
+instruction stack all live behind the one **Settings** door in the header
 (synthetic data).*
 
 ![The live model chip in the crown, flagging a change the user did not initiate](../assets/guide/model-chip.png)

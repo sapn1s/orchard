@@ -1,6 +1,6 @@
 ---
 sources:
-  - docs/prompts/WORKING_AGREEMENT.v2.md
+  - docs/prompts/WORKING_AGREEMENT.v4.md
   - docs/prompts/ROUTING.md
   - docs/CONVENTIONS.md
   - src/server/templates.ts
@@ -24,25 +24,25 @@ There are two kinds of rule doc, and the split is load-bearing:
 - **Universal rules** live in the WA. The canonical source lives in a *separate
   methodology repo* (`~/projects/methodology`, overridable via `METHODOLOGY_DIR`).
   A **committed mirror** of it lives in this repo at
-  `~/projects/orchard/docs/prompts/WORKING_AGREEMENT.v3.md` (plus the archived v1/v2 and `ROUTING.md`),
-  kept current by `~/projects/orchard/scripts/sync-methodology.mjs` (`npm run
+  `docs/prompts/WORKING_AGREEMENT.v4.md` (plus the archived earlier versions and `ROUTING.md`),
+  kept current by `scripts/sync-methodology.mjs` (`npm run
   sync:methodology`). The canonical repo is the source of truth; **edit the
   canonical copy, then sync** — never hand-edit the mirror.
 - **Project-specific rules** live in each project's
-  `~/projects/orchard/docs/CONVENTIONS.md` (path constant `LOCAL_CONVENTIONS_RELPATH`
+  `docs/CONVENTIONS.md` (path constant `LOCAL_CONVENTIONS_RELPATH`
   = `docs/CONVENTIONS.md`). This is the routing valve WA §L talks about: anything
   that would pollute every other project's sessions belongs here, not in the WA.
 
 ## How the WA reaches an agent (injection)
 
 A launched session does not read these files itself — they are **injected into the
-system prompt** at launch by `~/projects/orchard/src/server/templates.ts`. The
+system prompt** at launch by `src/server/templates.ts`. The
 composer `composeInstructions(refs, { hostPath, routing })` layers the prompt in a
 fixed order:
 
-1. **Universal WA** — resolved from the standalone `working-agreement-v3` default template. The templates
-   read-through templates (`source:` frontmatter) that pull their body live from the
-   `docs/prompts/WORKING_AGREEMENT*.md` mirror, so editing the mirror propagates with
+1. **Universal WA** — resolved from the standalone `working-agreement-v4` default template. These are
+   **read-through** templates (`source:` frontmatter) that pull their body live from the
+   `docs/prompts/WORKING_AGREEMENT*.md` mirror, so a synced mirror change propagates with
    no re-seed.
 2. **Project-local conventions** — `localConventionsSection(hostPath)` reads that
    project's `docs/CONVENTIONS.md` and folds it in under a "Project Conventions
@@ -81,7 +81,7 @@ relocates project-specific leaks, dedups near-duplicate sections, and cleans up.
 
 **What triggers it (three ways, same code path):**
 
-- **At server boot** — `~/projects/orchard/src/server/index.ts` spawns
+- **At server boot** — `src/server/index.ts` spawns
   `wa-consolidate.mjs --apply` (non-blocking, unref'd). Gated by
   `CLAUDE_STATION_NO_WA_CONSOLIDATE` (set it to skip every automatic pass).
 - **After every capture** — the mini-pass wa-capture fires (same env opt-out).

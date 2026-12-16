@@ -65,9 +65,9 @@ explains how the parts fit and why.
   kill an in-flight turn or its background agents (`src/server/survival.ts`,
   `src/server/session-host.mjs`). This is a *gated* capability, not a universal one: survival is
   armed only for `direct` sessions whose engine persists its own transcript and where survival is
-  enabled (`survivalEnabled() && capabilities.persistedTranscript`, `agent-bridge.ts:791`). Codex
-  sessions, container sessions, and survival-disabled sessions are closed normally on shutdown
-  (`agent-bridge.ts:2811`).
+  enabled (`survivalEnabled() && capabilities.persistedTranscript`, the gate on `spawnSurvivable()`
+  in `agent-bridge.ts`). Codex sessions, container sessions, and survival-disabled sessions are
+  closed normally on shutdown (the negative branch of that same gate).
 - **History is on disk, append-only, and auditable.** Claude sessions use the CLI's own JSONL store;
   Codex and other non-persisting engines get an Orchard-owned transcript in the *same* layout, so
   one set of readers serves every provider (`src/lib/session-history.ts`,
@@ -92,15 +92,15 @@ convention.
 | Subsystem | What it provides | Why built this way / target it achieves |
 |---|---|---|
 | **Service & port** (`deploy/claude-station.service`) | A systemd *user* unit on `127.0.0.1:4317`, `Restart=on-failure`. | Local single-user tool; loopback-only so it is not network-exposed. The unit runs at systemd's default `KillMode=control-group` — the fact the survival layer is designed against. |
-| **Survival broker** (`survival.ts`, `session-host.mjs`) | For *eligible* sessions (`direct` + engine-persisted transcript + survival enabled): the CLI runs in its own systemd scope, fronted by a stdio broker, and survives a server restart/crash. | A `systemctl restart` SIGTERMs the whole service cgroup; escaping into a transient scope keeps the CLI + its background agents alive. Target: a restart must never kill or truncate an *eligible* in-flight turn. Gated (`agent-bridge.ts:791`) — Codex, container, and survival-off sessions do not qualify. |
+| **Survival broker** (`survival.ts`, `session-host.mjs`) | For *eligible* sessions (`direct` + engine-persisted transcript + survival enabled): the CLI runs in its own systemd scope, fronted by a stdio broker, and survives a server restart/crash. | A `systemctl restart` SIGTERMs the whole service cgroup; escaping into a transient scope keeps the CLI + its background agents alive. Target: a restart must never kill or truncate an *eligible* in-flight turn. Gated (the `survivalEnabled() && capabilities.persistedTranscript` check in `agent-bridge.ts`) — Codex, container, and survival-off sessions do not qualify. |
 | **Liveness authority** (`liveness.ts`, `running-set.ts`) | One module that answers "is X alive / mid-turn"; the running-agents strip is a server-authored snapshot. | ARCH-001: many call sites each re-deciding liveness disagreed. One authority, three-valued (alive/dead/**unknown**), never coerced. Target: no surface says "nothing running" while a turn executes. |
 | **Runtime seam** (`runtime.ts`, `claude-runtime.ts`, `codex-runtime.ts`) | A single `AgentRuntime` interface; per-provider adapters; a declared `RuntimeCapabilities` set (mostly Boolean flags plus a two-valued `backgroundLifetime`). | Keeps vendor SDKs out of the rest of the app; lets the UI gray out features an engine lacks instead of faking parity. |
 | **Provider selection** (`agent-bridge.ts`, `registry.ts`) | Per-project provider (`anthropic`/`openai`), per-session `/model` override. On resume, the transcript's own engine overrides the configured provider. | The configured provider is used as-is — there is no decorrelation applied to ordinary sessions here (cross-provider is a *verification* default, not a session-routing rule; see below). On resume the transcript's engine wins because a session id only means something to the engine that minted it. |
 | **History & transcripts** (`session-history.ts`, `orchard-transcripts.ts`, `codex-native.ts`) | On-disk JSONL history for every session; append-only Orchard mirror for non-persisting engines; on-demand import of native Codex sessions. | Mirroring the Claude store layout means one reader set serves all providers unchanged. Append-only = auditable, restart-durable. |
-| **Instruction injection** (`templates.ts`, composed at `agent-bridge.ts:534-549`) | An ordered, in-memory system-prompt stack composed at each launch: enabled instruction-template refs → non-empty `docs/CONVENTIONS.md` → routing mirror → live board snapshot. The Working Agreement is present only if an enabled WA template ref is selected. | Injection writes nothing into your repo; a selected Working Agreement template is read-through from the live file, not a stored copy — edit canonical, it propagates. A project with `instructions:[]` gets conventions + routing + board but no WA. |
+| **Instruction injection** (`templates.ts`, composed by the `AgentSession` constructor's `composeInstructions()` call in `agent-bridge.ts`) | An ordered, in-memory system-prompt stack composed at each launch: enabled instruction-template refs → non-empty `docs/CONVENTIONS.md` → routing mirror → live board snapshot. The Working Agreement is present only if an enabled WA template ref is selected. | Injection writes nothing into your repo; a selected Working Agreement template is read-through from the live file, not a stored copy — edit canonical, it propagates. A project with `instructions:[]` gets conventions + routing + board but no WA. |
 | **Wiring & onboarding** (`wiring.ts`, `onboard.mjs`) | A per-project methodology-health panel (live, never cached) + an idempotent scaffolder. | FEAT-076: runtime and methodology are decoupled; a status that can go stale can lie, so it is derived from source every render. Onboarding is a deliberate, byte-for-byte-idempotent opt-in. |
 | **Isolation** (`container-manager.ts`, `container/`) | Three tiers: `direct` (host), `container` (hardened Docker), `sandbox` (modelled, returns 501). | Container isolates the machine, not the project tree (it is bind-mounted rw). A container failure must propagate, never silently degrade to host execution. |
-| **Board & tickets** (`board.ts`, `tickets.ts`, `board.mjs`) | Context-accumulating `docs/bugs/` tickets + a derived `INDEX.md` board; an in-app rail. | Tickets are the source of truth; the board is re-derived each `gen`, so a done ticket can't leave a "still in progress" row drifting. Ticket bodies accumulate history, while lifecycle ops (create/reopen) do narrow, revision-guarded in-place status/section edits (`tickets.ts:566`); `INDEX.md` is fully rewritten. |
+| **Board & tickets** (`board.ts`, `tickets.ts`, `board.mjs`) | Context-accumulating `docs/bugs/` tickets + a derived `INDEX.md` board; an in-app rail. | Tickets are the source of truth; the board is re-derived each `gen`, so a done ticket can't leave a "still in progress" row drifting. Ticket bodies accumulate history, while lifecycle ops (create/reopen) do narrow, revision-guarded in-place status/section edits (`setOwnerCell()` in `tickets.ts`); `INDEX.md` is fully rewritten. |
 | **Verification discipline** (`independent-verify.mjs`, `verdict-contract.mjs`, `gatekeeper.mjs`) | A clean-room fresh-context verifier + an executed-evidence verdict contract + a pre-push gatekeeper. | Generation must not be its own only verifier: verification runs in a distinct process (enforced), cross-provider by default (overridable), and evidence is bound to harness-recorded runs an agent cannot forge. |
 | **Docs freshness** (`check-docs-fresh.mjs`) | Per-page `sources:` frontmatter pinned to git blob hashes; a WARN when a source moves. | A confidently-stale doc is worse than none; content-addressed pins make a guide page self-report drift. |
 
@@ -140,19 +140,19 @@ a process has escaped that cgroup. That single fact is what the survival subsyst
   server. `spawnSurvivable()` launches it via `systemd-run --user --scope --collect
   --unit=claude-station-host-<key>`, landing the broker + CLI in a *separate* transient scope under
   `app.slice`, so the service's control-group kill never reaches it
-  (`src/server/survival.ts:228-232`). It is gated on `systemd-run --user` + `XDG_RUNTIME_DIR` being
+  (`spawnSurvivable()` in `src/server/survival.ts`). It is gated on `systemd-run --user` + `XDG_RUNTIME_DIR` being
   available, with `CLAUDE_STATION_SURVIVE=0` as a kill-switch.
 - **Transport survival (the broker).** `session-host.mjs` is a small out-of-process stdio broker
   that owns the CLI's pipes instead of the server. It *always drains* the CLI's stdout so a turn
   never blocks on a full pipe even with no client attached, and it *keeps stdin open* — a client
   (socket) disconnect is deliberately **not** forwarded as stdin EOF
-  (`src/server/session-host.mjs:405-411`). So a dead or restarting server does not end the CLI's
+  (the socket-disconnect handler in `src/server/session-host.mjs`). So a dead or restarting server does not end the CLI's
   turn; killing the SDK's transport handle only disconnects the socket.
 
 ### Re-adoption and its honest boundary
 On boot, `adoptSurvivingHosts()` scans the hosts dir and gracefully reaps each survivor: SIGTERM →
 the broker holds stdin-EOF until the current turn's `result` lands → the CLI writes its final
-transcript → broker exits (`src/server/survival.ts:519-538`). The residual limitation is stated in
+transcript → broker exits (`adoptSurvivingHosts()` in `src/server/survival.ts`). The residual limitation is stated in
 the code, not hidden: a restarted server *cannot* inject a new turn into the still-running CLI,
 because the Agent SDK's `query({resume})` always spawns a fresh CLI. Survival guarantees no in-flight
 work is killed or orphaned; the thread then continues by the normal resume-from-disk path. A
@@ -190,24 +190,24 @@ become control flow.
 
 ## The runtime seam & providers
 
-`AgentRuntime` (`src/server/runtime/runtime.ts:238-276`) is the one seam between Orchard and the
+`AgentRuntime` (the `AgentRuntime` interface in `src/server/runtime/runtime.ts`) is the one seam between Orchard and the
 model-execution engine; nothing above it references a vendor SDK type. A runtime provides `start` /
 `send` / `interrupt` / `setPermissionMode` / `setModel` (live switch, streaming-only) /
 `supportedModels` / `messages()` (an async-iterable of engine-native frames) / `detach` / `close`,
 plus an optional provider-error classifier. Parity is *declared, not faked*: `RuntimeCapabilities`
-(`runtime.ts:26-75`) carries the Boolean flags `approvals`, `permissionModes`, `structuredCost`,
+(the `RuntimeCapabilities` interface in `runtime.ts`) carries the Boolean flags `approvals`, `permissionModes`, `structuredCost`,
 `modelList`, `subagents`, `persistedTranscript`, `fork`, `effort`, `planMode`, `mcpConfig`, plus a
 **two-valued** `backgroundLifetime: 'reported' | 'absent'` — declaring only whether the engine
 reports its background-work lifetime, *not* the lifetime itself. (The three-valued
-yes/no/**unknown** judgement is the separate `WorkLifetime.outlivesTurn` answer derived at runtime,
-`runtime.ts:87-90` — capability metadata and the resulting lifetime verdict are deliberately
+yes/no/**unknown** judgement is the separate `WorkLifetime.outlivesTurn` answer derived at runtime
+(`runtime.ts`) — capability metadata and the resulting lifetime verdict are deliberately
 distinct.) The UI grays out what an engine lacks.
 
 - **ClaudeRuntime** is the only file above `session-mutations.ts` that imports the Agent SDK. It
   builds SDK `Options` and drives `query()`; multi-turn input is a hand-rolled queue; `detach()` is a
   no-op because the `claude` CLI persists its own `.jsonl` store. It is the reference adapter: all of
   its Boolean capability flags are `true` and its `backgroundLifetime` is `'reported'`
-  (`src/server/runtime/claude-runtime.ts:120-135`).
+  (the `capabilities` declaration in `src/server/runtime/claude-runtime.ts`).
 - **CodexRuntime** is a peer adapter: it spawns `codex app-server` and speaks JSON-RPC 2.0 over
   newline-delimited stdio (`thread/start`, `turn/start`, `turn/interrupt`, `model/list`), translating
   app-server notifications into the Claude-shaped frames the bridge already consumes
@@ -218,12 +218,12 @@ distinct.) The UI grays out what an engine lacks.
   mid-turn.
 
 Provider is stored **per project** (`Provider = 'anthropic' | 'openai'`, default `anthropic`) and the
-concrete runtime is chosen once, at session construction in `agent-bridge.ts:647-693` — before
+concrete runtime is chosen once, at session construction (`new ClaudeRuntime()` / `new CodexRuntime()` in `agent-bridge.ts`) — before
 isolation routing, which reads the runtime's capabilities. Ordinary dashboard sessions run the
 *configured* provider as-is; `agent-bridge` applies **no** cross-provider decorrelation to normal
 sessions (that is a verification-time policy, covered under the clean-room verifier below, not a
 session-routing rule). One invariant worth calling out: **on resume the transcript's engine overrides
-the configured provider** (`agent-bridge.ts:657-679`), and the override is announced rather than
+the configured provider** (`resumeProviderOf`, `agent-bridge.ts`), and the override is announced rather than
 applied silently, because a session id is only meaningful to the engine that minted it.
 
 ## History & transcripts
@@ -252,17 +252,17 @@ applied silently, because a session id is only meaningful to the engine that min
 
 Instructions are composed **at the real launch site**, not only in a preview route. The `AgentSession`
 constructor calls `composeInstructions(refs, { hostPath, routing: true })`
-(`src/server/agent-bridge.ts:534-549`), then appends the live board snapshot and any extra content via
-`appendToSystemPrompt` (`agent-bridge.ts:853-855`), and passes the result as the runtime's
-`systemPrompt` (`agent-bridge.ts:909-926`), which `ClaudeRuntime` forwards to the SDK's
+(`src/server/agent-bridge.ts`), then appends the live board snapshot and any extra content via
+`appendToSystemPrompt` (`agent-bridge.ts`), and passes the result as the runtime's
+`systemPrompt` (`agent-bridge.ts`), which `ClaudeRuntime` forwards to the SDK's
 `Options.systemPrompt`. The composed stack builds an in-memory system prompt — **it writes nothing
-into your repo.** The order is load-bearing (`templates.ts:466-494`, stated at `:480-482`): (1) the
+into your repo.** The order is load-bearing (`composeInstructions` in `templates.ts`): (1) the
 refs-derived Working Agreement templates, (2) the project-local `docs/CONVENTIONS.md` folded on if
 present and non-empty, (3) the provider-routing section folded last; the board snapshot is then
 appended by the launch site.
 
 The Working Agreement is **conditional, not automatic**: `composeInstructions` only loads *configured
-template refs* (`templates.ts:426-433`), so the WA is in the stack **only when an enabled WA template
+template refs* (`composeInstructions` in `templates.ts`), so the WA is in the stack **only when an enabled WA template
 ref is selected**. A project with `instructions:[]` still gets conventions + routing + board, but no
 WA. This is distinct from a repo's `CLAUDE.md` Working-Agreement *pointer*, which is ambient,
 provider-specific project instruction the CLI reads on its own — Orchard does **not** resolve or
@@ -317,7 +317,7 @@ Three tiers (`Isolation = 'direct' | 'container' | 'sandbox'`, default `direct`)
   file, and its own session-history dir — not host home, not other projects, not the docker socket
   unless opted in. A container failure must propagate, never degrade to host execution.
 - **sandbox** (bubblewrap) — modelled and validated but **not implemented**: selecting it returns
-  HTTP 501 rather than silently degrading to something weaker (`src/server/index.ts:2563-2569`).
+  HTTP 501 rather than silently degrading to something weaker (the `project.isolation === 'sandbox'` branch in `src/server/index.ts`).
 
 ## Board, tickets & verification
 
@@ -326,7 +326,7 @@ Real work lives in `docs/bugs/` as **context-accumulating** tickets (`ARCH/BUG/F
 each read whole so context accumulates) plus a generated `INDEX.md`. The tickets are not append-only
 as a storage invariant: bodies grow by appended activity-log entries, but lifecycle operations do
 narrow, revision-guarded **in-place** edits — creation stamps the header and summary sections
-(`tickets.ts:566`), and reopen rewrites the status header — while `INDEX.md` is fully derived and
+(`setOwnerCell()` in `tickets.ts`), and reopen rewrites the status header — while `INDEX.md` is fully derived and
 rewritten each `gen`. `scripts/board.mjs gen` re-derives Title,
 Severity and the Open/Done placement *from each ticket's header every time*, preserving only the
 columns a ticket cannot know (Owner, the Done commit hash); `check` exits non-zero on drift (id
@@ -345,9 +345,9 @@ enforces it concretely:
 - **A distinct process, not an in-process subagent.** Verification goes out through
   `scripts/dispatch.mjs` as a separate spawned process — this part is enforced. It is **cross-provider
   by default** (verifier defaults to the provider opposite `--author-provider`,
-  `independent-verify.mjs:169-174`; `gatekeeper.mjs` likewise), but that default is *overridable*: a
+  `independent-verify.mjs`; `gatekeeper.mjs` likewise), but that default is *overridable*: a
   caller may pass the same provider, and the tool explicitly logs "SAME provider, decorrelation
-  reduced" (`independent-verify.mjs:440`) rather than pretending otherwise. So "distinct process" is
+  reduced" (`independent-verify.mjs`) rather than pretending otherwise. So "distinct process" is
   an invariant; "cross-provider" is a strong default and a prompt-methodology convention, not an
   unbreakable rule.
 - **A clean room, not just a fresh prompt.** The tree is `git archive`d at the reviewed revision into
@@ -375,7 +375,7 @@ fail-closed pre-steps run first (the private-token `leak-gate`, then `typecheck`
 one) and can BLOCK without ever reaching the LLM reviewers; then LLM reviewers (one per class) return
 a structured PASS/BLOCK, and any reviewer that errors or omits a verdict counts as BLOCK. The reviewer
 defaults to the provider opposite `--author-provider` but accepts `--reviewer-provider`
-(`gatekeeper.mjs:133-136`), so cross-provider review here is likewise a default, not a hard rule. It installs an opt-in per-repo `pre-push` hook that refuses the push on BLOCK.
+(`gatekeeper.mjs`), so cross-provider review here is likewise a default, not a hard rule. It installs an opt-in per-repo `pre-push` hook that refuses the push on BLOCK.
 
 ## Freshness ownership
 

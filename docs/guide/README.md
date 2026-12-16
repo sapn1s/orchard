@@ -11,9 +11,10 @@ user can understand what runs, when, why, and how to change it.
 > so the guide self-reports drift instead of silently rotting. See
 > [FEAT-075](../bugs/FEAT-075-guide-docs-system.md).
 
-![The Guide pill in the dashboard topbar, opening this guide in-app](../assets/guide/guide-pill.png)
-*This guide also lives **in the app**: the Guide pill in the topbar opens it from
-anywhere, with the same pages and diagrams rendered offline (synthetic data).*
+![The Guide entry in the header's ⋯ (More) menu, opening this guide in-app](../assets/guide/guide-pill.png)
+*This guide also lives **in the app**: the Guide entry in the header's ⋯ (More)
+menu — or the `?` key — opens it from anywhere, with the same pages and diagrams
+rendered offline (synthetic data).*
 
 > Screenshots throughout the guide are captured over **synthetic placeholder
 > data** (fictional projects, generic tickets) and refreshed by re-running

@@ -126,8 +126,10 @@ export const SHOTS = [
     label: 'Settings — isolation tier (Direct / Sandbox / Container), permissions and the instruction stack all live behind this one door',
   },
   {
-    name: 'guide-pill', outFile: 'guide-pill.png', target: '#guideBtn',
-    label: 'The Guide pill — open this guide from anywhere in the app',
+    // FEAT-227 — the Guide pill left the header strip for the crown ⋯ menu
+    // (and the ? key); the shot opens that menu and names the Guide entry.
+    name: 'guide-pill', outFile: 'guide-pill.png', target: '#moreMenu .mi',
+    label: 'Guide — open this guide from anywhere in the app (also the ? key)',
   },
   {
     name: 'board-portal', outFile: 'board-portal.png', target: '#ticketsView .tv-list',

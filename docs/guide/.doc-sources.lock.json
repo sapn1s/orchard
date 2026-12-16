@@ -1,91 +1,91 @@
 {
   "docs": {
     "architecture.md": {
-      "blessedAt": "2026-08-14",
+      "blessedAt": "2026-12-14",
       "sources": {
-        "deploy/claude-station.service": "b9abe5f7ba5cfb87f9ee82532878dc6696a57a92",
-        "scripts/board.mjs": "cec33bcb45608dd5f1e166be7bffc1f667b58adc",
+        "deploy/claude-station.service": "707cd3ddf350f0adf5fbf10b844c8fbf39b702de",
+        "scripts/board.mjs": "8ed92c164569a0d5b5b25df142d389509623279c",
         "scripts/check-docs-fresh.mjs": "85c744e917353badbf66116b7c6c1fc2460b84e2",
-        "scripts/gatekeeper.mjs": "6d215f86842a6287c9df8cfae92c363b40f1457c",
-        "scripts/independent-verify.mjs": "14bbeca4e945b847d27351792bea4c36fdd5483c",
-        "scripts/lib/verdict-contract.mjs": "611a97038df23e94a5c753a376882217370ed044",
-        "scripts/onboard.mjs": "0eb45857483076a12e0f09f7a71c8ef65486b936",
-        "src/lib/session-history.ts": "430e0bccb2ff688a2028997595938b54dadd02a3",
-        "src/server/agent-bridge.ts": "dfc7c748c5e6464f1422b36cba25799085ddbab2",
-        "src/server/board.ts": "4dcf036a375e44841ec43aa9d3f0d407036c659e",
-        "src/server/codex-native.ts": "dbfe05871395ed95bebba66d0b1dfe0a310d104c",
-        "src/server/container-manager.ts": "5d4964c1827b2dca27daa58ce6502a2d44cfde64",
-        "src/server/liveness.ts": "0d43eda5e471252ebab5f76e58b0078bf10ba68c",
-        "src/server/orchard-transcripts.ts": "66c249807bc62ca330084300fbb32fa374e06655",
-        "src/server/running-set.ts": "39b676f3a75db538d8b42abb9ebe3deee2a46ba8",
-        "src/server/runtime/claude-runtime.ts": "67b174326e0d257ca218c9ecf58e9f8e3deabe74",
-        "src/server/runtime/codex-runtime.ts": "910463887801e4da31dac862f94799b03a7db259",
-        "src/server/runtime/runtime.ts": "a8212363ae887c35997b14130c1b56599bbbe5e5",
-        "src/server/session-host.mjs": "d5d646d8549b76af272f65f94e9d5abca23e507a",
-        "src/server/survival.ts": "18c0322223f08b42ac1ce7b370a053bbe72573b9",
-        "src/server/survivor-delivery.ts": "4aa68364de6a1ec3832d0005f6cb1e926be6bcee",
-        "src/server/templates.ts": "8586bb0a028f508a7d6971da35a8e15dc4c92838",
-        "src/server/tickets.ts": "b37e4fe5ef7b578a581826bb81134dea8773608e",
-        "src/server/wiring.ts": "c072cb858c7bff50393fa5ea98fe50c7c9809149"
+        "scripts/gatekeeper.mjs": "3098fa4d41c38e58721100b6a6292df8a402bc68",
+        "scripts/independent-verify.mjs": "8efda58a50749de4ecf7254eee80ca01d2c60ce9",
+        "scripts/lib/verdict-contract.mjs": "c6accd02556f4b41b342f8ca17cec860295b9aa3",
+        "scripts/onboard.mjs": "c8a2413ff0c77141455c8c914d6eb27418b00feb",
+        "src/lib/session-history.ts": "59c058fb182be66bad6d53c4802b5bce988e95e0",
+        "src/server/agent-bridge.ts": "d6ac0d7224308596f9bde55232ec069f015f515d",
+        "src/server/board.ts": "d3f7f63f98b05b3ff536359fc7d5c4286ea65161",
+        "src/server/codex-native.ts": "90f466c303b3754117b382667a14335c9aeef10d",
+        "src/server/container-manager.ts": "49b3b0eac665415c5fd71b89e849f2f2838eafee",
+        "src/server/liveness.ts": "63f0cd73d60b1cdbe62ffc665c11ccadaa57851f",
+        "src/server/orchard-transcripts.ts": "b4f39ee29e305aadb0971299ed9a323ebc14a75e",
+        "src/server/running-set.ts": "5a68c986c979b947274d3d7fa0788a56ccdafa50",
+        "src/server/runtime/claude-runtime.ts": "1c9b5deb71126a467383b8cf424843b127e68c69",
+        "src/server/runtime/codex-runtime.ts": "ea85a9a42b9af8eb9cf35f34e2ce4477d3ea4e85",
+        "src/server/runtime/runtime.ts": "f5e94f0552d29bd0ea6bb2b1ff6733bc8ef7f4a0",
+        "src/server/session-host.mjs": "8a2c02468674806705230dd5f949f506bd772471",
+        "src/server/survival.ts": "f53d1c10811876b2efd9f915a6ffc310c7345716",
+        "src/server/survivor-delivery.ts": "fcb4a7a45fa56cc0b50c375bd436b083c90b6c6d",
+        "src/server/templates.ts": "c7d58ed21263080ff872a2573768b2587f2ed7aa",
+        "src/server/tickets.ts": "7054124b337a131363236a750a68d42d0572af40",
+        "src/server/wiring.ts": "5329b4352ade9eea7d004430cf653cfc0b1b5575"
       }
     },
     "integrations.md": {
-      "blessedAt": "2026-08-25",
+      "blessedAt": "2026-12-14",
       "sources": {
         ".mcp.json": "beb81dec9253dfe23badb87facfde11fe4253452",
-        "docs/CONVENTIONS.md": "2f5e8369545cef17f7ac9559191f7fc213d0bb43",
+        "docs/CONVENTIONS.md": "d24798dafeb09a27254aeb71de40614f5616293f",
         "docs/bugs/FEAT-025-serena-lsp-mcp-tier.md": "db764482bbdf73878aa969f572d26fe574b7921e",
-        "docs/prompts/ROUTING.md": "c8e4350733d25c0bdddf80ab5993614e7c5d77ca",
-        "scripts/verify-browser.mjs": "e3274dca67c8e497e633c67c34a9a4dc64ac0ae7",
+        "docs/prompts/ROUTING.md": "280dd4a9aa889827492e828cdaac22af0b4f9b67",
+        "scripts/verify-browser.mjs": "3e96bb15140617291202694d7fb382d6d9b261b6",
         "scripts/verify-bug-151-playwright-first.mjs": "327047160ac3733300f4f50122ebbcc0466028d1",
-        "src/server/browser.ts": "c917ea966d609bde918d6f2a0f8948ea8d472671",
+        "src/server/browser.ts": "ed996c0f5085bd48bd27257129e946242ea99d5c",
         "src/server/container/provision.json": "acd6486426203b568753a53673dc31d92552f373",
-        "src/server/runtime/claude-runtime.ts": "38bf77897d967c6d292df8da04f3e533bc79fc2b",
-        "src/server/runtime/codex-runtime.ts": "db4b8091a8d48e82e64197636d817fd86e1a9290",
-        "src/server/tools.ts": "3844688d8a8818c779352d7b9d2aad83b44202ae"
+        "src/server/runtime/claude-runtime.ts": "1c9b5deb71126a467383b8cf424843b127e68c69",
+        "src/server/runtime/codex-runtime.ts": "ea85a9a42b9af8eb9cf35f34e2ce4477d3ea4e85",
+        "src/server/tools.ts": "6ca25b8775e240f3572b607a8941ab716f8e3c9d"
       }
     },
     "orchestration.md": {
-      "blessedAt": "2026-08-13",
+      "blessedAt": "2026-12-14",
       "sources": {
-        ".claude/agents/worker.md": "0f405d5b0905d02e57da5a7958f7b75037c65bef",
-        "docs/prompts/ROUTING.md": "4e04acbfbe8729a341881b5d3dc6f12fb61eeec4",
-        "docs/prompts/WORKING_AGREEMENT.v2.md": "e91e75261dadd173e2e321583109e1afb7ebb8b9",
-        "scripts/dispatch.mjs": "9a41a189fb96d793bcff79ec39c30217c4bf5a5c"
+        ".claude/agents/worker.md": "2b4ef5c9e2ebebc9abdc70cb277d7554e5a3cf77",
+        "docs/prompts/ROUTING.md": "280dd4a9aa889827492e828cdaac22af0b4f9b67",
+        "docs/prompts/WORKING_AGREEMENT.v4.md": "e21f32f930cb619671da85669a56487beab342ac",
+        "scripts/dispatch.mjs": "47c9e2dbd1ae3e7d6e5705710bf811d6b191f897"
       }
     },
     "projects-and-sessions.md": {
-      "blessedAt": "2026-08-13",
+      "blessedAt": "2026-12-14",
       "sources": {
-        "scripts/arch-watch.mjs": "ab2ff4bc1b19e2e2d18c902df496e783600cef53",
-        "scripts/board.mjs": "cec33bcb45608dd5f1e166be7bffc1f667b58adc",
-        "scripts/onboard.mjs": "0eb45857483076a12e0f09f7a71c8ef65486b936",
-        "src/server/registry.ts": "b2ad11e063eed65347110293c562f4990f8d15c1"
+        "scripts/arch-watch.mjs": "7e4fc7ce9ad4cfd3281824be21473f10fe6406cf",
+        "scripts/board.mjs": "8ed92c164569a0d5b5b25df142d389509623279c",
+        "scripts/onboard.mjs": "c8a2413ff0c77141455c8c914d6eb27418b00feb",
+        "src/server/registry.ts": "23708c08d0cc83994ded109fbe7d184c587327f9"
       }
     },
     "verification.md": {
-      "blessedAt": "2026-08-13",
+      "blessedAt": "2026-12-14",
       "sources": {
-        ".claude/agents/worker.md": "0f405d5b0905d02e57da5a7958f7b75037c65bef",
-        "docs/prompts/WORKING_AGREEMENT.v2.md": "e91e75261dadd173e2e321583109e1afb7ebb8b9",
-        "scripts/board.mjs": "cec33bcb45608dd5f1e166be7bffc1f667b58adc",
-        "scripts/independent-verify.mjs": "14bbeca4e945b847d27351792bea4c36fdd5483c",
-        "scripts/lib/verdict-contract.mjs": "611a97038df23e94a5c753a376882217370ed044",
-        "scripts/verify-fix-loop.mjs": "009c05be3c19e3086a96bb5daf50008401e221aa"
+        ".claude/agents/worker.md": "2b4ef5c9e2ebebc9abdc70cb277d7554e5a3cf77",
+        "docs/prompts/WORKING_AGREEMENT.v4.md": "e21f32f930cb619671da85669a56487beab342ac",
+        "scripts/board.mjs": "8ed92c164569a0d5b5b25df142d389509623279c",
+        "scripts/independent-verify.mjs": "8efda58a50749de4ecf7254eee80ca01d2c60ce9",
+        "scripts/lib/verdict-contract.mjs": "c6accd02556f4b41b342f8ca17cec860295b9aa3",
+        "scripts/verify-fix-loop.mjs": "882459891f49611ac5972e338e5547e9ab9ba789"
       }
     },
     "working-agreement.md": {
-      "blessedAt": "2026-08-13",
+      "blessedAt": "2026-12-14",
       "sources": {
-        "docs/CONVENTIONS.md": "9b0a45b9f1e5ab385e8eb57a7c79caf668aff1d3",
-        "docs/prompts/ROUTING.md": "4e04acbfbe8729a341881b5d3dc6f12fb61eeec4",
-        "docs/prompts/WORKING_AGREEMENT.v2.md": "e91e75261dadd173e2e321583109e1afb7ebb8b9",
-        "scripts/arch-watch.mjs": "ab2ff4bc1b19e2e2d18c902df496e783600cef53",
-        "scripts/sync-methodology.mjs": "1c178bf07016e2dd52710c8b50f4ce7c5ce5152a",
+        "docs/CONVENTIONS.md": "d24798dafeb09a27254aeb71de40614f5616293f",
+        "docs/prompts/ROUTING.md": "280dd4a9aa889827492e828cdaac22af0b4f9b67",
+        "docs/prompts/WORKING_AGREEMENT.v4.md": "e21f32f930cb619671da85669a56487beab342ac",
+        "scripts/arch-watch.mjs": "7e4fc7ce9ad4cfd3281824be21473f10fe6406cf",
+        "scripts/sync-methodology.mjs": "ddc0e267c21a0a0593537ce0ff9d5b4674cfcd60",
         "scripts/wa-capture.mjs": "1b580737dd11b686fd0c95c605596c153e662844",
         "scripts/wa-consolidate.mjs": "bc1e1be6602c306881828c262224be7a5cb00769",
-        "src/server/index.ts": "913fdc9b26b6e578996c891a92a8de5abed1d192",
-        "src/server/templates.ts": "9370bdf3d7eac5bdb45f1009983fc6b75d046b9e"
+        "src/server/index.ts": "1187457738a59a7015e078e9524418084292f4a4",
+        "src/server/templates.ts": "c7d58ed21263080ff872a2573768b2587f2ed7aa"
       }
     }
   }

@@ -35,7 +35,7 @@ toggle, reload, assert the stored setting survived.
   UI-facing checks in `scripts/verify-browser.mjs`.
 - **Ports:** never a fixed port. Each suite calls the OS for a free port
   (`freePort()` → `listen(0)`); an env var can pin it, but the default is
-  collision-proof so two suites can run at once. See `~/projects/orchard/scripts/verify-browser.mjs`.
+  collision-proof so two suites can run at once. See `scripts/verify-browser.mjs`.
 
 ### 2. Stealth browser for net browsing (a tool the AGENT uses)
 
@@ -43,7 +43,7 @@ A separate, per-project **stealth / anti-detection browser** that a running agen
 uses to *browse the live web* — reaching sites that block plain HTTP clients. It is
 attached to a session as an MCP integration; tools arrive as
 `mcp__stealth-browser__*` (e.g. `browser_navigate`, `browser_read`,
-`browser_wait_for`). Source: `~/projects/orchard/src/server/browser.ts`.
+`browser_wait_for`). Source: `src/server/browser.ts`.
 
 - **What it is:** a real Chrome, run on the **host** (never inside a container —
   containerised Chrome leaks the very fingerprints these sites detect), managed by
@@ -67,7 +67,7 @@ render, does the link scroll to the form, does the flow click through, screensho
 my own dev server. It is **headless and disposable**: no window, nothing in your
 workspace, nothing to close.
 
-- **What it is:** a pinned, baked `@playwright/mcp` (see `container/provision.json`)
+- **What it is:** a pinned, baked `@playwright/mcp` (see `src/server/container/provision.json`)
   driving a real Chromium. `direct` sessions use a browser already on the host
   (brave/chrome/chromium); `container` sessions use a Chromium **baked into the
   image** at build time. Neither fetches anything at session start.
@@ -108,9 +108,9 @@ per the per-project toggle, default-ON for this repo).
 - **When grep still wins:** raw string / log / comment / non-symbol text. (And
   `ast-grep` complements both — symbols vs syntactic shapes.)
 
-Sources: `~/projects/orchard/docs/CONVENTIONS.md` (the "prefer symbol/LSP tools"
-note), FEAT-025 (`~/projects/orchard/docs/bugs/FEAT-025-serena-lsp-mcp-tier.md`), and
-the `serena` entry in `~/projects/orchard/.mcp.json`.
+Sources: `docs/CONVENTIONS.md` (the "prefer symbol/LSP tools"
+note), FEAT-025 (`docs/bugs/FEAT-025-serena-lsp-mcp-tier.md`), and
+the `serena` entry in `.mcp.json`.
 
 ## Providers: the mixed Claude + GPT fleet
 
@@ -118,8 +118,8 @@ Both subscriptions (Anthropic + ChatGPT) are meant to be sweated **together**, n
 as alternates. A Claude orchestrator's in-process subagents can never be GPT — so the
 dispatch unit is the whole **orchestrated task**: route a task to the
 stronger/cheaper provider and consume its result. Full guidance:
-`~/projects/orchard/docs/prompts/ROUTING.md`; runtimes in
-`~/projects/orchard/src/server/runtime/` (`claude-runtime.ts`, `codex-runtime.ts`).
+`docs/prompts/ROUTING.md`; runtimes in
+`src/server/runtime/` (`claude-runtime.ts`, `codex-runtime.ts`).
 
 ### Core routing rules
 

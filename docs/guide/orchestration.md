@@ -1,6 +1,6 @@
 ---
 sources:
-  - docs/prompts/WORKING_AGREEMENT.v2.md
+  - docs/prompts/WORKING_AGREEMENT.v4.md
   - docs/prompts/ROUTING.md
   - .claude/agents/worker.md
   - scripts/dispatch.mjs
@@ -26,7 +26,7 @@ findings/summaries and lets each agent own its detail.
 - Serialize agents that touch the **same file**; parallelize across **disjoint** files.
 - Pick the model by **cost-of-mistake, not price** — default *up*, not down.
 
-Source: `docs/prompts/WORKING_AGREEMENT.v2.md` §I; `docs/prompts/ROUTING.md`.
+Source: `docs/prompts/WORKING_AGREEMENT.v4.md` §I; `docs/prompts/ROUTING.md`.
 
 ```mermaid
 flowchart LR

@@ -1,6 +1,6 @@
 ---
 sources:
-  - docs/prompts/WORKING_AGREEMENT.v2.md
+  - docs/prompts/WORKING_AGREEMENT.v4.md
   - scripts/independent-verify.mjs
   - scripts/lib/verdict-contract.mjs
   - scripts/verify-fix-loop.mjs
@@ -13,8 +13,8 @@ How Orchard keeps a fix honest: reproduce first, prove the flip, then let an
 *independent* context try to break the claim before anything is committed. This
 page is derived from the code that enforces it.
 
-![The For-You rail: a Focus ticket and a live counts strip of what is on your plate](../assets/guide/for-you-rail.png)
-*The "For You" rail — the highest-priority ticket that needs a decision, plus a
+![The Needs-You rail: a Focus ticket and a live counts strip of what is on your plate](../assets/guide/for-you-rail.png)
+*The Needs-You rail — the highest-priority ticket that needs a decision, plus a
 live counts strip (done / needs / queued / running) of what is on your plate
 (synthetic data).*
 
@@ -26,7 +26,7 @@ orchestrator works in another (synthetic data).*
 ## The §C discipline — distrust your own green checkmark
 
 Every fix follows the Working Agreement's §C
-(`~/docs/prompts/WORKING_AGREEMENT.v2.md`, *"Make verification fail loudly"*):
+(`docs/prompts/WORKING_AGREEMENT.v4.md` §C, *"Make verification fail loudly"*):
 
 - **Reproduce before you fix.** The test must **FAIL first** (a must-FAIL proof)
   so you know it exercises the real bug — a check whose success branch can fire
@@ -46,12 +46,12 @@ That last rule is why the verifier is a *separate context* from the fixer.
 
 The verifier is a **clean-room, fresh-context agent**, structurally decorrelated
 from whoever wrote the fix. This is not a prompt convention; it is enforced by
-`~/scripts/independent-verify.mjs` and its contract
-`~/scripts/lib/verdict-contract.mjs` (**FEAT-061**).
+`scripts/independent-verify.mjs` and its contract
+`scripts/lib/verdict-contract.mjs` (**FEAT-061**).
 
 - **Not an in-process subagent.** A Task subagent inherits this session's
   instructions, board snapshot and framing — contaminated by construction.
-  Verification goes out through `~/scripts/dispatch.mjs` as a **separate process,
+  Verification goes out through `scripts/dispatch.mjs` as a **separate process,
   a fresh CLI, its own context**.
 - **A clean room, not just a fresh prompt.** The verified tree — by default the
   ticket's files as they are (`independent-verify --ticket <ID>`: its current
@@ -79,7 +79,7 @@ from whoever wrote the fix. This is not a prompt convention; it is enforced by
 
 ### The verify -> fix loop (FEAT-062)
 
-`~/scripts/verify-fix-loop.mjs` runs rounds with **deliberately different
+`scripts/verify-fix-loop.mjs` runs rounds with **deliberately different
 lifetimes**: a durable fixer thread and a throwaway verifier each round.
 
 ```mermaid
@@ -109,9 +109,9 @@ flowchart TD
 
 ## The ticket board (FEAT-068)
 
-Real work is tracked in `~/docs/bugs/` — **append-only** tickets
+Real work is tracked in `docs/bugs/` — **append-only** tickets
 (`BUG/FEAT/DEPLOY-NNN-*.md`, each read whole so fixes accumulate context) plus a
-generated `INDEX.md` board. `~/scripts/board.mjs` reconciles the two: `check`
+generated `INDEX.md` board. `scripts/board.mjs` reconciles the two: `check`
 exits non-zero on drift, `gen` rewrites the board's tables from the tickets. The
 tickets are the single source of truth — Title, Severity and **Status are derived
 from each ticket's header on every `gen`** (a header that reaches FIXED / VERIFIED
@@ -122,7 +122,7 @@ longer leave a "still in progress" blurb drifting on the board indefinitely.
 
 ## 2026-08-13 workflow hardening
 
-Two mechanical gates were tightened (source: `~/.claude/agents/worker.md` and the
+Two mechanical gates were tightened (source: `.claude/agents/worker.md` and the
 concurrency lesson):
 
 - **Realistic busy-state fixtures for UI.** Verifying the mechanism on a minimal

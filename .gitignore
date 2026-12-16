@@ -33,6 +33,12 @@ test-results/
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/worker.md
+# FEAT-223 — the commit agent + its `/commit` entry ship with the repo so every session
+# gets the one vetted commit path (same REPLACE shape as worker.md above).
+!.claude/agents/commit.md
+!.claude/commands/
+.claude/commands/*
+!.claude/commands/commit.md
 
 # Operator-local overlay: per-operator capacity/environment facts injected at launch
 # (src/server/templates.ts operatorLocalSection, FEAT-172). NEVER published — it holds the
@@ -83,3 +89,11 @@ docs/evals/
 # embeds absolute home paths and live board counts of the operator's own projects
 # — never publish. Ignored by exact name: the other docs/analysis/ notes are tracked.
 docs/analysis/right-rail-calm-survey.md
+
+# Generated capture artifacts: the screenshot scripts
+# (scripts/capture-{guide,readme}-screenshots.mjs) write these manifests next to
+# the committed PNGs to record what was captured. They are derived build output,
+# not source — ignore them so a retake never stages them. See docs/bugs BUG row
+# for the "inherited" tag / manifest cleanup.
+docs/assets/readme-capture-manifest.json
+docs/assets/guide/capture-manifest.json

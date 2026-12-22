@@ -29,3 +29,17 @@ export function durationLeftLabel(ms) {
   const m = Math.ceil(ms / 60000);
   return m < 60 ? `${m}m` : `${Math.round(m / 60)}h`;
 }
+
+// The length of a timed agent-git pass, as offered in the panel: "30 min", "1.5 hours".
+export function durationLabel(min) {
+  const m = Math.round(Number(min) || 0);
+  if (m < 60) return `${m} min`;
+  const h = Math.round((m / 60) * 10) / 10;
+  return `${h} hour${h === 1 ? '' : 's'}`;
+}
+
+// A repository as listed in the panel: its full path, and the folder name shown for it.
+export function repoFolder({ toplevel, key }) {
+  const full = toplevel || String(key || '').replace(/\/\.git\/?$/, '') || String(key || '');
+  return { full, folder: full.replace(/\/+$/, '').split('/').pop() || full };
+}

@@ -1,6 +1,6 @@
 import * as api from './api.js';
 import { createSlidePanel } from './slide-panel.js';
-import { ago, isDiffMeta, hunkMatch, durationLeftLabel } from './git-view-fmt.js';
+import { ago, isDiffMeta, hunkMatch, durationLeftLabel, durationLabel, repoFolder } from './git-view-fmt.js';
 
 const TEN_MINUTES = 600000, PAGE = 50;
 export function createGitView(ctx) {
@@ -190,7 +190,6 @@ export function createGitView(ctx) {
   // duration is NEVER silently clamped. Anything longer than a day is "Until I turn it off".
   const GW_DUR_PRESETS=[{min:30,label:'30 min'},{min:60,label:'1 hour'},{min:480,label:'8 hours'},{min:1440,label:'24 hours'}];
   const GW_MAX_TIMED_MIN=1440;
-  const gwDurLabel=(min)=>{const m=Math.round(Number(min)||0);if(m<60)return `${m} min`;const hr=m/60;const hh=Number.isInteger(hr)?hr:Math.round(hr*10)/10;return `${hh} hour${hh===1?'':'s'}`;};
   const gwClampMin=(min)=>Math.min(GW_MAX_TIMED_MIN,Math.max(1,Math.round(Number(min)||0)));
   function gwPayload(){const d=gwDraft,int=s=>{const n=Number(s);return s!==''&&Number.isFinite(n)?n:undefined;},release={opt_in:d.optIn};for(const k of['minTickets','maxWaitHours','minIntervalHours']){const v=int(d[k]);if(v!==undefined)release[k]=v;}if(d.tagPrefix.trim())release.tagPrefix=d.tagPrefix.trim();const repoOverrides={};for(const[k,ov]of Object.entries(d.overrides))repoOverrides[k]=ov;
   // FEAT-191 — ALWAYS carry branchMode so a panel save never silently drops an enabled branch-mode
@@ -234,7 +233,7 @@ export function createGitView(ctx) {
   // "For a set time" → the timed grant for the chosen duration (FEAT-201). Choosing it while a
   // standing grant is on SWITCHES to the timed pass: the standing policy is turned off first (DELETE
   // git-write-policy keeps the note and cadence), so the chosen window really is the whole window.
-  async function gwAllowTimed(){if(gwBusy||!projectId)return;const mins=gwClampMin((gwDraft&&gwDraft.timedMinutes)||30);const token=generation;gwBusy=true;gwErr='';paintGwPanel();try{if(policy&&policy.mode&&policy.mode!=='none'){const r0=await guard(token,api.deleteGitWritePolicy(projectId));policy=r0?.policy??null;gwRevision=r0?.revision??gwRevision;gwSummary=r0?.summary??gwSummary;}const r=await guard(token,api.grantGitWrite(projectId,{scope:'duration',minutes:mins}));grant=r?.grant??null;gwTimed=grant;gwDraft=null;ctx.notify(`agent git allowed for ${gwDurLabel(mins)}`);gwBusy=false;paintGrant();paintGwPanel();}catch(e){gwErr=e.message||String(e);gwBusy=false;paintGrant();paintGwPanel();}}
+  async function gwAllowTimed(){if(gwBusy||!projectId)return;const mins=gwClampMin((gwDraft&&gwDraft.timedMinutes)||30);const token=generation;gwBusy=true;gwErr='';paintGwPanel();try{if(policy&&policy.mode&&policy.mode!=='none'){const r0=await guard(token,api.deleteGitWritePolicy(projectId));policy=r0?.policy??null;gwRevision=r0?.revision??gwRevision;gwSummary=r0?.summary??gwSummary;}const r=await guard(token,api.grantGitWrite(projectId,{scope:'duration',minutes:mins}));grant=r?.grant??null;gwTimed=grant;gwDraft=null;ctx.notify(`agent git allowed for ${durationLabel(mins)}`);gwBusy=false;paintGrant();paintGwPanel();}catch(e){gwErr=e.message||String(e);gwBusy=false;paintGrant();paintGwPanel();}}
   // "Turn off" — ends everything: the timed pass AND the standing grant (DELETE git-write-grant,
   // the same route as the pill's Revoke). The note and cadence are kept for a later re-grant.
   async function gwTurnOff(){if(gwBusy||!projectId)return;const token=generation;gwBusy=true;gwErr='';paintGwPanel();try{await guard(token,api.revokeGitWrite(projectId));grant=null;gwTimed=null;ctx.notify('agent git turned off');gwBusy=false;gwDraft=null;gwLoaded=false;paintGrant();paintGwPanel();void loadGrant(token);}catch(e){gwErr=e.message||String(e);gwBusy=false;paintGwPanel();}}
@@ -279,7 +278,7 @@ export function createGitView(ctx) {
         inp.onblur=()=>{d.timedMinutes=gwClampMin(d.timedMinutes||30);paintGwPanel();};
         body.push(h('label',{class:'gt-gw-field gt-gw-dur-field'},h('span',{text:`Minutes (1–${GW_MAX_TIMED_MIN} = up to 24h; longer? use “Until I turn it off”)`}),inp));
       }
-      body.push(h('p',{class:'gt-gw-note',text:standing?`This replaces the current “until you turn it off” permission with a ${gwDurLabel(dm)} pass: agents may commit and push here for ${gwDurLabel(dm)}, then it ends.`:`For the next ${gwDurLabel(dm)} agents may commit and push in this project. To choose how they work, pick “Until I turn it off”.`}));
+      body.push(h('p',{class:'gt-gw-note',text:standing?`This replaces the current “until you turn it off” permission with a ${durationLabel(dm)} pass: agents may commit and push here for ${durationLabel(dm)}, then it ends.`:`For the next ${durationLabel(dm)} agents may commit and push in this project. To choose how they work, pick “Until I turn it off”.`}));
     }else{
       // commit / push — default ON; each an opt-OUT. Turning commit ON brings push ON by default
       // (FEAT-190 r3: a grant allows push unless the user explicitly toggles it off); turning commit
@@ -303,7 +302,7 @@ export function createGitView(ctx) {
       // tmp, confined) are filtered server-side; a real repo shows its folder name, full path on hover.
       if(gwReached.length){const list=h('div',{class:'gt-gw-reached'},h('div',{class:'gt-gw-sec-h gt-gw-reached-h',text:`Other repos agents committed to (${gwReached.length})`}),h('p',{class:'gt-gw-note',text:'This permission also covers other repos an agent works in from this project. Turn any of them off here.'}));
         for(const rp of gwReached){const ov=d.overrides[rp.key]||{disabled:rp.disabled,commit:rp.commit,push:rp.push};d.overrides[rp.key]=ov;
-          const full=rp.toplevel||String(rp.key||'').replace(/\/\.git\/?$/,'')||String(rp.key||'');const folder=full.replace(/\/+$/,'').split('/').pop()||full;
+          const{full,folder}=repoFolder(rp);
           const row=h('div',{class:'gt-gw-reached-row','data-disabled':String(!!ov.disabled)},
             h('span',{class:'gt-gw-reached-name',title:full,text:folder}),
             gwToggle('Commit',!ov.disabled&&ov.commit!==false,false,()=>{ov.commit=ov.commit===false;paintGwPanel();}),
@@ -316,7 +315,7 @@ export function createGitView(ctx) {
     // actions
     const acts=h('div',{class:'gt-gw-acts'});
     const dmSave=gwClampMin(d.timedMinutes||30);
-    const saveText=gwBusy?'Saving…':d.dur==='timed'?(standing?`Switch to ${gwDurLabel(dmSave)}`:timed&&timed.scope==='duration'?`Restart for ${gwDurLabel(dmSave)}`:`Allow for ${gwDurLabel(dmSave)}`):standing?'Save':'Allow until I turn it off';
+    const saveText=gwBusy?'Saving…':d.dur==='timed'?(standing?`Switch to ${durationLabel(dmSave)}`:timed&&timed.scope==='duration'?`Restart for ${durationLabel(dmSave)}`:`Allow for ${durationLabel(dmSave)}`):standing?'Save':'Allow until I turn it off';
     const save=h('button',{type:'button',class:'gt-gw-save',onclick:()=>{if(d.dur==='timed')void gwAllowTimed();else void gwSave(gwPayload(),'agent git saved — on until you turn it off');}},saveText);save.disabled=gwBusy;acts.append(save);
     if(standing||timed){const rev=h('button',{type:'button',class:'gt-gw-revoke2',onclick:()=>void gwTurnOff()},'Turn off');rev.disabled=gwBusy;acts.append(rev);}
     body.push(acts);
@@ -330,12 +329,12 @@ export function createGitView(ctx) {
       const inp=h('input',{class:'gt-gw-pair-tok',readonly:'readonly','aria-label':'Pairing fragment'});inp.value=frag;
       pair.append(
         h('p',{class:'gt-gw-note',text:`Paired “${gwPairResult.label}”. On your phone, open your Orchard URL and append this once — shown only now:`}),
-        h('div',{class:'gt-gw-pair-row'},inp,(()=>{const b=h('button',{type:'button',class:'gt-gw-chip',onclick:async()=>{try{await navigator.clipboard.writeText(frag);ctx.notify('pairing fragment copied');}catch{ctx.notify('select and copy the fragment');}}},'Copy');return b;})()),
+        h('div',{class:'gt-gw-pair-row'},inp,(()=>{const b=h('button',{type:'button',class:'gt-gw-chip',onclick:async()=>{const token=generation;try{await guard(token,navigator.clipboard.writeText(frag));ctx.notify('pairing fragment copied');}catch{ctx.notify('select and copy the fragment');}}},'Copy');return b;})()),
         h('p',{class:'gt-gw-note',text:'Then that phone can grant agent git-write here. It cannot pair other devices. Revoke any time from this desktop.'}),
       );
     } else {
       const lab=h('input',{class:'gt-gw-pair-label',placeholder:'Device label (e.g. “my phone”)','aria-label':'Device label',maxlength:'120'});
-      const btn=h('button',{type:'button',class:'gt-gw-chip',onclick:async()=>{if(gwPairBusy)return;gwPairBusy=true;paintGwPanel();try{const r=await api.createPairing(lab.value.trim()||'phone');gwPairResult={token:r.token,label:r.label};}catch(e){gwErr=e.message;}gwPairBusy=false;paintGwPanel();}},gwPairBusy?'Pairing…':'Pair a phone…');btn.disabled=gwPairBusy;
+      const btn=h('button',{type:'button',class:'gt-gw-chip',onclick:async()=>{if(gwPairBusy)return;const token=generation;gwPairBusy=true;paintGwPanel();try{const r=await guard(token,api.createPairing(lab.value.trim()||'phone'));gwPairResult={token:r.token,label:r.label};}catch(e){gwErr=e.message;}gwPairBusy=false;paintGwPanel();}},gwPairBusy?'Pairing…':'Pair a phone…');btn.disabled=gwPairBusy;
       pair.append(h('p',{class:'gt-gw-note',text:'Pair a trusted device once, from this desktop, to grant agent git-write from it while away. An agent can never pair itself or read the token.'}),h('div',{class:'gt-gw-pair-row'},lab,btn));
     }
     body.push(pair);
@@ -362,6 +361,6 @@ export function createGitView(ctx) {
   // (BUG-203 r3 — the projects() dropdown-wipe was exactly that suspend-then-run).
   // Any boolean/Set that gates the UI or tracks an in-flight request belongs in
   // the reset list below.
-  async function open(route={},returnHash='#/'){generation+=1;const token=generation;clearFetch();failures=0;fetchedAt=null;syncing=false;historyBusy=false;branchBusy=false;committing=false;loading=false;batching=false;gwBusy=false;gwPanelOpen=false;gwDraft=null;gwTimed=null;gwReached=[];gwErr='';gwLoaded=false;gwLoadFailed=false;gwRevision=null;if(gwPanel)gwPanel.hidden=true;liveConfirmed=false;pending.clear();stashData={stashes:[]};projectId=route.projectId||ctx.getProject()?.id||ctx.getProjects()[0]?.id||null;view=['changes','branches','history','stashes'].includes(route.view)?route.view:'changes';home.href=returnHash;root.setAttribute('aria-hidden','false');slide.open();const current=ctx.getProject(projectId);projectSelect.replaceChildren(...(current?[Object.assign(document.createElement('option'),{value:current.id,textContent:current.name,selected:true})]:[]));if(projectId){void loadGrant(token);void loadView(token);void projects(token);if(view!=='stashes')void loadStashCount(token);if(view==='changes')void fetchNow(token)}}
+  async function open(route={},returnHash='#/'){generation+=1;const token=generation;clearFetch();failures=0;fetchedAt=null;syncing=false;historyBusy=false;branchBusy=false;committing=false;loading=false;batching=false;gwBusy=false;gwPanelOpen=false;gwDraft=null;gwTimed=null;gwReached=[];gwErr='';gwLoaded=false;gwLoadFailed=false;gwRevision=null;gwPairResult=null;gwPairBusy=false;if(gwPanel)gwPanel.hidden=true;liveConfirmed=false;pending.clear();stashData={stashes:[]};projectId=route.projectId||ctx.getProject()?.id||ctx.getProjects()[0]?.id||null;view=['changes','branches','history','stashes'].includes(route.view)?route.view:'changes';home.href=returnHash;root.setAttribute('aria-hidden','false');slide.open();const current=ctx.getProject(projectId);projectSelect.replaceChildren(...(current?[Object.assign(document.createElement('option'),{value:current.id,textContent:current.name,selected:true})]:[]));if(projectId){void loadGrant(token);void loadView(token);void projects(token);if(view!=='stashes')void loadStashCount(token);if(view==='changes')void fetchNow(token)}}
   function close(){generation+=1;clearFetch();clearTimeout(filterTimer);root.setAttribute('aria-hidden','true');slide.close()}return{root,home,open,close,isOpen:slide.isOpen};
 }

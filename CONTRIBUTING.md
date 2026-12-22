@@ -18,6 +18,7 @@ npm ci                            # install from the committed lockfile
 npm run typecheck                 # tsc --noEmit
 node scripts/verify.ts --offline  # API + agent bridge, no model calls
 npm run gate                      # the pre-commit leak-gate + typecheck
+npm test -- --tier=pure           # the suites that need no model, browser or Orchard install
 ```
 
 The full `npm run verify` pass calls the model and costs tokens, so it is not required for a PR.

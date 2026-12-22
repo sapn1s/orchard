@@ -200,7 +200,13 @@ export function loadPrivateNames({ home = accountHome(), env = process.env, owne
 
   const extra = env.ORCHARD_EXTRA_PRIVATE_NAMES;
   if (extra) {
-    try { names.push(...parsePrivateNames(fs.readFileSync(extra, 'utf8'), 'the extra private-name list')); } catch (e) {
+    try {
+      const where = 'the extra private-name list';
+      const doc = parseDocument(fs.readFileSync(extra, 'utf8'), where);
+      names.push(...readNames(doc, where));
+      names.push(...namesFromSources(doc, home, names, where));
+      fromProjects ||= Boolean(doc.sources?.projects);
+    } catch (e) {
       return refused(e.code ? `the extra private-name list cannot be read (${e.code})` : e.message);
     }
   }

@@ -153,6 +153,7 @@ node scripts/verify.ts --offline # API + agent bridge, no model calls
 npm run verify:ui                # drives the real UI in a real DOM against a real server
 npm run verify                   # full end-to-end pass (calls the model, costs tokens)
 npm run gate                     # the pre-commit gate
+npm run publish:check            # before a push: open tickets, private names, type errors; prints what it cannot see
 ```
 
 Each harness spawns a real server on a scratch data directory and a free port, reports what it

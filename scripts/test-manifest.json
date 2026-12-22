@@ -28,6 +28,12 @@
       "why": "no server/browser/docker/network signal",
       "needsGit": true
     },
+    "verify:publish-check": {
+      "tier": "pure",
+      "file": "scripts/verify-publish-check.mjs",
+      "why": "no server/browser/docker/network signal",
+      "needsGit": true
+    },
     "verify:sessions": {
       "tier": "pure",
       "file": "scripts/verify-sessions.ts",

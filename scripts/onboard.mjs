@@ -815,17 +815,18 @@ function installOrchardFiles(targetDir, { forceBoardTool = false } = {}) {
  * not be clobbered, or null if the slot is free / already holds an Orchard
  * ARCH-023 hook. lstat + content, FAIL-SAFE: a symlink, a non-regular entry, or
  * an unreadable file counts as foreign — installPrePushHook would treat those as
- * absent and overwrite the user's hook (BUG-272 independent-verify r4). Mirrors
- * the identically-named helper in scripts/install-hooks.mjs (kept in lockstep by
- * this comment; the ARCH-023 pre-push-hook.mjs installer is not modified here).
+ * absent and overwrite the user's hook (BUG-272 independent-verify r4). The same
+ * rule as the helper of this name in scripts/install-hooks.mjs, but read through
+ * readTargetFile like every other file of the target, so a huge one is refused.
  */
 function existingForeignHook(repo) {
   let p; try { p = prePushHookPath(repo); } catch { return null; }
   let st; try { st = fs.lstatSync(p); } catch { return null; }
   if (st.isSymbolicLink()) return p;
   if (!st.isFile()) return p;
-  let text; try { text = fs.readFileSync(p, 'utf8'); } catch { return p; }
-  return /orchard-pre-push-leak-gate v\d+ \(ARCH-023\)/.test(text) ? null : p;
+  const r = readTargetFile(p);
+  if (!r.ok) return p;
+  return /orchard-pre-push-leak-gate v\d+ \(ARCH-023\)/.test(r.data) ? null : p;
 }
 
 function installPushGateHook(targetDir) {

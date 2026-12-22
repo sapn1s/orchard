@@ -42,6 +42,7 @@ const LIVE = process.argv.includes('--live');
 const BIG = process.argv.includes('--big');
 
 /** Scratch root on BTRFS (~/.cache), because /tmp is tmpfs and cannot reflink. */
+fs.mkdirSync(path.join(os.homedir(), '.cache'), { recursive: true });
 const SCRATCH = fs.mkdtempSync(path.join(os.homedir(), '.cache', 'cs-snapverify-'));
 const DATA = path.join(SCRATCH, 'data');
 fs.mkdirSync(DATA, { recursive: true });

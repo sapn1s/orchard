@@ -34,7 +34,9 @@ A few problems come up once you run agents across many projects:
   `git`, `rg` (ripgrep, for session search), and `cp --reflink=always` (for snapshots). On native
   Windows the server boots but these features fail individually; run it under WSL2 instead. macOS
   is untested.
-- **Node 23 or newer.** Node runs the TypeScript sources directly, so there is no build step.
+- **Node 24 or newer.** Node runs the TypeScript sources directly, so there is no build step.
+- **Git 2.49 or newer for ticket branches**, an optional mode that is off by default. Older versions
+  (checked: 2.39, 2.43 and 2.47) report each commit in a way that makes the branch guard refuse it.
 - **A provider CLI on `PATH`, signed in.** Claude Code (`claude`, with an Anthropic Pro/Max plan)
   or OpenAI Codex (`codex login`, with a ChatGPT Plus or higher plan). See
   [docs/PROVIDERS.md](docs/PROVIDERS.md).

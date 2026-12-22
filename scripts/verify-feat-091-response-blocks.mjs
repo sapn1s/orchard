@@ -1852,10 +1852,10 @@ async function main() {
     // re-state-the-handoff-after-cleanup clause into that contract (+~200, observed
     // 6102); both pins are now 6200 and the maxChars cap is 6400 (templates.ts) so
     // the core is delivered whole. The ask-subject gate's `about:` clause (+~83,
-    // observed 6277) moved both pins to 6300, still under the 6400 cap.
+    // observed 6277) moved both pins to 6300; the questions block moved them to 6500 (cap 6600).
     // Growing past this is a decision.
     check('the injected core stays inside its stated budget',
-      sec.length <= 6300 && sec.length < 6400, { sectionChars: sec.length });
+      sec.length <= 6500 && sec.length < 6600, { sectionChars: sec.length });
   }
 
   if (docPresent) {

@@ -90,6 +90,7 @@ const clearEnv = { CLAUDE_STATION_TMPDIR: undefined, XDG_STATE_HOME: undefined, 
     `paths.ts owns CLAUDE_STATION_SCRATCH_DIR; tooling knob is ${d.envName}`);
 }
 
+fs.mkdirSync(path.join(os.homedir(), '.cache'), { recursive: true });
 {
   const want = rmLater(fs.mkdtempSync(path.join(os.homedir(), '.cache', 'vsr-knob-')));
   const d = resolveIn({ ...clearEnv, CLAUDE_STATION_TMPDIR: want });

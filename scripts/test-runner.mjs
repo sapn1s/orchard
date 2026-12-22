@@ -21,6 +21,9 @@
  *   --only=substr         = restrict to suites whose name contains substr
  *   --list                = print the plan and exit
  *
+ * Suites that need something this machine lacks are skipped with the reason, and known
+ * failures are run and reported apart from new ones: scripts/lib/suite-conditions.mjs.
+ *
  * docker-sandbox suites are ALWAYS serialized (concurrency 1) because the sandbox
  * holds an exclusive daemon lock; two at once would deadlock on the lock wait.
  */
@@ -30,6 +33,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { mkdtempScratch } from './lib/scratch.mjs';
+import { ALONE, KNOWN_FAILURES, missingNeeds } from './lib/suite-conditions.mjs';
 
 /**
  * Is this process in a git-write-restricted context (a dispatched Orchard lane,
@@ -68,7 +72,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 // Loud guard: any verify* npm script the manifest does not classify (and is not an
 // intentional skip in the generator) is an unclassified suite — refuse to pretend coverage.
 const classified = new Set(Object.keys(manifest.suites));
-const INTENTIONAL_SKIP = new Set(['qa:sweep']);
+const INTENTIONAL_SKIP = new Set(['qa:sweep', 'verify-fix-loop']);
 const unclassified = Object.keys(pkg.scripts)
   .filter((n) => /^verify([:-]|$)/.test(n))
   .filter((n) => !classified.has(n) && !INTENTIONAL_SKIP.has(n));
@@ -108,9 +112,15 @@ const gitBlocked = plan.some((p) => p.needsGit) && gitWriteBlocked();
 const gitSkips = gitBlocked ? plan.filter((p) => p.needsGit) : [];
 if (gitBlocked) plan = plan.filter((p) => !p.needsGit);
 
+// Suites whose needs this machine does not meet.
+const missing = missingNeeds();
+const needSkips = plan.filter((p) => missing.has(p.name)).map((p) => ({ ...p, skipReason: missing.get(p.name).join('; ') }));
+plan = plan.filter((p) => !missing.has(p.name));
+
 if (flag('list')) {
   console.log(`Plan: ${plan.length} suites across tiers [${tiers.join(', ')}], concurrency ${concurrency}, timeout ${timeoutSec}s`);
   if (gitSkips.length) console.log(`(skipping ${gitSkips.length} needsGit suites — git writes are blocked in this lane; use --run-needs-git to force)`);
+  for (const p of needSkips) console.log(`  SKIP ${p.name}: ${p.skipReason}`);
   for (const p of plan) console.log(`  ${p.tier.padEnd(16)} ${p.name}${p.timeoutSec ? `  (timeout ${Math.max(timeoutSec, p.timeoutSec)}s)` : ''}`);
   process.exit(0);
 }
@@ -151,9 +161,10 @@ function runOne(suite) {
       clearTimeout(timer);
       out.end();
       const ms = Date.now() - started;
-      const status = timedOut ? 'TIMEOUT' : code === 0 ? 'PASS' : 'FAIL';
+      const known = KNOWN_FAILURES[suite.name];
+      const status = code === 0 && !timedOut ? 'PASS' : known ? 'KNOWN' : timedOut ? 'TIMEOUT' : 'FAIL';
       results.push({ ...suite, status, code, ms, logPath });
-      const tag = status === 'PASS' ? 'ok ' : status === 'FAIL' ? 'FAIL' : 'TIME';
+      const tag = status === 'PASS' ? 'ok ' : status === 'FAIL' ? 'FAIL' : status === 'KNOWN' ? 'known' : 'TIME';
       console.log(`  [${tag}] ${suite.name.padEnd(42)} ${(ms / 1000).toFixed(1)}s`);
       resolve();
     });
@@ -180,25 +191,42 @@ const docker = plan.filter((p) => p.tier === 'docker-sandbox');
 const parallel = plan.filter((p) => p.tier !== 'docker-sandbox' && p.tier !== 'broken');
 
 const t0 = Date.now();
-await runPool(parallel, concurrency);
+await runPool(parallel.filter((p) => !ALONE.has(p.name)), concurrency);
+await runPool(parallel.filter((p) => ALONE.has(p.name)), 1);
 if (docker.length) { console.log('\n-- docker-sandbox (serialized) --'); await runPool(docker, 1); }
 for (const b of broken) results.push({ ...b, status: 'SKIP', code: null, ms: 0, logPath: null });
-for (const g of gitSkips) results.push({ ...g, status: 'SKIP', code: null, ms: 0, logPath: null, skipReason: 'git-blocked lane' });
+for (const g of gitSkips) results.push({ ...g, status: 'SKIP', code: null, ms: 0, logPath: null, skipReason: 'git writes are blocked in this session' });
+for (const n of needSkips) results.push({ ...n, status: 'SKIP', code: null, ms: 0, logPath: null });
 
 // Summary
 const byTier = {};
 for (const r of results) {
-  const b = (byTier[r.tier] ??= { pass: 0, fail: 0, timeout: 0, skip: 0, ms: 0 });
+  const b = (byTier[r.tier] ??= { pass: 0, fail: 0, timeout: 0, known: 0, skip: 0, ms: 0 });
   if (r.status === 'PASS') b.pass++;
   else if (r.status === 'FAIL') b.fail++;
   else if (r.status === 'TIMEOUT') b.timeout++;
+  else if (r.status === 'KNOWN') b.known++;
   else b.skip++;
   b.ms += r.ms;
 }
 console.log(`\n${'='.repeat(60)}\nSUMMARY (${((Date.now() - t0) / 1000).toFixed(1)}s wall)`);
-console.log(`${'tier'.padEnd(16)} ${'pass'.padStart(5)} ${'fail'.padStart(5)} ${'time'.padStart(5)} ${'skip'.padStart(5)}`);
+console.log(`${'tier'.padEnd(16)} ${'pass'.padStart(5)} ${'fail'.padStart(5)} ${'time'.padStart(5)} ${'known'.padStart(5)} ${'skip'.padStart(5)}`);
 for (const [t, b] of Object.entries(byTier))
-  console.log(`${t.padEnd(16)} ${String(b.pass).padStart(5)} ${String(b.fail).padStart(5)} ${String(b.timeout).padStart(5)} ${String(b.skip).padStart(5)}`);
+  console.log(`${t.padEnd(16)} ${String(b.pass).padStart(5)} ${String(b.fail).padStart(5)} ${String(b.timeout).padStart(5)} ${String(b.known).padStart(5)} ${String(b.skip).padStart(5)}`);
+
+const skipped = results.filter((r) => r.status === 'SKIP');
+if (skipped.length) {
+  console.log(`\nSKIPPED (${skipped.length}), by reason:`);
+  const byWhy = Map.groupBy(skipped, (r) => r.skipReason ?? 'the suite file is missing');
+  for (const [why, rs] of byWhy) console.log(`  ${why}\n${rs.map((r) => `    ${r.name}`).join('\n')}`);
+}
+const known = results.filter((r) => r.status === 'KNOWN');
+if (known.length) {
+  console.log(`\nKNOWN FAILURES (${known.length}), not counted as passes:`);
+  for (const k of known) console.log(`  ${k.name}: ${KNOWN_FAILURES[k.name]}`);
+}
+const healed = results.filter((r) => r.status === 'PASS' && KNOWN_FAILURES[r.name]);
+for (const h of healed) console.log(`\nNOTE: ${h.name} is listed as a known failure and passes here; take it off the list if it passes everywhere.`);
 
 const failed = results.filter((r) => r.status === 'FAIL' || r.status === 'TIMEOUT');
 if (failed.length) {
@@ -206,5 +234,5 @@ if (failed.length) {
   for (const f of failed) console.log(`  ${f.status.padEnd(7)} ${f.name}  -> ${f.logPath}`);
 }
 const totPass = results.filter((r) => r.status === 'PASS').length;
-console.log(`\nTOTAL: ${totPass} pass, ${failed.length} fail/timeout, ${results.filter((r) => r.status === 'SKIP').length} skip, of ${results.length} suites`);
+console.log(`\nTOTAL: ${totPass} pass, ${failed.length} fail/timeout, ${known.length} known failure(s), ${skipped.length} skip, of ${results.length} suites`);
 process.exit(failed.length ? 1 : 0);

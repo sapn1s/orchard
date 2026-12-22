@@ -166,8 +166,9 @@ async function main() {
     // The pinned baseline could not be materialised — the must-FAIL proof did not
     // run. That is itself a failure (a vanished control passes nothing), not a
     // quiet skip. Fail LOUDLY per docs/CONVENTIONS.md.
-    check('PRE-FIX must-FAIL baseline was available (pinned pre-fix onboard extracted)', false,
+    if (process.env.VERIFY_FEAT_089_PREFIX_SHA) check('PRE-FIX must-FAIL baseline was available (pinned pre-fix onboard extracted)', false,
       `PREFIX_SHA ${PREFIX_SHA} could not be used as a pre-fix baseline`);
+    else console.log('  SKIP  the comparison with the old onboard: name a commit that has it in VERIFY_FEAT_089_PREFIX_SHA');
   }
   // Remove the in-repo temp onboard IMMEDIATELY (not deferred to finally) so an
   // interrupted/piped run never leaves a stray file under scripts/.

@@ -388,8 +388,8 @@ section('F. Glob discovery safety — pin / quarantine / most-restrictive');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'test-manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const registeredVerify = Object.keys(pkg.scripts).filter((n) => /^verify([:-]|$)/.test(n));
-  const missing = registeredVerify.filter((n) => !(n in manifest.suites) && !/qa:sweep/.test(n));
-  // qa:sweep is an intentional skip; otherwise every registered verify script must remain classified
+  const missing = registeredVerify.filter((n) => !(n in manifest.suites) && !/^(qa:sweep|verify-fix-loop)$/.test(n));
+  // those two are commands, not suites; otherwise every registered verify script must remain classified
   ok(missing.length === 0, 'F4 no npm-registered verify suite was dropped from the manifest', missing.slice(0, 8));
   const defaultTier = (v) => v.tier === 'pure' || v.tier === 'scratch-server';
   const discoveredInDefault = Object.entries(manifest.suites).filter(([, v]) => v.discovered && defaultTier(v));

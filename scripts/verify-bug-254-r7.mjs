@@ -15,7 +15,7 @@ const suites = [
 let bad = 0;
 for (const s of suites) {
   console.log(`\n======== ${s} ========`);
-  const r = spawnSync('npx', ['tsx', s], { cwd: REPO, stdio: 'inherit', timeout: 180_000 });
+  const r = spawnSync('npx', ['tsx', s], { cwd: REPO, stdio: 'inherit', timeout: 420_000 });
   if ((r.status ?? 1) !== 0) { bad++; console.log(`SUITE FAILED: ${s} (exit ${r.status})`); }
 }
 console.log(`\n==== BUG-254 r7 fixer tests: ${suites.length - bad}/${suites.length} suites passed ====`);

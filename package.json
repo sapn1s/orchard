@@ -13,6 +13,7 @@
     "verify": "node scripts/verify.ts",
     "verify:private-names": "node scripts/verify-private-names.mjs",
     "verify:bug-341": "node scripts/verify-bug-341-worktree-own-project.mjs",
+    "verify:bug-203-retention": "node --expose-gc scripts/verify-gitview-guard-retention.mjs",
     "verify:publish-check": "node scripts/verify-publish-check.mjs",
     "verify:sessions": "node scripts/verify-sessions.ts",
     "verify:container": "node scripts/verify-container.mjs",
@@ -378,6 +379,6 @@
   },
   "private": true,
   "engines": {
-    "node": ">=23"
+    "node": ">=24"
   }
 }

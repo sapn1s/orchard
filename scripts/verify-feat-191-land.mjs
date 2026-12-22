@@ -447,7 +447,7 @@ section('H. IV r1 #7 — the land-check runs the suite/repro/cases INSIDE the co
   const layTree = (dir, value) => {
     fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
     fs.copyFileSync(path.join(HERE, 'test-runner.mjs'), path.join(dir, 'scripts', 'test-runner.mjs'));
-    fs.copyFileSync(path.join(HERE, 'lib', 'scratch.mjs'), path.join(dir, 'scripts', 'lib', 'scratch.mjs'));
+    for (const f of ['scratch.mjs', 'suite-conditions.mjs']) fs.copyFileSync(path.join(HERE, 'lib', f), path.join(dir, 'scripts', 'lib', f));
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { 'verify:sentinel': 'node scripts/verify-sentinel.mjs' } }));
     fs.writeFileSync(path.join(dir, 'scripts', 'test-manifest.json'), JSON.stringify({ suites: { 'verify:sentinel': { tier: 'pure', file: 'scripts/verify-sentinel.mjs' } } }));
     fs.writeFileSync(path.join(dir, 'feature'), value);

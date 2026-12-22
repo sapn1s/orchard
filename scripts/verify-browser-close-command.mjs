@@ -31,6 +31,7 @@ const REPO = process.env.CLAUDE_STATION_SBMCP_REPO
   || path.join(os.homedir(), 'random_projects/stealth-browser-mcp');
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
+fs.mkdirSync(path.join(os.homedir(), 'scratch'), { recursive: true });
 const SCRATCH = fs.mkdtempSync(path.join(os.homedir(), 'scratch', 'verify-browser-close-'));
 const PROJECT = 'vbc-fixture';
 const PROJ_DIR = path.join(SCRATCH, 'projects', PROJECT);

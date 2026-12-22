@@ -135,7 +135,8 @@ const T_INDEX = [
   ['src/server/tickets.ts', 'NO-STATE', 'Open rows: owner / sev / needs-you cell (+ setBoardOwner writer)'],
   ['scripts/board-tool.mjs', 'WRITER', 'reconcile / commit path list / owner row'],
   ['scripts/migrate-tickets.mjs', 'WRITER', 'writes an archive INDEX'], ['scripts/onboard.mjs', 'WRITER', 'scaffold'],
-  ['scripts/capture-guide-screenshots.mjs', 'WRITER', 'scaffold'], ['src/server/wiring.ts', 'NO-STATE', 'existence check'],
+  ['scripts/capture-guide-screenshots.mjs', 'WRITER', 'scaffold'], ['scripts/capture-readme-screenshots.mjs', 'WRITER', 'scaffold'],
+  ['scripts/lib/suite-conditions.mjs', 'NO-STATE', 'existence check'], ['src/server/wiring.ts', 'NO-STATE', 'existence check'],
   ['scripts/lib/agent-git-policy.mjs', 'NO-STATE', 'path rule'],
 ];
 const usedDrivers = new Set();

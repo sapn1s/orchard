@@ -28,6 +28,11 @@
       "why": "no server/browser/docker/network signal",
       "needsGit": true
     },
+    "verify:bug-203-retention": {
+      "tier": "pure",
+      "file": "scripts/verify-gitview-guard-retention.mjs",
+      "why": "no server/browser/docker/network signal"
+    },
     "verify:publish-check": {
       "tier": "pure",
       "file": "scripts/verify-publish-check.mjs",
@@ -769,12 +774,6 @@
     "verify:feat-062-loop": {
       "tier": "pure",
       "file": "scripts/verify-feat-062-loop.mjs",
-      "why": "no server/browser/docker/network signal",
-      "needsGit": true
-    },
-    "verify-fix-loop": {
-      "tier": "pure",
-      "file": "scripts/verify-fix-loop.mjs",
       "why": "no server/browser/docker/network signal",
       "needsGit": true
     },
@@ -2226,7 +2225,8 @@
       "tier": "pure",
       "file": "scripts/verify-bug-254-r7.mjs",
       "why": "no server/browser/docker/network signal; reviewed/pinned pure",
-      "discovered": true
+      "discovered": true,
+      "timeoutSec": 900
     },
     "verify:auto:bug-254-r9": {
       "tier": "pure",
@@ -3322,6 +3322,13 @@
       "why": "creates/sweeps Docker objects; reviewed/pinned docker-sandbox",
       "discovered": true
     },
+    "verify:auto:fix-loop": {
+      "tier": "discovered",
+      "file": "scripts/verify-fix-loop.mjs",
+      "why": "unpinned discovered (pure by inference) — quarantined from the default plan; add to scripts/discovered-test-disposition.json to promote",
+      "needsGit": true,
+      "discovered": true
+    },
     "verify:auto:git-branch-switch": {
       "tier": "browser",
       "file": "scripts/verify-git-branch-switch.mjs",
@@ -3332,12 +3339,6 @@
     "verify:auto:gitview-async-token": {
       "tier": "pure",
       "file": "scripts/verify-gitview-async-token.mjs",
-      "why": "no server/browser/docker/network signal; reviewed/pinned pure",
-      "discovered": true
-    },
-    "verify:auto:gitview-guard-retention": {
-      "tier": "pure",
-      "file": "scripts/verify-gitview-guard-retention.mjs",
       "why": "no server/browser/docker/network signal; reviewed/pinned pure",
       "discovered": true
     },

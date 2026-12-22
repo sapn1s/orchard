@@ -189,8 +189,9 @@ async function main() {
     check('the retryable survivor-drain refusal QUEUED the message (visible queue row, not composer bounce)',
       queued && q('#queueBox .qedit')?.value === TESTMSG,
       `rows=${qa('#queueBox .qrow').length} rowText=${JSON.stringify(q('#queueBox .qedit')?.value ?? null)}`);
-    check('the drain-wait chip names why it is waiting',
-      /waiting for the previous turn to finish draining/.test(q('#queueBox .q-l')?.textContent ?? ''),
+    // Until the server has stored the message, the chip says "not saved" instead.
+    const named = await waitFor('the reason on the chip', () => /waiting for the previous turn to finish draining/.test(q('#queueBox .q-l')?.textContent ?? ''), 10000);
+    check('the drain-wait chip names why it is waiting', named,
       `chip=${JSON.stringify(q('#queueBox .q-l')?.textContent ?? null)} #fine=${JSON.stringify(fine.slice(0, 120))}`);
     check('the composer was NOT re-filled (the queue row owns the text now)',
       q('#prompt')?.value === '', `#prompt.value=${JSON.stringify(q('#prompt')?.value)}`);

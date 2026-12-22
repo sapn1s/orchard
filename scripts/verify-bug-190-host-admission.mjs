@@ -15,7 +15,8 @@
  * round-1 helper (verify run 01a0e30f) and the round-3 helper (verify run
  * 01a0e4e1, the settle-sleep boundary), both verbatim.
  *
- * No server, no network: scripted fake sockets.
+ * No server, no network: scripted fake sockets, on a simulated clock. The arms depend on
+ * one event landing a few ms before another, which real timers do not keep on a busy machine.
  */
 import { startWhenAdmitted } from './lib/host-admission.mjs';
 
@@ -25,7 +26,23 @@ const check = (name, ok, observed) => {
   console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}`);
   console.log(`        observed: ${JSON.stringify(observed)}`);
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Replace setTimeout and Date.now with a clock that jumps to the next timer once all ready work is done. */
+function simulateClock() {
+  const real = { setTimeout: globalThis.setTimeout, now: Date.now };
+  const timers = [];
+  let now = 0, order = 0, stopped = false;
+  Date.now = () => now;
+  globalThis.setTimeout = (fn, ms = 0) => { timers.push({ at: now + Math.max(0, ms), order: order++, fn }); };
+  (async () => {
+    while (!stopped) {
+      await new Promise((r) => setImmediate(r)); // let every pending promise run first
+      const next = timers.sort((a, b) => a.at - b.at || a.order - b.order).shift();
+      if (next) { now = next.at; next.fn(); }
+    }
+  })();
+  return () => { stopped = true; globalThis.setTimeout = real.setTimeout; Date.now = real.now; };
+}
 
 /** The round-1 helper, pinned verbatim. */
 async function round1StartWhenAdmitted(openWs, port, startMsg, { attempts = 40, initMs = 90_000 } = {}) {
@@ -136,6 +153,7 @@ async function outcome(fn, s) {
 const OPTS = { attempts: 3, initMs: 400, retryMs: 50 };
 
 async function main() {
+  const restoreClock = simulateClock();
   console.log('\n=== pinned baselines (the defects the arms below must catch) ===');
   {
     // Round 1 opened a socket per attempt: the Nth socket carries script[N].
@@ -257,6 +275,7 @@ async function main() {
     check('A15: success resolves on the session-init itself (no settle sleep; retryMs 5 s is never spent)', o.returned && ms < 500, { ...o, ms });
   }
 
+  restoreClock();
   console.log(`\n${pass}/${pass + fail} checks passed`);
   process.exitCode = fail ? 1 : 0;
 }

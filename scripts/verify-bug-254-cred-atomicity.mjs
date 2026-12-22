@@ -63,30 +63,39 @@ function inPlace(content) {
   finally { fs.closeSync(fd); }
 }
 
-async function race(writeOne, iters) {
+// Writes for as long as the reader reads: a write after its last read could not be seen, and a
+// read after the last write could not be torn. The length is then set by the reader's 400,000
+// reads and not by how fast this disk can flush.
+async function race(writeOne) {
   fs.writeFileSync(dest, DA, { mode: 0o600 });
   const reader = spawn(process.execPath, [readerFile, dest, '400000'], { stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '';
   reader.stdout.on('data', (d) => { out += d; });
-  const done = new Promise((r) => reader.on('close', r));
-  for (let i = 0; i < iters; i++) writeOne(Buffer.from(i % 2 === 0 ? DB : DA));
+  let reading = true;
+  const done = new Promise((r) => reader.on('close', r)).then(() => { reading = false; });
+  let writes = 0;
+  while (reading) {
+    for (let i = 0; i < 20; i++) writeOne(Buffer.from(writes++ % 2 === 0 ? DB : DA));
+    await new Promise((r) => setImmediate(r)); // lets the reader's exit be seen
+  }
   await done;
-  return JSON.parse(out || '{"reads":0,"torn":0,"parseFail":0}');
+  return { writes, ...JSON.parse(out || '{"reads":0,"torn":0,"parseFail":0}') };
 }
 
 try {
   const atomic = await race((content) => {
     fs.writeFileSync(path.join(srcDir, '.credentials.json'), content, { mode: 0o600 });
     login.applyCredentialReplace(srcDir, tdir); // the SHIPPED path
-  }, 40000);
+  });
   show('SHIPPED atomic replace', atomic);
   check('SHIPPED applyCredentialReplace: a concurrent reader NEVER sees a torn/partial credential', () => {
     assert.ok(atomic.reads > 1000, `the reader ran (${atomic.reads} reads)`);
+    assert.ok(atomic.writes > 200, `the file was replaced under it (${atomic.writes} times)`);
     assert.equal(atomic.torn, 0, `torn reads must be 0; got ${atomic.torn}`);
     assert.equal(atomic.parseFail, 0, `parse failures must be 0; got ${atomic.parseFail}`);
   });
 
-  const torn = await race((content) => inPlace(content), 40000);
+  const torn = await race((content) => inPlace(content));
   show('BASELINE in-place (removed r4 path)', torn);
   check('MUST-FAIL BASELINE: the removed in-place write-then-ftruncate DOES tear', () => {
     assert.ok(torn.torn + torn.parseFail > 0, `the in-place write must produce >=1 torn/partial read; got ${JSON.stringify(torn)}`);

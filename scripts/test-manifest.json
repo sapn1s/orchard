@@ -22,6 +22,12 @@
       "why": "no server/browser/docker/network signal",
       "needsGit": true
     },
+    "verify:bug-341": {
+      "tier": "pure",
+      "file": "scripts/verify-bug-341-worktree-own-project.mjs",
+      "why": "no server/browser/docker/network signal",
+      "needsGit": true
+    },
     "verify:sessions": {
       "tier": "pure",
       "file": "scripts/verify-sessions.ts",

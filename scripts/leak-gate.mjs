@@ -64,7 +64,7 @@ import { readCommitScopeBlob, scanLinesOf } from './lib/leak-source.mjs';
 // (src/server/leak-gate-host.ts delegates to it). Used when no caller supplies
 // `--own-project=` (e.g. the ARCH-023 pre-push hook, which runs this gate
 // straight from git with no host to resolve the name).
-import { ownProjectNamesForRepo } from './lib/own-project.mjs';
+import { resolveOwnProject, mainWorktreeRealTop } from './lib/own-project.mjs';
 // BUG-272 r7 — the ONE bounded refusal formatter (whole entries, "+N more", ≤ the host cap).
 import { formatRefusal, clipMiddle, LINE_MAX, boundLine, escapeControls } from './lib/refusal-format.mjs';
 
@@ -275,6 +275,7 @@ const TREE_MODE = Boolean(argPath) && !DRAFT;
 const SUPPLIED_OWN_NAMES = rawArgs.filter((a) => a.startsWith('--own-project=')).map((a) => a.slice('--own-project='.length)).filter(Boolean);
 let OWN_PROJECT_NAMES = SUPPLIED_OWN_NAMES;
 let OWN_NAMES_RESOLVED = false; // true = resolved from the registry, not caller-supplied
+let OWN_PROJECT_ROOT = null; // the root those names were resolved from
 if (PUSH_RANGE && (STAGED || rawArgs.includes('--changed') || DRAFT || TREE_MODE || SCAN_IDENTITY || COMMIT_MSG_PATH)) {
   console.error('LEAK GATE: ABORT — --push-range scans the pushed objects only; it cannot be combined with --staged/--changed/--identity/--commit-msg/--draft-waivers or a tree path.');
   process.exit(2);
@@ -871,9 +872,15 @@ if (TREE_MODE) {
 // never waives a project name, so it is never resolved there. Any doubt (no git
 // repo, no registered project at this exact path, or more than one) yields no
 // names — never a wider exemption. This is the SAME match the commit path uses.
-if (!SUPPLIED_OWN_NAMES.length && !TREE_MODE) {
-  OWN_PROJECT_NAMES = ownProjectNamesForRepo(scanRoot);
-  OWN_NAMES_RESOLVED = OWN_PROJECT_NAMES.length > 0;
+// BUG-341 — the root is needed even when the caller supplies the names: the checks below
+// compare against the project's main checkout, not the linked worktree being scanned.
+if (!TREE_MODE) {
+  const own = resolveOwnProject(scanRoot);
+  OWN_PROJECT_ROOT = own.root;
+  if (!SUPPLIED_OWN_NAMES.length) {
+    OWN_PROJECT_NAMES = own.names;
+    OWN_NAMES_RESOLVED = OWN_PROJECT_NAMES.length > 0;
+  }
 }
 
 // ── FEAT-156: own-project exemption ────────────────────────────────────────
@@ -882,12 +889,15 @@ let ownTokens = new Set();
 if (OWN_PROJECT_NAMES.length) {
   let real = scanRoot;
   try { real = fs.realpathSync(scanRoot); } catch { /* keep as-is */ }
+  // BUG-341 — both checks below use the root the names came from. A linked worktree of the
+  // gate's own checkout must be refused exactly like that checkout.
+  const mainTop = OWN_PROJECT_ROOT || mainWorktreeRealTop(scanRoot) || real;
   let orchardRoot = path.resolve(path.dirname(GATE_FILE), '..');
   try { orchardRoot = fs.realpathSync(orchardRoot); } catch { /* keep as-is */ }
-  if (real === orchardRoot) {
+  if (mainTop === orchardRoot || real === orchardRoot) {
     notes.push(`LEAK GATE: own-project — refused: this is the gate's own checkout, which carries no project's exemption (${OWN_PROJECT_NAMES.length} name(s) supplied, 0 waivable).`);
   } else {
-    ownTokens = ownProjectTokens(OWN_PROJECT_NAMES, path.basename(real));
+    ownTokens = ownProjectTokens(OWN_PROJECT_NAMES, path.basename(mainTop));
     const origin = OWN_NAMES_RESOLVED ? 'resolved from Orchard\'s registry for the project at this path' : 'supplied by the caller';
     notes.push(`LEAK GATE: own-project — ${OWN_PROJECT_NAMES.length} registered name(s) ${origin}; waivable in this repo: ${ownTokens.size ? [...ownTokens].map((t) => `[${t}]`).join(' ') : 'none (a project token is waived only when it matches BOTH the registered name and this repo directory)'}`);
   }

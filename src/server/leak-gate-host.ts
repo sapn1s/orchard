@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 // cannot import this TS module). The match (registered project whose hostPath
 // realpath's to exactly this repo's git toplevel) lives there so there is a
 // single derivation; this host and the pre-push-driven gate agree by construction.
-import { ownProjectNamesForRealTop } from '../../scripts/lib/own-project.mjs';
+import { resolveOwnProject, ownProjectWithRoot, resolveMainTop } from '../../scripts/lib/own-project.mjs';
 import { privateNamesDigest } from '../../scripts/lib/private-names.mjs';
 
 const ORCHARD_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -67,16 +67,8 @@ function realOrNull(p: string): string | null {
  */
 export function ownProjectNamesFor(repoPath: string | null | undefined): string[] {
   if (!repoPath) return [];
-  try {
-    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: repoPath, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'], env: GIT_SCRUBBED_ENV,
-    }).trim();
-    const realTop = top ? realOrNull(top) : null;
-    // BUG-272 — the registry match lives in own-project.mjs (shared with the gate).
-    return ownProjectNamesForRealTop(realTop);
-  } catch {
-    return [];
-  }
+  // BUG-341 — a linked worktree uses its main checkout's project (see own-project.mjs).
+  return resolveOwnProject(repoPath).names;
 }
 
 /** The `--own-project=` args for a repo (empty when it has no unambiguous owner). */
@@ -114,11 +106,14 @@ function gitAsync(repoPath: string, args: string[], input?: string): Promise<str
 export async function ownProjectNamesForAsync(repoPath: string | null | undefined): Promise<string[]> {
   if (!repoPath) return [];
   try {
-    const top = (await gitAsync(repoPath, ['rev-parse', '--show-toplevel'])).trim();
-    const realTop = top ? realOrNull(top) : null;
-    // BUG-272 — the registry match lives in own-project.mjs (shared with the gate);
-    // only the git rev-parse above is kept off-loop here (BUG-249 r2).
-    return ownProjectNamesForRealTop(realTop);
+    // The same derivation as resolveOwnProject(), with the git calls kept off the event loop.
+    const [topLevel, gitDir, commonDir] = (await gitAsync(repoPath,
+      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'])).trim().split('\n');
+    const linked = !!(gitDir && commonDir && realOrNull(gitDir.trim()) !== realOrNull(commonDir.trim()));
+    const porcelain = linked ? await gitAsync(repoPath, ['worktree', 'list', '--porcelain']) : null;
+    const selfTop = realOrNull((topLevel || '').trim());
+    const mainTop = resolveMainTop({ topLevel, gitDir, commonDir, porcelain });
+    return ownProjectWithRoot({ selfTop, mainTop }).names;
   } catch {
     return [];
   }

@@ -57,11 +57,8 @@ const GIT_SCRUBBED_ENV = (() => {
   return e;
 })();
 
-/**
- * Names of the ONE project registered at EXACTLY `realTop` (an already-realpath'd
- * git toplevel). [] on any doubt: registry unreadable, no owner, or more than one.
- */
-export function ownProjectNamesForRealTop(realTop, env = process.env) {
+/** Every registry entry whose folder is exactly `realTop`. [] when there is no path or the registry cannot be read. */
+function registeredOwners(realTop, env = process.env) {
   if (!realTop) return [];
   let projects;
   try {
@@ -70,32 +67,110 @@ export function ownProjectNamesForRealTop(realTop, env = process.env) {
   } catch {
     return [];
   }
-  const owners = projects.filter((p) => p && p.hostPath && realOrNull(p.hostPath) === realTop);
-  // Two registered projects on one real directory is ambiguous — grant nothing.
+  return projects.filter((p) => p && p.hostPath && realOrNull(p.hostPath) === realTop);
+}
+
+/** The name of a path's only owner. [] when there are several owners, or the name is not a non-empty string. */
+function validSingleName(owners) {
   if (owners.length !== 1) return [];
-  // BUG-272 r3 (independent-verify fail-open #2) — accept a STRING name only. A truthy non-string
-  // (a number, an object, an array from a torn/hostile registry) must NOT flow through as an
-  // own-project token: ownProjectTokens would stringify it into a bogus exemption. Anything that
-  // is not a non-empty string yields [] (no exemption — the gate stays stricter, never looser).
   const name = owners[0].name;
   return typeof name === 'string' && name ? [name] : [];
 }
 
 /**
- * The registered name(s) of the ONE project whose hostPath is exactly `repoPath`'s
- * git toplevel (both realpath'd). [] on any doubt — this is the same fail-safe the
- * commit path has always had.
+ * Names of the ONE project registered at EXACTLY `realTop` (an already-realpath'd
+ * git toplevel). [] on any doubt: registry unreadable, no owner, or more than one.
  */
+export function ownProjectNamesForRealTop(realTop, env = process.env) {
+  return validSingleName(registeredOwners(realTop, env));
+}
+
+/** The main worktree's root: git always lists it first. null when the list has none. */
+export function mainWorktreePathFromPorcelain(out) {
+  const first = String(out || '').split('\n').find((l) => l.startsWith('worktree '));
+  if (!first) return null;
+  const top = first.slice('worktree '.length).trim();
+  return top || null;
+}
+
+/**
+ * BUG-341 — the real path of the main checkout's root, from raw `git` output.
+ *
+ * `--show-toplevel` is the root of the current working tree, which for a linked worktree is
+ * not the registered folder. A linked worktree is the only case where the git dir differs from
+ * the common git dir; a submodule or a `--separate-git-dir` checkout is not one, and keeps
+ * its own root. null on any doubt, which means no exemption.
+ */
+export function resolveMainTop({ topLevel, gitDir, commonDir, porcelain }) {
+  const tl = topLevel && String(topLevel).trim();
+  if (!tl) return null;
+  const gd = gitDir && String(gitDir).trim();
+  const cd = commonDir && String(commonDir).trim();
+  // Missing or unresolvable means "not linked", so the current root is used.
+  const linked = !!(gd && cd && realOrNull(gd) !== realOrNull(cd));
+  if (!linked) return realOrNull(tl);
+  const main = mainWorktreePathFromPorcelain(porcelain);
+  return main ? realOrNull(main) : null;
+}
+
+/** resolveMainTop() for the repository at `repoPath`. null on any doubt. */
+export function mainWorktreeRealTop(repoPath, env = process.env) {
+  if (!repoPath) return null;
+  const gitOpts = { cwd: repoPath, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'], env: GIT_SCRUBBED_ENV };
+  try {
+    const [topLevel, gitDir, commonDir] = execFileSync('git',
+      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'], gitOpts)
+      .trim().split('\n');
+    const linked = !!(gitDir && commonDir && realOrNull(gitDir.trim()) !== realOrNull(commonDir.trim()));
+    // Only pay the extra `worktree list` call when we are actually in a linked worktree.
+    const porcelain = linked ? execFileSync('git', ['worktree', 'list', '--porcelain'], gitOpts) : null;
+    return resolveMainTop({ topLevel, gitDir, commonDir, porcelain });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which project's names a checkout may use, and the root they were resolved from, so callers
+ * compare folder names against the same root.
+ *
+ *   1. A checkout whose own path is registered uses that registration and nothing else. If
+ *      that entry is ambiguous or damaged it gets no names; it does not fall back to 2.
+ *   2. Otherwise a linked worktree uses its main checkout's project.
+ *
+ * `{ names: [], root: null }` on any doubt.
+ */
+export function ownProjectWithRoot({ selfTop, mainTop }, env = process.env) {
+  const selfOwners = registeredOwners(selfTop, env);
+  if (selfOwners.length) {
+    const names = validSingleName(selfOwners);
+    return names.length ? { names, root: selfTop } : { names: [], root: null };
+  }
+  const names = ownProjectNamesForRealTop(mainTop, env);
+  return names.length ? { names, root: mainTop } : { names: [], root: null };
+}
+
+/** ownProjectWithRoot() for the repository at `repoPath`. */
+export function resolveOwnProject(repoPath, env = process.env) {
+  const empty = { names: [], root: null };
+  if (!repoPath) return empty;
+  const gitOpts = { cwd: repoPath, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'], env: GIT_SCRUBBED_ENV };
+  try {
+    const [topLevel, gitDir, commonDir] = execFileSync('git',
+      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'], gitOpts)
+      .trim().split('\n');
+    const selfTop = realOrNull(topLevel && topLevel.trim());
+    const linked = !!(gitDir && commonDir && realOrNull(gitDir.trim()) !== realOrNull(commonDir.trim()));
+    const porcelain = linked ? execFileSync('git', ['worktree', 'list', '--porcelain'], gitOpts) : null;
+    const mainTop = resolveMainTop({ topLevel, gitDir, commonDir, porcelain });
+    return ownProjectWithRoot({ selfTop, mainTop }, env);
+  } catch {
+    return empty;
+  }
+}
+
+/** The registered name(s) of the project that owns this repository. [] on any doubt. */
 export function ownProjectNamesForRepo(repoPath, env = process.env) {
   if (!repoPath) return [];
-  let realTop = null;
-  try {
-    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: repoPath, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'], env: GIT_SCRUBBED_ENV,
-    }).trim();
-    realTop = top ? realOrNull(top) : null;
-  } catch {
-    return [];
-  }
-  return ownProjectNamesForRealTop(realTop, env);
+  return resolveOwnProject(repoPath, env).names;
 }

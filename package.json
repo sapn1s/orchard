@@ -11,6 +11,7 @@
     "test:manifest:check": "node scripts/gen-test-manifest.mjs --check",
     "verify": "node scripts/verify.ts",
     "verify:private-names": "node scripts/verify-private-names.mjs",
+    "verify:bug-341": "node scripts/verify-bug-341-worktree-own-project.mjs",
     "verify:sessions": "node scripts/verify-sessions.ts",
     "verify:container": "node scripts/verify-container.mjs",
     "verify:ui": "node scripts/verify-ui.ts",

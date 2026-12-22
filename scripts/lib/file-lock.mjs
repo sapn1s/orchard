@@ -1521,7 +1521,7 @@ export function busyRefusal(kind, holder, { tree = false, exhausted = false, err
     ? 'The lock store is under contention right now; this is a fail-safe deny (serialize, never clobber). Retry shortly — the lock auto-releases on a bound.'
     : error
       ? `The lock store could not be consulted cleanly (${error}); denying the mutation is the fail-safe direction. Retry shortly.`
-      : 'Do not force it. Coordinate: wait for that lane to finish this file, edit a DIFFERENT file, or (if it is your own stale work) retry after the lock TTL. A crashed lane\'s lock auto-releases.';
+      : 'This is a LOCK held by another agent working in the same checkout. It is not a permission denial and not a block on git. Do not force it. Either (1) wait for that agent to finish and retry: the lock is released as soon as its owner finishes or dies; (2) work in your own git worktree or clone, which has its own locks; or (3) edit a different file. If the holder is your own stale work, retry after the lock expires.';
   return [head, '', tail, '',
     'This is FEAT-129\'s advisory file lock: many sessions/lanes share ONE working tree, and a whole-file or git-tree write here would clobber a concurrent lane\'s unsaved edits with no staleness check. The lock is per-path and auto-releases when the owner dies or its TTL lapses, so it can never wedge a file forever.',
   ].join('\n');

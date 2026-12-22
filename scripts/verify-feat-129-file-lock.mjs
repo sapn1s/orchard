@@ -1131,5 +1131,26 @@ section('11. BUG-281 — whole-repo pathspecs on a SIMPLE line → whole-tree (a
   ok(!extg.allow && extg.busy && extg.tree === true && extg.holder?.owner === A, 'BUG-281 IV#6 POST: `git checkout -- !(nothere)` DENIED whole-tree under A\'s lock, names A');
 }
 
+section('12. BUG-340 — the refusal says it is a lock and what to do about it');
+{
+  const repo = makeRepo('repo-bug340');
+  const file = path.join(repo, 'shared.ts');
+  write(file, 'committed\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base');
+  const lockDir = path.join(SCRATCH, 'locks-bug340');
+  const A = 'session-A', B = 'session-B';
+  write(file, 'A-uncommitted-work\n');
+  ok(evaluateFileLock({ toolName: 'Write', toolInput: { file_path: file }, lockDir, repoRoot: repo, owner: A }).allow, 'BUG-340: A claims shared.ts');
+
+  // Reading a tree into a temporary index is still refused: it can overwrite the checkout.
+  const G = 'g' + 'it', RT = 'read' + '-tree';
+  const index = path.join(SCRATCH, 'tmp-index');
+  for (const flags of ['', '-m -u ']) {
+    const b = evaluateFileLock({ toolName: 'Bash', toolInput: { command: `GIT_INDEX_FILE=${index} ${G} ${RT} ${flags}HEAD` }, lockDir, repoRoot: repo, owner: B });
+    ok(!b.allow && b.busy && b.tree === true && b.holder?.owner === A, `BUG-340: B's read-tree ${flags}is refused and names A`);
+    ok(/LOCK held/.test(b.reason) && /not a permission denial/.test(b.reason) && /wait/.test(b.reason) && /worktree or clone/.test(b.reason), 'BUG-340: the refusal says it is a lock and offers waiting or a separate worktree');
+  }
+  ok(read(file) === 'A-uncommitted-work\n', "BUG-340: A's work is untouched");
+}
+
 console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'} — ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

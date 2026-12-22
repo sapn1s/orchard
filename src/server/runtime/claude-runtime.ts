@@ -1415,8 +1415,17 @@ export class ClaudeRuntime implements AgentRuntime {
      * profile) used to leave the id unknown, so a once-grant issued afterwards was spent by
      * the same id's retry; denyGitWriteToolCall tombstones it.
      */
-    const denyGitCall = (toolUseId: unknown, agentKey: unknown) => {
-      if (gitWindowKey && typeof toolUseId === 'string' && toolUseId) denyGitWriteToolCall(gitWindowKey, toolUseId, typeof agentKey === 'string' && agentKey ? agentKey : 'main');
+    const denyGitCall = (call: () => [toolUseId: unknown, agentKey: unknown]) => {
+      // The answer is already "deny". An error in here must not replace it: the CLI could then
+      // run the call it was told to refuse. So reading the ids and logging are guarded as well.
+      try {
+        const [toolUseId, agentKey] = call();
+        if (gitWindowKey && typeof toolUseId === 'string' && toolUseId) denyGitWriteToolCall(gitWindowKey, toolUseId, typeof agentKey === 'string' && agentKey ? agentKey : 'main');
+      } catch (err) {
+        let why = 'unknown error';
+        try { why = err instanceof Error ? err.message : String(err); } catch { /* cannot be shown as text */ }
+        try { console.warn(`[orchard] could not close the git record of a denied call (the denial stands): ${why}`); } catch { /* the denial still stands */ }
+      }
     };
     /*
      * BUG-159 round 8 — every Claude CLI this runtime starts (direct, container,
@@ -1432,7 +1441,7 @@ export class ClaudeRuntime implements AgentRuntime {
       canUseTool: async (toolName, input, o) => {
         const r = await (config.onApproval({ toolName, input, meta: o as never }) as Promise<PermissionResult>);
         // BUG-231 — a denied call never runs: release any git decision it reserved.
-        if (r?.behavior === 'deny') denyGitCall((o as { toolUseID?: unknown } | undefined)?.toolUseID, (o as { agentID?: unknown } | undefined)?.agentID);
+        if (r?.behavior === 'deny') denyGitCall(() => [(o as { toolUseID?: unknown } | undefined)?.toolUseID, (o as { agentID?: unknown } | undefined)?.agentID]);
         return r;
       },
       /*
@@ -1618,7 +1627,7 @@ export class ClaudeRuntime implements AgentRuntime {
     const settleGitCallOnDeny = <I, R>(fn: (input: I) => Promise<R>) => async (input: I): Promise<R> => {
       const r = await fn(input);
       const d = (r as { hookSpecificOutput?: { permissionDecision?: string } } | undefined)?.hookSpecificOutput?.permissionDecision;
-      if (d === 'deny') denyGitCall((input as { tool_use_id?: unknown } | undefined)?.tool_use_id, (input as { agent_id?: unknown } | undefined)?.agent_id);
+      if (d === 'deny') denyGitCall(() => [(input as { tool_use_id?: unknown } | undefined)?.tool_use_id, (input as { agent_id?: unknown } | undefined)?.agent_id]);
       return r;
     };
     if (gitBlockOn || config.orchestratorProfile || fableGateOn || fileLockDir) {
@@ -1855,7 +1864,7 @@ export class ClaudeRuntime implements AgentRuntime {
           PostToolUseFailure: [...(options.hooks.PostToolUseFailure ?? []), { hooks: [settle] }],
           // BUG-267 — a permission-layer deny is a DENY, not an ordinary end: tombstone the id.
           PermissionDenied: [...(options.hooks.PermissionDenied ?? []), { hooks: [async (input: unknown) => {
-            denyGitCall((input as { tool_use_id?: unknown } | undefined)?.tool_use_id, (input as { agent_id?: unknown } | undefined)?.agent_id);
+            denyGitCall(() => [(input as { tool_use_id?: unknown } | undefined)?.tool_use_id, (input as { agent_id?: unknown } | undefined)?.agent_id]);
             return {};
           }] }],
         };

@@ -56,7 +56,7 @@ if (MUTANT) {
     copy: ['src'], prefix: 'bug267-mutant-',
     edits: [{
       file: 'src/server/runtime/claude-runtime.ts',
-      from: "if (d === 'deny') denyGitCall((input as { tool_use_id?: unknown } | undefined)?.tool_use_id, (input as { agent_id?: unknown } | undefined)?.agent_id);",
+      from: "if (d === 'deny') denyGitCall(() => [(input as { tool_use_id?: unknown } | undefined)?.tool_use_id, (input as { agent_id?: unknown } | undefined)?.agent_id]);",
       to: "if (d === 'deny') endGitCall((input as { tool_use_id?: unknown } | undefined)?.tool_use_id);",
     }],
   });

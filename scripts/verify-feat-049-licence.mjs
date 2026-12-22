@@ -282,10 +282,6 @@ try {
     check(name, r.code === 1, `expected exit 1, got ${r.code}`);
   }
 
-  // The gate must still be the publish script's hard stop.
-  const pub = fs.readFileSync(path.join(REPO, 'scripts', 'publish-public-mirror.sh'), 'utf8');
-  check('(B14) the publish script still runs leak-gate.mjs as a hard gate', /leak-gate\.mjs/.test(pub));
-
   // And REPO mode (what `npm run gate` uses) must agree with TREE mode. Only the handle is
   // listed here: the suites that plant the fictional names are part of this repository.
   const only = path.join(scratchRoot, 'handle.json');
@@ -295,7 +291,7 @@ try {
     try { execFileSync(process.execPath, [GATE, '--summary'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return 0; }
     catch (e) { return e.status ?? -1; }
   })();
-  check('(B15) REPO mode (npm run gate) passes with the real LICENSE present', repoMode === 0, `exit ${repoMode}`);
+  check('(B14) REPO mode (npm run gate) passes with the real LICENSE present', repoMode === 0, `exit ${repoMode}`);
 
   // The waiver must be visible in the SANCTIONED entry point, not only when
   // someone runs leak-gate.mjs by hand. `npm run gate` prints one line per gate

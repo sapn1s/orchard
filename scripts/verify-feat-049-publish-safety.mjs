@@ -14,11 +14,8 @@
  *      the recorded base commit is loaded and shown to FAIL section 1, so the
  *      check is proven to discriminate rather than to pass vacuously.
  *
- *   2. THE PUBLISH SCRIPT SAYS NO. `publish-public-mirror.sh` had never been
- *      shown to refuse anything. Section 3 drives the REAL script against trees
- *      that must be refused — a text token, a missing gate under `--push`, and
- *      a non-allowlisted image — and asserts refusal, exit status, AND that no
- *      fresh history was created for the tree it refused.
+ *   2. THE GATE REFUSES A PRIVATE IMAGE. Its text rules cannot read one, so an
+ *      image outside the public folders fails the gate by its path. Section 3.
  *
  *   3. THE GATE'S SKIP BRANCHES ARE EMPTY HERE. The gate silently skips
  *      symlinks and NUL-containing files. Section 4 proves this tree contains
@@ -134,78 +131,20 @@ console.log('\n2. MUST-FAIL control: the pre-fix source fails section 1');
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n3. publish-public-mirror.sh refuses');
+console.log('\n3. the gate refuses an image outside the public folders');
 // ---------------------------------------------------------------------------
-/** Build a minimal git repo carrying the REAL publish + gate scripts. */
-function fixtureRepo(name, files, { withGate = true } = {}) {
-  const dir = path.join(SCRATCH, name);
-  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'scripts/publish-public-mirror.sh'), path.join(dir, 'scripts/publish-public-mirror.sh'));
-  if (withGate) {
-    fs.mkdirSync(path.join(dir, 'scripts/lib'));
-    for (const f of ['leak-gate.mjs', ...['leak-tokens', 'private-names', 'leak-source', 'own-project', 'refusal-format'].map((m) => `lib/${m}.mjs`)]) {
-      fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
-    }
-  }
-  for (const [rel, content] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    fs.writeFileSync(path.join(dir, rel), content);
-  }
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
-  execFileSync('git', ['config', 'user.email', 'verify@example.invalid'], { cwd: dir });
-  execFileSync('git', ['config', 'user.name', 'verify'], { cwd: dir });
-  execFileSync('git', ['add', '-A'], { cwd: dir });
-  execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: dir });
-  return dir;
-}
-
-function runMirror(dir, args) {
-  const out = path.join(SCRATCH, `out-${path.basename(dir)}-${args.join('').replace(/\W/g, '')}`);
-  const r = spawnSync('bash', [path.join(dir, 'scripts/publish-public-mirror.sh'), '--out', out, ...args], {
-    encoding: 'utf8', cwd: dir,
-  });
-  return { code: r.status, text: `${r.stdout}\n${r.stderr}`, tree: path.join(out, 'tree') };
-}
-
 {
-  // (a) a text token the gate knows about.
-  const leaky = fixtureRepo('leaky', {
-    'app.ts': `const DEFAULT = "/home/${'jd'}oe/projects/x";\n`,
-    'README.md': '# fixture\n',
-  });
-  const a = runMirror(leaky, []);
-  check('(a) leaky tree: exit 1', a.code === 1, `exit=${a.code}`);
-  check('(a) leaky tree: says the gate FAILED', /leak gate FAILED/.test(a.text));
-  check('(a) leaky tree: NO fresh history created', !fs.existsSync(path.join(a.tree, '.git')));
-
-  const aPush = spawnSync('bash', [path.join(leaky, 'scripts/publish-public-mirror.sh'),
-    '--out', path.join(SCRATCH, 'out-leaky-push'), '--push', '--repo', 'must-never-be-created'], { encoding: 'utf8', cwd: leaky });
-  check('(a) leaky tree + --push: still exit 1', aPush.status === 1, `exit=${aPush.status}`);
-  check('(a) leaky tree + --push: never reached gh', !/gh repo create|creating public repo/i.test(`${aPush.stdout}${aPush.stderr}`));
-
-  // (b) the gate file itself is gone. Deleting one file must not downgrade the
-  //     pipeline to "build anyway"; it must abort.
-  const nogate = fixtureRepo('nogate', { 'README.md': '# clean fixture\n' }, { withGate: false });
-  const b = runMirror(nogate, []);
-  check('(b) missing gate: exit 1 (not a warning)', b.code === 1, `exit=${b.code}`);
-  check('(b) missing gate: says MISSING', /leak gate MISSING/.test(b.text));
-  check('(b) missing gate: NO fresh history created', !fs.existsSync(path.join(b.tree, '.git')));
-
-  // (c) an image outside the public allowlist reaching a tree.
   const imgTree = path.join(SCRATCH, 'imgtree');
   fs.mkdirSync(path.join(imgTree, 'docs/bugs/assets'), { recursive: true });
   fs.writeFileSync(path.join(imgTree, 'docs/bugs/assets/private.png'), 'not-really-a-png');
-  const c = spawnSync(process.execPath, [path.join(ROOT, 'scripts/leak-gate.mjs'), imgTree], { encoding: 'utf8' });
-  check('(c) non-allowlisted image in TREE mode: exit 1', c.status === 1, `exit=${c.status}`);
-  check('(c) non-allowlisted image: named as an image leak', /non-allowlisted image/.test(`${c.stdout}${c.stderr}`));
-
-  // (d) the control: a clean fixture must PASS and build, or (a)-(c) prove nothing.
-  const clean = fixtureRepo('clean', { 'README.md': '# a clean public tree\n', 'src/x.ts': 'export const x = 1;\n' });
-  const d = runMirror(clean, []);
-  check('(d) clean tree: exit 0', d.code === 0, `exit=${d.code}`);
-  check('(d) clean tree: gate PASS + fresh history built', /leak gate: PASS/.test(d.text) && fs.existsSync(path.join(d.tree, '.git')));
-  check('(d) clean tree: exactly one commit', execFileSync('git', ['-C', d.tree, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim() === '1');
-  check('(d) clean tree: no remote configured', execFileSync('git', ['-C', d.tree, 'remote'], { encoding: 'utf8' }).trim() === '');
+  const run = () => spawnSync(process.execPath, [path.join(ROOT, 'scripts/leak-gate.mjs'), imgTree], { encoding: 'utf8' });
+  const c = run();
+  check('image outside the public folders: exit 1', c.status === 1, `exit=${c.status}`);
+  check('image outside the public folders: named as an image leak', /non-allowlisted image/.test(`${c.stdout}${c.stderr}`));
+  // The control: the same picture in a public folder passes, or the refusal above proves nothing.
+  fs.mkdirSync(path.join(imgTree, 'docs/assets'));
+  fs.renameSync(path.join(imgTree, 'docs/bugs/assets/private.png'), path.join(imgTree, 'docs/assets/public.png'));
+  check('the same image in docs/assets: exit 0', run().status === 0);
 }
 
 // ---------------------------------------------------------------------------

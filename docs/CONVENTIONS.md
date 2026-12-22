@@ -865,9 +865,6 @@ Commit, then `git push`. `main` tracks `origin/main`, and a push is an ordinary
 fast-forward. Push `main` and ordinary feature branches, not `git push --all`, and
 run `npm run gate` and `npm run publish:check` first.
 
-`scripts/publish-public-mirror.sh` builds a copy without history. It is kept for the
-checks that use it; publishing does not need it.
-
 ## Relocated from the universal Working Agreement — 2026-08-10
 
 ### From WA §I "I. Orchestrate multi-item work; keep your own context lean"

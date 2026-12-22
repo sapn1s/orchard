@@ -3,11 +3,11 @@
  * verify-bug-080-mirror-images.mjs — §C proof for BUG-080.
  *
  * Two folded findings, both proven here:
- *   1. The public mirror must not ship private image assets. docs/bugs/assets/
+ *   1. A tree meant for the public must not ship private image assets. docs/bugs/assets/
  *      *.png are raw dashboard captures (private paths / usernames / session
  *      titles in the pixels); the text-only leak gate was blind to them.
  *   2. The leak gate ignored its path arg — `node leak-gate.mjs <tree>` scanned
- *      the SOURCE repo, not the built mirror tree it was handed.
+ *      the SOURCE repo, not the tree it was handed.
  *
  * Checks (no network, scratch dirs only):
  *   A. TREE mode: a non-allowlisted image under docs/bugs/assets → HARD FAIL,
@@ -16,9 +16,6 @@
  *      token in the tree are reported), NOT the repo at cwd.
  *   C. REPO mode unchanged: text tokens still caught with the same file:line
  *      format; images in the private repo are skipped (no new failures).
- *   D. End-to-end pipeline: publish-public-mirror.sh (default, no push) EXCLUDES
- *      docs/bugs/assets from the tarball, keeps allowlisted assets, and the tree
- *      passes the gate.
  *
  * The private-token literal is assembled from split halves so THIS file does
  * not trip claude-station's own leak gate.
@@ -32,7 +29,6 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GATE = path.join(ROOT, 'scripts', 'leak-gate.mjs');
-const PUBLISH = path.join(ROOT, 'scripts', 'publish-public-mirror.sh');
 const HOME_TOKEN = '/home/' + 'jd' + 'oe'; // matches the gate's "home path" class
 
 let pass = 0, fail = 0;
@@ -104,42 +100,6 @@ check('repo-mode image is SKIPPED (cap.png not flagged)', !r.out.includes('cap.p
   r.out.split('\n').find((l) => l.includes('cap.png')) ?? 'ok');
 check('summary tagged [REPO (git-tracked)]', /\[REPO \(git-tracked\)\]/.test(r.out),
   r.out.split('\n').find((l) => l.includes('LEAK GATE')) ?? '(no summary)');
-
-/* ---- D: end-to-end pipeline excludes private images, keeps the allowlist ---- */
-console.log('\n[D] publish-public-mirror.sh (default, no push) — excludes bug-assets, keeps allowlist');
-const outD = path.join(scratch, 'mirror-out');
-// Without the fictional names: the suites that plant them are in this tree.
-const { ORCHARD_EXTRA_PRIVATE_NAMES: _names, ...pipelineEnv } = process.env;
-const rp = spawnSync('bash', [PUBLISH, '--out', outD], { cwd: ROOT, env: pipelineEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-const pubOut = (rp.stdout ?? '') + (rp.stderr ?? '');
-const treeD = path.join(outD, 'tree');
-check('pipeline exit 0 (no leak, no network)', rp.status === 0, `exit ${rp.status}\n${pubOut.slice(-400)}`);
-const bugAssetsDir = path.join(treeD, 'docs', 'bugs', 'assets');
-const bugAssetImgs = fs.existsSync(bugAssetsDir)
-  ? fs.readdirSync(bugAssetsDir).filter((n) => /\.(png|jpe?g|gif|ico|webp|bmp|tiff?|svg)$/i.test(n))
-  : [];
-check('zero images under docs/bugs/assets in the tree', bugAssetImgs.length === 0,
-  bugAssetImgs.length ? `${bugAssetImgs.length} image(s) shipped: ${bugAssetImgs.slice(0, 3).join(', ')}` : '');
-const privateImgs = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n')
-  .filter((f) => /\.(png|jpe?g|gif|ico|webp|bmp|tiff?|svg)$/i.test(f) && !/^(public\/|docs\/assets\/)/.test(f)).length;
-check(`the excluded-image count is the number of tracked images off the allowlist (${privateImgs})`, pubOut.includes(`excluded ${privateImgs} private image`),
-  pubOut.split('\n').find((l) => l.includes('excluded')) ?? '(no exclusion line)');
-check('allowlisted docs/assets screenshots KEPT', fs.existsSync(path.join(treeD, 'docs', 'assets', 'screenshot-dashboard.png')),
-  'README screenshot missing from tree');
-check('allowlisted public/favicon.svg KEPT', fs.existsSync(path.join(treeD, 'public', 'favicon.svg')), 'favicon missing');
-check('leak gate PASS on the built tree', /leak gate: PASS/.test(pubOut),
-  pubOut.split('\n').find((l) => l.includes('leak gate')) ?? '(no gate line)');
-// confirm no stray non-allowlisted image remains anywhere in the shipped tree
-const strayImgs = [];
-(function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-  if (e.name === '.git') continue; const p = path.join(d, e.name);
-  if (e.isDirectory()) walk(p);
-  else if (/\.(png|jpe?g|gif|ico|webp|bmp|tiff?|svg)$/i.test(e.name)) {
-    const rel = path.relative(treeD, p).split(path.sep).join('/');
-    if (!/^(public\/|docs\/assets\/)/.test(rel)) strayImgs.push(rel);
-  }
-} })(treeD);
-check('zero non-allowlisted images anywhere in the tree', strayImgs.length === 0, strayImgs.slice(0, 5).join(', '));
 
 fs.rmSync(scratch, { recursive: true, force: true });
 console.log(`\nverify-bug-080: ${pass} PASS, ${fail} FAIL${fail ? ` — failed: ${failures.join('; ')}` : ''}`);

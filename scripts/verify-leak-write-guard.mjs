@@ -8,9 +8,9 @@
  * the source never carries a literal token and never trips the very gate it
  * exercises — the same self-immunity convention leak-gate uses.
  *
- * MUST-FAIL: the identical leaky write is run against the HEAD version of
- * board-tool.mjs (extracted to a temp file), and it MUST succeed there — proving
- * the guard is the thing that changed, not the fixture.
+ * Control: the identical leaky write is run against a copy of board-tool.mjs with
+ * only the refusal switched off, and it must succeed there, so the guard is what
+ * stops it and not something about the fixture.
  */
 import './lib/example-private-names.mjs';
 import fs from 'node:fs';
@@ -117,27 +117,25 @@ async function main() {
   const rc = await call('update', `--id=${target}`, `--current-need=Push from ${HOME}/projects/x`);
   ok('leaky --current-need refused', rc.ok === false && rc.refusal?.code === 'private-token-leak', JSON.stringify(rc.refusal ?? '').slice(0, 160));
 
-  section('8. MUST-FAIL: the SAME leaky file write SUCCEEDS on the HEAD board-tool');
-  // Extract HEAD's board-tool.mjs beside the real scripts/ so its relative imports
-  // resolve, import it, and run case-1's write. It must land (no guard existed).
-  const headSrc = spawnSync('git', ['show', 'HEAD:scripts/board-tool.mjs'], { cwd: REPO, encoding: 'utf8' });
-  ok('extracted HEAD board-tool.mjs', headSrc.status === 0 && headSrc.stdout.length > 1000);
-  const headFile = path.join(HERE, `.verify-head-board-tool-${process.pid}.mjs`);
-  let headOk = false;
+  section('8. control: without the guard, the same leaky write lands');
+  // A copy of board-tool.mjs beside the real one (so its relative imports resolve) whose guard
+  // finds the same leaks and then does not refuse. Case 1's write must go through it.
+  const src = fs.readFileSync(path.join(HERE, 'board-tool.mjs'), 'utf8');
+  const guard = /(async function assertNoLeak\([\s\S]*?\n  if \()hits\.length(\) \{)/;
+  ok('the guard is where this control expects it', guard.test(src));
+  const openFile = path.join(HERE, `.verify-unguarded-board-tool-${process.pid}.mjs`);
   try {
-    fs.writeFileSync(headFile, headSrc.stdout);
-    const headMod = await import(url.pathToFileURL(headFile).href);
+    fs.writeFileSync(openFile, src.replace(guard, '$1false$2'));
+    const unguarded = await import(url.pathToFileURL(openFile).href);
     const before8 = new Set(ticketFilesNow());
-    const r8 = await headMod.boardTool(['file', fileJson('head leaky write', `Read the real repo at ${HOME}/projects/x.`)], { root: ROOT });
+    const r8 = await unguarded.boardTool(['file', fileJson('unguarded leaky write', `Read the real repo at ${HOME}/projects/x.`)], { root: ROOT });
     const added8 = ticketFilesNow().filter((f) => !before8.has(f));
-    headOk = r8.ok === true && added8.length === 1;
-    ok('HEAD writes the leaky ticket WITHOUT complaint (guard is the change)', headOk, JSON.stringify(r8.refusal ?? `added=${added8.length}`).slice(0, 200));
+    ok('the leaky ticket is written', r8.ok === true && added8.length === 1, JSON.stringify(r8.refusal ?? `added=${added8.length}`).slice(0, 200));
     if (added8.length === 1) {
-      const leaked = fs.readFileSync(path.join(BOARD, added8[0]), 'utf8');
-      ok('the HEAD-written ticket actually contains the leak', leaked.includes(HOME));
+      ok('  …and contains the leak', fs.readFileSync(path.join(BOARD, added8[0]), 'utf8').includes(HOME));
     }
   } finally {
-    fs.rmSync(headFile, { force: true });
+    fs.rmSync(openFile, { force: true });
   }
 
   console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILURES'} — ${pass} passed, ${fail} failed`);

@@ -19,23 +19,18 @@
  *      profile's whole purpose. Enforcement here would be a half-build; round 2
  *      does not attempt it.
  *
- * Non-vacuity / must-FAIL: the visibility warning is ABSENT at HEAD and PRESENT
- * in the working tree, guarded on exactly `provider === 'openai'` and the
- * project's `orchestratorProfile.enabled`.
+ * The warning must be present in the bridge, guarded on exactly
+ * `provider === 'openai'` and the project's `orchestratorProfile.enabled`. The
+ * same check is run on the bridge with the warning taken out, and must reject it.
  *
  * Run: node scripts/verify-feat-096-codex-bypass.mjs
  */
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
 
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
 const rd = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
-const atHead = (p) => {
-  try { return execFileSync('git', ['show', `HEAD:${p}`], { cwd: ROOT, encoding: 'utf8' }); }
-  catch { return ''; }
-};
 
 let pass = 0, fail = 0;
 const fails = [];
@@ -48,7 +43,6 @@ function check(name, ok, observed) {
 const codex = rd('src/server/runtime/codex-runtime.ts');
 const claude = rd('src/server/runtime/claude-runtime.ts');
 const bridge = rd('src/server/agent-bridge.ts');
-const bridgeHead = atHead('src/server/agent-bridge.ts');
 
 console.log('\n─── the bypass is structural: CodexRuntime cannot enforce the profile ───');
 
@@ -72,13 +66,13 @@ console.log('\n─── the bypass is structural: CodexRuntime cannot enforce t
   check('Codex approval channel has NO read gate (reads bypass any deny)', !hasReadApproval, `hasReadApproval=${hasReadApproval}`);
 }
 
-console.log('\n─── round 2 makes the silent bypass VISIBLE (must-FAIL vs HEAD) ───');
+console.log('\n─── round 2 makes the silent bypass VISIBLE ───');
 
 const warnRe = /orchestrator profile NOT enforced[\s\S]*?OpenAI Codex/;
-// must-FAIL: the warning does not exist at HEAD.
-check('non-vacuity: the visibility warning is ABSENT at HEAD', !warnRe.test(bridgeHead));
-// present now.
-check('the visibility warning is PRESENT in the working tree', warnRe.test(bridge));
+check('the bridge carries the visibility warning', warnRe.test(bridge));
+// must-FAIL: without the line that says it, the check above rejects the bridge.
+const silent = bridge.split('\n').filter((l) => !l.includes('orchestrator profile NOT enforced')).join('\n');
+check('non-vacuity: a bridge without that line is rejected', silent.length < bridge.length && !warnRe.test(silent));
 // guarded on provider===openai AND the project profile flag, inside the openai branch.
 {
   const openaiBranch = bridge.slice(bridge.indexOf("if (provider === 'openai')"));

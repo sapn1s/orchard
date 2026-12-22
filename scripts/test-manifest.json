@@ -2536,7 +2536,6 @@
       "tier": "pure",
       "file": "scripts/verify-feat-096-codex-bypass.mjs",
       "why": "no server/browser/docker/network signal; reviewed/pinned pure",
-      "needsGit": true,
       "discovered": true
     },
     "verify:auto:feat-101-slide-panels": {

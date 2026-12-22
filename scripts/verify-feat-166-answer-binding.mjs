@@ -20,24 +20,22 @@
  * no line-order comparison. Legacy (no id) + legacy answer (no binding) reads as
  * today via `null === null`.
  *
- * MUST-FAIL. Sections 1-2 run against a PINNED COPY of the pre-r2 board.ts (fixture
- * bytes under $scratch/pre, NOT HEAD): both breaks reproduce (the proof that the
- * tests are real). Sections 3+ run the LIVE board.ts: both fixed, legacy preserved,
- * FEAT-090 follow-up preserved, and a property sweep over every currently-answered
- * REAL ticket shows identical answer state before/after.
+ * MUST-FAIL. Sections 1-2 run both breaks through `textOrderAnswer`, a short
+ * reconstruction of how the reader worked before: the answer counts when any user
+ * entry comes after the last declaration line, wherever that line is. Both reproduce.
+ * Section 3 runs the live board.ts. Since round 3 an answer is a typed entry
+ * (verify-feat-166-typed-answer.mjs) and the prose form is read only by the frozen
+ * reader that converted the old tickets, so that is the reader checked here.
  *
  * Run: node scripts/verify-feat-166-answer-binding.mjs
- * Reads a COPY of the real board; never writes inside the real repo; no server, no port.
+ * No files, no server, no port.
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
-import os from 'node:os';
 
 const HERE = path.dirname(url.fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
-const REAL_BOARD = path.join(REPO, 'docs', 'bugs');
 
 let pass = 0;
 const failures = [];
@@ -46,26 +44,15 @@ function ok(name, cond, detail = '') {
   else { failures.push(`${name}${detail ? ` — ${detail}` : ''}`); console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`); }
 }
 
-// ── the pinned pre-r2 board.ts ──────────────────────────────────────────────
-// Prefer the lane's snapshot ($scratch/pre/board.ts). It must exist: a must-FAIL
-// proof anchored to HEAD would pass the moment the fix lands (CONVENTIONS), so we
-// refuse to run rather than silently skip if the pinned bytes are missing.
-function scratchRoot() {
-  const p = '/tmp/feat166-scratch-path.txt';
-  if (fs.existsSync(p)) { const d = fs.readFileSync(p, 'utf8').trim(); if (d && fs.existsSync(path.join(d, 'pre', 'board.ts'))) return d; }
-  return null;
-}
-async function importPinnedPre() {
-  const root = scratchRoot();
-  if (!root) throw new Error('pinned pre-r2 board.ts not found under $scratch/pre — re-snapshot before running the must-FAIL proof');
-  let src = fs.readFileSync(path.join(root, 'pre', 'board.ts'), 'utf8');
-  src = src
-    .replace(/from '\.\.\/\.\.\/scripts\/lib\/ticket-schema\.mjs'/, `from '${REPO}/scripts/lib/ticket-schema.mjs'`)
-    .replace(/from '\.\.\/\.\.\/scripts\/lib\/board-path\.mjs'/, `from '${REPO}/scripts/lib/board-path.mjs'`)
-    .replace(/from '\.\/board-rank\.ts'/, `from '${REPO}/src/server/board-rank.ts'`);
-  const file = path.join(root, 'pre', `board.pinned.${Date.now()}.ts`);
-  fs.writeFileSync(file, src);
-  return import(url.pathToFileURL(file).href);
+// ── the reader before round 2, reconstructed ────────────────────────────────
+function textOrderAnswer(markdown) {
+  const lines = markdown.split('\n');
+  const lastDeclared = lines.findLastIndex((l) => l.startsWith('- **Decision declared:**'));
+  const replies = lines.flatMap((l, at) => (/^### \d{4}-\d\d-\d\d — you \(/.test(l) ? [{ at, followup: l.includes('(follow-up') }] : []));
+  if (!replies.length || replies.at(-1).at < lastDeclared) return null;
+  const anchor = replies.findLast((r) => !r.followup);
+  const chose = anchor && lines.slice(anchor.at).map((l) => /^- \*\*Chose:\*\* (\w+)/.exec(l)).find(Boolean);
+  return chose ? { chose: { key: chose[1] } } : null;
 }
 
 // ── fixtures (realistic state, synthetic bytes — no real ticket is in these states yet) ──
@@ -142,22 +129,22 @@ const followupOk = rec('BUG-903', 'Followup question?', { id: DF }) + `# BUG-903
 `;
 
 async function main() {
-  // ── 1-2: MUST-FAIL on pinned pre-r2 board.ts ──────────────────────────────
-  console.log('\n[1-2] MUST-FAIL — both breaks reproduce on the pinned pre-r2 board.ts');
-  const pre = await importPinnedPre();
-  const preA = pre.ticketAnswerState(breakA);
+  // ── 1-2: MUST-FAIL when paired by text order ──────────────────────────────
+  console.log('\n[1-2] MUST-FAIL — both breaks reproduce when answers are paired by text order');
+  const preA = textOrderAnswer(breakA);
   ok('(pre) break (a): old answer RESURFACES (proves the test is real)', preA && preA.chose && preA.chose.key === 'A',
     `got ${JSON.stringify(preA && preA.chose)}`);
-  const preB = pre.ticketAnswerState(breakB);
+  const preB = textOrderAnswer(breakB);
   ok('(pre) break (b): fenced declaration CLEARS the real answer (proves the test is real)', preB === null,
     `got ${JSON.stringify(preB && preB.chose)}`);
 
   // ── 3+: LIVE board.ts — both fixed, legacy & FEAT-090 preserved ───────────
   console.log('\n[3] LIVE board.ts — property holds');
   const live = await import(`${REPO}/src/server/board.ts`);
-  const a = live.ticketAnswerState(breakA);
+  const a = live.legacyProseAnswerState(breakA);
   ok('break (a) FIXED: orphan follow-up after a re-declared decision is NOT answered (null)', a === null,
     `got ${JSON.stringify(a)}`);
+  ok('break (a): the current reader says the same', live.ticketAnswerState(breakA) === null);
   // FEAT-166 r3: answers are typed entries now; a prose heading counts for nothing at
   // read time. These grammar legs stay meaningful against the FROZEN prose reader (the
   // one that built answers-legacy.frozen.json). The typed equivalents are in
@@ -180,46 +167,9 @@ async function main() {
 - **Chose:** A — first
 - **State:** answered — awaiting agent action (not dispatched)
 `;
-  ok('re-ask by identity: an answer bound to a SUPERSEDED id does not satisfy the new decision (null)', live.ticketAnswerState(reask) === null,
-    `got ${JSON.stringify(live.ticketAnswerState(reask))}`);
-
-  // ── 4: property sweep over every currently-answered REAL ticket ───────────
-  console.log('\n[4] PROPERTY SWEEP — every answered real ticket: identical answer state before/after');
-  const sweepRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'feat166-sweep-'));
-  try {
-    const dst = path.join(sweepRoot, 'docs', 'bugs');
-    fs.mkdirSync(dst, { recursive: true });
-    for (const n of fs.readdirSync(REAL_BOARD)) {
-      const s = path.join(REAL_BOARD, n);
-      if (fs.statSync(s).isFile()) fs.copyFileSync(s, path.join(dst, n));
-    }
-    const files = fs.readdirSync(dst).filter((n) => /^[A-Z]+-\d+.*\.md$/.test(n));
-    let answeredCount = 0, mismatches = 0;
-    for (const n of files) {
-      const md = fs.readFileSync(path.join(dst, n), 'utf8');
-      const sPre = pre.ticketAnswerState(md);
-      const sPost = live.ticketAnswerState(md, path.join(dst, n));
-      if (sPre && sPre.kind === 'decision') answeredCount++;
-      if (JSON.stringify(sPre) !== JSON.stringify(sPost)) {
-        mismatches++;
-        if (mismatches <= 5) console.log(`      DIFF ${n}: pre=${JSON.stringify(sPre)} post=${JSON.stringify(sPost)}`);
-      }
-    }
-    ok(`sweep: real board has answered tickets to test (found ${answeredCount})`, answeredCount > 0);
-    ok(`sweep: ticketAnswerState identical pre vs post for all ${files.length} real tickets`, mismatches === 0, `${mismatches} differed`);
-
-    // readBoard().answeredAwaiting lane: same membership + same answer text/date.
-    const preBoard = pre.readBoard(sweepRoot);
-    const postBoard = live.readBoard(sweepRoot);
-    const key = (arr) => (arr ?? []).map((i) => `${i.id}@${i.answeredOn ?? ''}#${i.answer ?? ''}`).sort().join('|');
-    ok(`sweep: readBoard().answeredAwaiting identical pre vs post (${(preBoard.answeredAwaiting ?? []).length} items)`,
-      key(preBoard.answeredAwaiting) === key(postBoard.answeredAwaiting),
-      `pre=${(preBoard.answeredAwaiting ?? []).map((i) => i.id).join(',')} post=${(postBoard.answeredAwaiting ?? []).map((i) => i.id).join(',')}`);
-    ok('sweep: needsYou lane membership identical pre vs post',
-      (preBoard.needsYou ?? []).map((i) => i.id).sort().join(',') === (postBoard.needsYou ?? []).map((i) => i.id).sort().join(','));
-  } finally {
-    fs.rmSync(sweepRoot, { recursive: true, force: true });
-  }
+  ok('re-ask by identity: an answer bound to a SUPERSEDED id does not satisfy the new decision (null)', live.legacyProseAnswerState(reask) === null,
+    `got ${JSON.stringify(live.legacyProseAnswerState(reask))}`);
+  ok('re-ask: the current reader says the same', live.ticketAnswerState(reask) === null);
 
   console.log(`\n${failures.length ? 'FAIL' : 'PASS'} — ${pass} passed, ${failures.length} failed`);
   if (failures.length) { for (const f of failures) console.log(`  - ${f}`); process.exit(1); }

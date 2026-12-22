@@ -17,7 +17,7 @@ just claude-station.
 | `scripts/arch-watch.mjs` | Clusters the project's tickets by declared subsystem; flags clusters over the recurrence threshold; writes findings for the rail | Copied into every onboarded project by `onboard.mjs`; run as `npm run arch:watch` |
 | The consolidation loop | Runs an arch-watch pass on the local board on every pass (server boot + after every WA capture) | claude-station's `scripts/wa-consolidate.mjs` |
 | The Needs-You rail | Renders un-dismissed findings as read-only attention rows with a Dismiss affordance | The project's own dashboard rail |
-| `docs/bugs/TEMPLATE-ARCH.md` | The `ARCH-###` ticket: where a redesign DECISION lives once a human makes one | The project's board |
+| `docs/TEMPLATE-ARCH.md` | The `ARCH-###` ticket: where a redesign DECISION lives once a human makes one | The project's board |
 | `TEMPLATE.md`'s closing question | "Symptom of a deeper design flaw? (no / yes → ARCH-### filed)" — answered when a ticket is closed | Every ticket |
 
 There is no fourth schedule and no daemon: the rule travels in the shared

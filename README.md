@@ -180,8 +180,9 @@ the sessions Orchard launches.
 ## Status
 
 A personal project developed in the open, built for one person on one machine, and changing quickly.
-Interfaces change without deprecation periods, and `docs/bugs/` is the record of what works and what
-does not. Out of scope by design: authentication, multiple users, a file manager, a preview proxy,
+Interfaces change without deprecation periods. Orchard's own tickets are not published, so an id such
+as `BUG-123` in the code points at a note you cannot open; the comment beside it says what it was
+about. Out of scope by design: authentication, multiple users, a file manager, a preview proxy,
 and API-key authentication.
 
 Issues are welcome; pull requests are discussed in an issue first — see

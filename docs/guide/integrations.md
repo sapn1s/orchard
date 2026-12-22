@@ -6,8 +6,6 @@ sources:
   - scripts/verify-browser.mjs
   - scripts/verify-bug-151-playwright-first.mjs
   - docs/CONVENTIONS.md
-  - docs/bugs/FEAT-025-serena-lsp-mcp-tier.md
-  - .mcp.json
   - docs/prompts/ROUTING.md
   - src/server/runtime/claude-runtime.ts
   - src/server/runtime/codex-runtime.ts
@@ -109,8 +107,7 @@ per the per-project toggle, default-ON for this repo).
   `ast-grep` complements both — symbols vs syntactic shapes.)
 
 Sources: `docs/CONVENTIONS.md` (the "prefer symbol/LSP tools"
-note), FEAT-025 (`docs/bugs/FEAT-025-serena-lsp-mcp-tier.md`), and
-the `serena` entry in `.mcp.json`.
+note) and, on a machine that has one, the `serena` entry in `.mcp.json`.
 
 ## Providers: the mixed Claude + GPT fleet
 

@@ -75,8 +75,7 @@ commands and file changes). But some Orchard features honestly don't apply:
   in the description, not a tree UI. Agents always SETTLE (BUG-030 invariant): explicit
   terminals when the wire provides them, the turn boundary otherwise; an interrupted
   agent settles as killed/cut. Live-verified 2026-08-06 (real subscription, real
-  dashboard): a spawned subagent rendered as a running agent row and settled completed
-  (`docs/bugs/assets/FEAT-037-subagents-live-*.png`). **Token-multiplication caveat:**
+  dashboard): a spawned subagent rendered as a running agent row and settled completed. **Token-multiplication caveat:**
   every subagent is its own thread burning your same subscription window — spawning N
   agents multiplies token consumption roughly N-fold, and Orchard can only show tokens,
   not dollars, so use delegation-heavy prompts deliberately.

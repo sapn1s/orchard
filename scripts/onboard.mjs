@@ -266,11 +266,11 @@ What should happen instead.
 `;
 
 // FEAT-056: the ARCH ticket template ships as the single source of truth in
-// this repo's docs/bugs/ and is copied verbatim into onboarded projects. Read
+// this repo's docs/ and is copied verbatim into onboarded projects. Read
 // lazily + tolerantly: a missing source must not make `onboard` unusable.
 function bugsTemplateArch() {
   try {
-    return fs.readFileSync(path.join(repoRoot, 'docs', 'bugs', 'TEMPLATE-ARCH.md'), 'utf8');
+    return fs.readFileSync(path.join(repoRoot, 'docs', 'TEMPLATE-ARCH.md'), 'utf8');
   } catch {
     return null;
   }

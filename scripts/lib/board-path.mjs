@@ -177,6 +177,19 @@ export function resolveBoardDir(hostPath) {
 }
 
 /**
+ * The board for a checkout that may be a linked git worktree. A board kept out of git
+ * exists only in the main checkout, so a worktree without one uses the main checkout's.
+ */
+export function checkoutBoardDir(top) {
+  const own = resolveBoardDir(top);
+  if (isDir(own)) return own;
+  const link = readTargetFile(path.join(path.resolve(top), '.git')); // a folder in the main checkout
+  const m = link.ok && /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/.exec(link.data);
+  const main = m && resolveBoardDir(path.resolve(top, m[1]));
+  return main && isDir(main) ? main : own;
+}
+
+/**
  * Which board layout a project is on — the classification the resolvers above
  * act on, exposed so a reader/onboard can report or branch on it:
  *   'declared' — config.json names a board.

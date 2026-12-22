@@ -32,9 +32,7 @@
     "integrations.md": {
       "blessedAt": "2026-12-14",
       "sources": {
-        ".mcp.json": "beb81dec9253dfe23badb87facfde11fe4253452",
         "docs/CONVENTIONS.md": "d24798dafeb09a27254aeb71de40614f5616293f",
-        "docs/bugs/FEAT-025-serena-lsp-mcp-tier.md": "db764482bbdf73878aa969f572d26fe574b7921e",
         "docs/prompts/ROUTING.md": "280dd4a9aa889827492e828cdaac22af0b4f9b67",
         "scripts/verify-browser.mjs": "3e96bb15140617291202694d7fb382d6d9b261b6",
         "scripts/verify-bug-151-playwright-first.mjs": "327047160ac3733300f4f50122ebbcc0466028d1",

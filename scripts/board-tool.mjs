@@ -1900,14 +1900,22 @@ async function verbCommit(root, flags) {
     }
   }
 
-  const status = git(root, ['status', '--porcelain', '--', dir]);
+  // Every git call runs in the board's own folder: the log may be a repository of its own.
+  const top = git(dir, ['rev-parse', '--show-toplevel']);
+  if (top.status !== 0) throw new Refusal('git-failed', `commit: ${rel(root, dir)} is in no git repository — ${top.stderr}`);
+  if (git(dir, ['check-ignore', '-q', '--', 'INDEX.md']).status === 0) {
+    throw new Refusal('board-not-in-git', `commit: git ignores ${rel(root, dir)} here, so the tickets are saved on disk and there is nothing to commit`, [
+      'To keep their history, make that folder a private git repository of its own.',
+    ]);
+  }
+  const status = git(dir, ['status', '--porcelain', '--', '.']);
   if (status.status !== 0) throw new Refusal('git-failed', `commit: git status failed — ${status.stderr}`);
   const dirty = new Set(
     status.stdout.split('\n').filter((l) => l.length > 3)
       // `XY <path>` — the path starts at column 3. A rename reads `R  old -> new`;
       // only the destination is a path this tool could have written.
       .map((l) => l.slice(3).replace(/^.* -> /, '').trim().replace(/^"|"$/g, ''))
-      .map((p) => path.resolve(root, p)),
+      .map((p) => path.resolve(top.stdout.trim(), p)),
   );
   const staged = wanted.filter((p) => dirty.has(path.resolve(p))).map((p) => rel(root, p));
   const leftBehind = [...dirty].filter((p) => !wanted.some((w) => path.resolve(w) === p)).map((p) => rel(root, p));
@@ -1921,6 +1929,11 @@ async function verbCommit(root, flags) {
   // when a finished lane's work is gone from the live tree.
   warnIfLaneWorkLost({ top: root });
 
+  // The gate reads this project's repository, so a log in a repository of its own is scanned here.
+  if (git(root, ['rev-parse', '--show-toplevel']).stdout.trim() !== top.stdout.trim()) {
+    await assertNoLeak(staged.map((p) => path.resolve(root, p)).filter((p) => fs.existsSync(p)).map((p) => ({ label: rel(root, p), text: fs.readFileSync(p, 'utf8') })), 'commit');
+  }
+
   // 3. The gate. Exit status, read directly.
   const gate = runGate(root);
   if (!gate.ok) {
@@ -1932,15 +1945,15 @@ async function verbCommit(root, flags) {
   //    ("did not match any file(s) known to git"), so the add is what makes a new
   //    ticket committable at all. It names every path individually, so a
   //    concurrent lane's dirty files cannot ride along.
-  const add = git(root, ['add', '--', ...staged]);
+  const add = git(dir, ['add', '--', ...staged.map((p) => path.resolve(root, p))]);
   if (add.status !== 0) throw new Refusal('git-failed', `commit: git add exited ${add.status}`, [add.stderr]);
   // `--only` with the same explicit list: whatever else happens to be in the
   // index is left in it, not committed.
-  const c = git(root, ['commit', '--only', '-m', message, '--', ...staged]);
+  const c = git(dir, ['commit', '--only', '-m', message, '--', ...staged.map((p) => path.resolve(root, p))]);
   if (c.status !== 0) {
     throw new Refusal('git-failed', `commit: git commit exited ${c.status}`, [c.stdout.trim(), c.stderr].filter(Boolean));
   }
-  const sha = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
+  const sha = git(dir, ['rev-parse', '--short', 'HEAD']).stdout.trim();
 
   return {
     verb: 'commit', commit: sha, message, staged,

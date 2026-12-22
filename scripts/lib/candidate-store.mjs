@@ -67,6 +67,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // Long-lived/expensive scratch never goes in the boot-wiped /tmp (CONVENTIONS, scratch.mjs).
 import { mkdtempScratch } from './scratch.mjs';
 import { readTicketFlow } from './ticket-flow.mjs';
+import { checkoutBoardDir } from './board-path.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -85,7 +86,7 @@ const fail = (code, msg, detail) => { throw new CandidateError(code, msg, detail
 function refuseIfBranchFlow(top, id, verb) {
   if (!id) return;
   let flow = null;
-  try { flow = readTicketFlow(path.join(top, 'docs', 'bugs'), id); } catch { flow = null; }
+  try { flow = readTicketFlow(checkoutBoardDir(top), id); } catch { flow = null; }
   if (flow === 'branch') {
     fail('branch-flow', `${id} is a branch-flow ticket — ${verb} is a legacy-flow operation and does not apply; verify and land it on its ticket branch (independent-verify --ticket ${id}; ticket-branch.mjs land --id ${id})`);
   }

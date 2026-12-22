@@ -103,6 +103,7 @@ import { snapshotWorkingTree } from './lib/tree-snapshot.mjs';
 import { materializeCandidate, CandidateError, freezeMixed, cleanCandidateUsable } from './lib/candidate-store.mjs';
 import { warnIfLaneWorkLost } from './lib/lane-snapshot.mjs';
 import { readTicketFlow } from './lib/ticket-flow.mjs';
+import { checkoutBoardDir } from './lib/board-path.mjs';
 import { eventsPath, recordVerifyOverlap } from './lib/ticket-branch-metrics.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1991,7 +1992,7 @@ async function main() {
   // --requirement text is demoted to context. Nothing about the verdict rule changes.
   let contract = null;
   if (opts.ticket) {
-    const rc = CC.readContract(path.join(repo, 'docs', 'bugs'), String(opts.ticket).toUpperCase());
+    const rc = CC.readContract(checkoutBoardDir(repo), String(opts.ticket).toUpperCase());
     if (rc.problems.length) console.error(`  contract   ${opts.ticket}: the contract file is invalid (${rc.problems.join('; ')}) — verifying WITHOUT it`);
     contract = rc.contract;
   }
@@ -2017,7 +2018,7 @@ async function main() {
   // Read it FIRST, and refuse an explicit cross-flow request before the branch
   // detection below can die for the wrong reason (e.g. "--branch: ref missing").
   let ticketFlow = null;
-  if (opts.ticket) { try { ticketFlow = readTicketFlow(path.join(repo, 'docs', 'bugs'), opts.ticket); } catch { ticketFlow = null; } }
+  if (opts.ticket) { try { ticketFlow = readTicketFlow(checkoutBoardDir(repo), opts.ticket); } catch { ticketFlow = null; } }
   if (opts.ticket && ticketFlow === 'legacy' && (opts.branch || opts.branchTip)) {
     die(`--ticket ${opts.ticket} is a LEGACY-flow ticket — it is never verified in branch mode; drop --branch/--branch-tip (it uses the clean candidate or a mixed-state freeze)`);
   }

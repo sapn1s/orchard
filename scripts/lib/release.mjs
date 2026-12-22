@@ -41,7 +41,7 @@ import { grantCoversTarget, repoIdentityOf, sameRepository } from './repo-identi
 import { mkdtempScratch } from './scratch.mjs';
 import { checkPrePushHook } from './pre-push-hook.mjs';
 import { readTicketFlow } from './ticket-flow.mjs';
-import { resolveBoardDir } from './board-path.mjs';
+import { checkoutBoardDir } from './board-path.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const RELEASE_TRAILER = 'Orchard-Release';
@@ -171,7 +171,7 @@ export async function planRelease({ repo, policy = null, now = Date.now() }) {
   const pol = policy ?? normalizeGitWrite(null);
   CS.reconcileCommitted(repo);
   const info = CS.repoInfo(repo);
-  const boardDir = resolveBoardDir(info.top) || path.join(info.top, 'docs', 'bugs');
+  const boardDir = checkoutBoardDir(info.top);
   const rows = [];
   for (const st of CS.allTicketStates(info.store)) {
     if (!st.open) continue;

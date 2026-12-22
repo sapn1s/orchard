@@ -105,15 +105,16 @@ function verificationLines(t) {
  * (never a second guess) and decoded into words an orchestrator can act on.
  */
 function worktreeState(dir, file) {
-  const rel = path.relative(process.cwd(), path.join(dir, file));
   let line;
   try {
-    line = execFileSync('git', ['status', '--porcelain', '--', rel], { encoding: 'utf8' });
+    // From the board's own folder: the ticket log may be ignored here, or be its own repository.
+    line = execFileSync('git', ['status', '--porcelain', '--ignored', '--', file], { cwd: dir, encoding: 'utf8' });
   } catch (err) {
     return { code: null, label: `unknown (git status failed: ${err?.message ?? err})`, dirty: null };
   }
   if (!line.trim()) return { code: '', label: 'clean (committed, no pending changes)', dirty: false };
   const code = line.slice(0, 2);
+  if (code === '!!') return { code, label: 'local file (this ticket log is not kept in git)', dirty: false };
   const x = code[0]; // staged
   const y = code[1]; // unstaged/worktree
   const parts = [];
@@ -299,7 +300,7 @@ function buildBoardSummary(dir) {
   }
   // Working-tree dirtiness across the board, from git in one call.
   try {
-    const out = execFileSync('git', ['status', '--porcelain', '--', dir], { encoding: 'utf8' });
+    const out = execFileSync('git', ['status', '--porcelain', '--', '.'], { cwd: dir, encoding: 'utf8' });
     dirty = out.split('\n').filter((l) => /-\d+-.*\.md$/.test(l)).length;
   } catch { dirty = null; }
 

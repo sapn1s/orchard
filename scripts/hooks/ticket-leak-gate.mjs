@@ -185,19 +185,33 @@ async function main() {
   //    regardless of which tool wrote it. `--porcelain` parsing mirrors
   //    board-tool.mjs's proven commit-path parser (path starts at column 3; a
   //    rename reads `R  old -> new`, and only the destination is a written path).
-  const st = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all', '--', boardDir], { encoding: 'utf8' });
-  if (st.status !== 0) {
+  //    Run in the board's own folder, because the log may be a repository of its own.
+  const inBoard = (...a) => spawnSync('git', ['-C', boardDir, ...a], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  const st = inBoard('status', '--porcelain', '--untracked-files=all', '--', '.');
+  const boardTop = inBoard('rev-parse', '--show-toplevel');
+  // A log that git ignores never shows up in `git status`. "Changed" then means
+  // "written in the last two days".
+  const ignored = inBoard('ls-files', '--others', '--ignored', '--exclude-standard', '--full-name', '--', '.');
+  if (st.status !== 0 || boardTop.status !== 0 || ignored.status !== 0) {
     return refuse('ticket-leak-gate: `git status` over the board dir failed, so changed tickets could not be enumerated; refusing to end the turn unscanned. (' + String(st.stderr || '').trim().slice(0, 160) + ')');
   }
   const rels = st.stdout.split('\n')
     .filter((l) => l.length > 3)
     .map((l) => l.slice(3).replace(/^.* -> /, '').trim().replace(/^"|"$/g, ''))
     .filter((p) => p.endsWith('.md'));
+  const base = boardTop.stdout.trim();
+  const since = Date.now() - 48 * 3600_000;
+  for (const p of ignored.stdout.split('\n')) {
+    const f = p.replace(/^"|"$/g, '');
+    // Scratch notes and hidden working folders are not tickets.
+    if (!f.endsWith('.md') || f.split('/').some((part) => /^(?:\.|_scratch-)/.test(part))) continue;
+    try { if (fs.statSync(path.resolve(base, f)).mtimeMs >= since) rels.push(f); } catch { /* gone */ }
+  }
 
-  const boardAbs = path.resolve(boardDir);
+  const boardAbs = fs.realpathSync(boardDir);
   const hits = [];
   for (const relPath of rels) {
-    const abs = path.resolve(root, relPath);
+    const abs = path.resolve(base, relPath);
     // Stay inside the board dir; a file outside it is not this guard's business.
     if (abs !== boardAbs && !abs.startsWith(boardAbs + path.sep)) continue;
     let content;

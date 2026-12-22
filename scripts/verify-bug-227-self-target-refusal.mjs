@@ -83,11 +83,11 @@ function makeOwnRepoCopy(prefix) {
   cp('public');         // public/lib/*.js (hook deps copied into targets)
   cp('package.json');   // the 5 repointable script VALUES
   cp('.claude');        // settings.json Stop hook
-  // onboard reads docs/bugs/TEMPLATE-ARCH.md for the arch template scaffold.
-  const archTpl = path.join(repoRoot, 'docs', 'bugs', 'TEMPLATE-ARCH.md');
+  // onboard reads docs/TEMPLATE-ARCH.md for the arch template scaffold.
+  const archTpl = path.join(repoRoot, 'docs', 'TEMPLATE-ARCH.md');
   if (fs.existsSync(archTpl)) {
     fs.mkdirSync(path.join(dst, 'docs', 'bugs'), { recursive: true });
-    fs.copyFileSync(archTpl, path.join(dst, 'docs', 'bugs', 'TEMPLATE-ARCH.md'));
+    fs.copyFileSync(archTpl, path.join(dst, 'docs', 'TEMPLATE-ARCH.md'));
   }
   return dst;
 }

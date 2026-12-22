@@ -1,99 +1,45 @@
 node_modules/
 data/
 *.log
+*.tmp
 .attic/
 scratch/
-*.tmp
-
-# Lane scratch at the repo root (IV requirements/verdicts, screenshots, patch files) — the
-# preferred scratch home is docs/CONVENTIONS.md's scratch root (scripts/lib/scratch.mjs).
 /tmp/
-
-# Serena MCP (machine-local: abs path + cache) — see FEAT-025
-.serena/
-.mcp.json
 test-results/
 
-# Local working files
-.station-hands-off
+# The ticket log. It stays on the maintainer's machine; the format is described in
+# docs/TICKET-WRITING.md, and `onboard` creates an empty board in a new project.
+docs/bugs/
 
-# machine-local root CLAUDE.md: a bare-session pointer to the WA that embeds this
-# checkout's ABSOLUTE home path — never publish (leak-gate catches it). Same class
-# as .serena/.mcp.json above; a scrubbed public copy, if ever wanted, would live
-# elsewhere. (FEAT-090: untracked + home-path leak blocked every commit.)
+# Machine-local configuration
 /CLAUDE.md
+.mcp.json
+.serena/
+/.playwright-mcp/
+.station-hands-off
+/docs/prompts/*.local.md
 
-# Claude Code local session state (settings.json, session state, leftover worktrees):
-# never publish. EXCEPTION: the committed, leak-free `worker` agent definition, which an
-# outsider needs because Orchard's dispatches/docs name the `worker` agent type (FEAT-172).
-# git will not descend into a fully-ignored directory, so exposing one child requires a
-# REPLACE — ignore `.claude/*`, re-include the agents dir, re-ignore its contents, then
-# re-include worker.md — not a bare negation added under `.claude/`.
+# Claude Code state, except the agents and commands that ship with Orchard. Git does not
+# look inside an ignored folder, so each level is re-included before its contents.
 .claude/*
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/worker.md
-# FEAT-223 — the commit agent + its `/commit` entry ship with the repo so every session
-# gets the one vetted commit path (same REPLACE shape as worker.md above).
 !.claude/agents/commit.md
 !.claude/commands/
 .claude/commands/*
 !.claude/commands/commit.md
 
-# Operator-local overlay: per-operator capacity/environment facts injected at launch
-# (src/server/templates.ts operatorLocalSection, FEAT-172). NEVER published — it holds the
-# facts the public ROUTING.md / Working Agreement deliberately omit. The committed
-# `OPERATOR.local.md.example` (ends in `.example`, not matched here) documents the shape.
-/docs/prompts/*.local.md
-
-# Local working files
-docs/bugs/assets/
-
-# Local working files
-scripts/experiments/corpus/
-
-# arch-watch.mjs LOCAL state (findings.json + acks.json): machine-local, derived
-# and regenerable from the board itself, and churny (rewritten on every watch
-# run) — never committed. This was previously ignored ONLY by a nested
-# `docs/bugs/.arch/.gitignore` containing `*`, which worked but was invisible to
-# anyone auditing this file; hoisted here so the repo's ignore surface is
-# readable in one place. See FEAT-104.
-docs/bugs/.arch/
-
-# migrate-tickets.mjs STAGING dir (`--out`, default docs/bugs/.migrated): the
-# staged rewrite, per-ticket attempt JSON, and the stderr/violation dumps of a
-# FAILED dispatch — the last of which quote raw dispatch logs carrying home
-# paths, so an untracked staging run made `npm run gate` fail for every lane in
-# the tree. Nothing here is ever committed; the migrated ticket lands in
-# docs/bugs/ and its pre-migration text in docs/bugs/archive/.
-docs/bugs/.migrated/
-
-# Local working files
-scripts/scratch-*.mjs
-# Local working files
-!scripts/scratch-report.mjs
-docs/bugs/_scratch-*.md
-docs/bugs/.scratch-*.md
-
-# Local working files
-/.playwright-mcp/
-
-# Local working files
-/*.png
-
-
-# Local working files
+# Working notes and data taken from real sessions
 docs/evals/
-
-# Drain 2026-11-29: a lane's right-rail survey note quotes the user verbatim and
-# embeds absolute home paths and live board counts of the operator's own projects
-# — never publish. Ignored by exact name: the other docs/analysis/ notes are tracked.
 docs/analysis/right-rail-calm-survey.md
+scripts/experiments/corpus/
+scripts/scratch-*.mjs
+!scripts/scratch-report.mjs
+/*.py
 
-# Generated capture artifacts: the screenshot scripts
-# (scripts/capture-{guide,readme}-screenshots.mjs) write these manifests next to
-# the committed PNGs to record what was captured. They are derived build output,
-# not source — ignore them so a retake never stages them. See docs/bugs BUG row
-# for the "inherited" tag / manifest cleanup.
+# Screenshots dropped at the top level (the published ones are in docs/assets/), and the
+# manifests the capture scripts write
+/*.png
 docs/assets/readme-capture-manifest.json
 docs/assets/guide/capture-manifest.json

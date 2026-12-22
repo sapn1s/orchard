@@ -4,9 +4,8 @@
  *   NEEDS           a suite that reads something only a working Orchard machine has. The
  *                   runner probes for it and reports the suite as SKIPPED, with the reason,
  *                   when it is missing. Where it is present the suite runs as usual.
- *   KNOWN_FAILURES  a suite that runs anywhere and fails today, with what is wrong. The
- *                   runner still runs it and reports it on its own line, so it is neither
- *                   hidden nor counted as a pass, and says so when it starts to pass.
+ *   SAMPLES         a suite that needs a used machine but not a particular one. Where there is no
+ *                   real data it runs on made-up data (sample-data.mjs), and the summary says so.
  *   ALONE           a suite that measures how long something takes. It runs after the others,
  *                   with nothing beside it.
  *
@@ -18,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findNeighborProject } from './neighbor-project.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOME = os.homedir();
@@ -37,19 +37,16 @@ function twoFileSystems() {
 
 export const NEEDS = {
   'ticket-log': {
-    why: "reads Orchard's own tickets, which are not part of this repository",
+    why: "checks Orchard's own tickets, or a particular one of them; they are not part of this repository",
     present: () => has(path.join(ROOT, 'docs', 'bugs', 'INDEX.md')),
     suites: [
-      'verify:arch-watch', 'verify:auto:arch-006-boundary-normalise', 'verify:auto:bug-257-answer-note-travels',
-      'verify:auto:bug-259-decide-gate-own', 'verify:auto:bug-263-withdraw', 'verify:auto:feat-106-board-path',
-      'verify:auto:feat-106-readers', 'verify:auto:feat-110-authoring-guard', 'verify:auto:feat-166-board-tool-decide',
-      'verify:auto:feat-166-typed-answer', 'verify:auto:leak-write-guard', 'verify:board-answered-decision',
-      'verify:board-rank', 'verify:board-tool', 'verify:bug-040-boot-isolation', 'verify:bug-119', 'verify:bug-123',
-      'verify:bug-125', 'verify:bug-128', 'verify:bug-225', 'verify:cost-collect', 'verify:decision-shape',
-      'verify:diff-size', 'verify:feat-088', 'verify:feat-090', 'verify:feat-094', 'verify:feat-097', 'verify:feat-149',
-      'verify:feat-150', 'verify:feat-181', 'verify:feat-208', 'verify:feat-215', 'verify:independent-verification',
-      'verify:migrate-tickets', 'verify:mixed-state-verify', 'verify:provenance', 'verify:reachability',
-      'verify:ticket-schema', 'verify:ticket-writing', 'verify:triage', 'verify:unmappable-status',
+      'verify:arch-watch', 'verify:auto:bug-257-answer-note-travels', 'verify:auto:bug-259-decide-gate-own',
+      'verify:auto:bug-263-withdraw', 'verify:auto:feat-166-board-tool-decide',
+      'verify:board-answered-decision', 'verify:board-tool', 'verify:bug-040-boot-isolation', 'verify:bug-119',
+      'verify:bug-123', 'verify:bug-125', 'verify:bug-128', 'verify:bug-225', 'verify:cost-collect',
+      'verify:feat-088', 'verify:feat-090', 'verify:feat-094', 'verify:feat-097', 'verify:feat-181',
+      'verify:independent-verification', 'verify:migrate-tickets', 'verify:provenance', 'verify:reachability',
+      'verify:ticket-schema', 'verify:ticket-writing', 'verify:unmappable-status',
     ],
   },
   'ticket-history': {
@@ -57,18 +54,17 @@ export const NEEDS = {
     present: () => ok('git', 'cat-file', '-e', 'f109aa8^{commit}'),
     suites: ['verify:bug-127'],
   },
+  'old-sources': {
+    why: 'compares with two old versions of src/server/board.ts that are not in this repository',
+    present: () => Boolean(process.env.FEAT166_PINS) || has(path.join(STATE, 'claude-station', 'scratch', 'feat166-r3', 'pins')),
+    suites: ['verify:auto:feat-166-typed-answer'],
+  },
   'session-store': {
-    why: 'reads real Claude Code sessions recorded on this machine (~/.claude/projects)',
+    why: 'measures real Claude Code sessions recorded on this machine (~/.claude/projects)',
     present: () => hasEntries(path.join(HOME, '.claude', 'projects')),
     suites: [
-      'verify:auto:bug-106-crossproject-strip', 'verify:auto:bug-175', 'verify:auto:bug-193-list-fold',
-      'verify:auto:bug-194-palette-project-select', 'verify:auto:feat-070-seat-ranking',
-      'verify:auto:feat-070-user-brief-window', 'verify:auto:feat-189', 'verify:auto:session-recency',
-      'verify:auto:session-reorder-usermsg', 'verify:bug-079-session-switch-state', 'verify:bug-083-project-switch-state',
-      'verify:bug-085-sidebar-cap', 'verify:bug-086-pin-style', 'verify:bug-087-stale-transcript', 'verify:bug-138',
-      'verify:bug-138-ui', 'verify:cost-collect', 'verify:feat-070-sidebar', 'verify:feat-071-project-dir',
-      'verify:feat-073-new-session-row', 'verify:feat-074-add-project-surface', 'verify:feat-176-accounting',
-      'verify:resume-refusal', 'verify:round-ceiling', 'verify:session-provenance-fold',
+      'verify:auto:bug-175', 'verify:auto:feat-189', 'verify:bug-138', 'verify:bug-138-ui', 'verify:cost-collect',
+      'verify:feat-176-accounting', 'verify:round-ceiling',
     ],
   },
   'station-data': {
@@ -109,7 +105,7 @@ export const NEEDS = {
   'claude-cli': {
     why: 'runs the real `claude` command, signed in',
     present: () => ok('claude', '--version'),
-    suites: ['verify:feat-062-loop'],
+    suites: ['verify:feat-062-loop', 'verify:triage'],
   },
   'codex-cli': {
     why: 'runs the real `codex` command, signed in',
@@ -138,26 +134,37 @@ export const NEEDS = {
   },
 };
 
-export const KNOWN_FAILURES = {
-  'verify:auto:bug-099-attach-wa-coherent': 'expects two working-agreement templates; a new project now gets one (v4)',
-  'verify:bug-144': 'expects two working-agreement templates; a new project now gets one (v4)',
-  'verify:auto:bug-146-conventions-inject': 'docs/CONVENTIONS.md is about 1,000 characters over the limit for what a session is given, so its end is cut off',
-  'verify:auto:bug-186-diff-strip': 'expects a repository that commits a reserved run-recorder path to be refused; it is accepted',
-  'verify:auto:bug-227-self-target-refusal': 'its reconstruction of the old onboard no longer changes the settings file it checks',
-  'verify:auto:bug-236-code-value-precision': 'expects a credential-shaped word on a code line to be reported; the check now recognises code',
-  'verify:auto:bug-242-restart-secret-rebake': 'expects a refusal after a restart to name the stale secret; it gives another reason',
-  'verify:auto:feat-096-codex-bypass': 'expects the last commit not to have the warning it tests, which it has had for a while',
-  'verify:auto:feat-106-cleanup-safety': 'one file read in onboard.mjs does not go through the guarded reader',
-  'verify:auto:feat-166-answer-binding': 'compares with a saved copy of an old source file that was never committed',
-  'verify:auto:gitview-async-token': 'two awaits in git-view.js are not covered by the stale-response rule it checks',
-  'verify:bug-080-mirror-images': 'the copy that publish-public-mirror.sh builds fails the leak check on two licence contacts, because that mode does not read .leakgate-allow',
-  'verify:bug-092-sandbox-recorder': 'expects the run recorder to keep its files inside the workspace; they moved to the temporary folder',
-  'verify:bug-118': 'expects a session to get PATH unchanged; the git guard is now put in front of it',
-  'verify:feat-083-adversarial': 'expects a digest block to count only as the first thing in a reply; a short lead-in is now allowed',
-  'verify:feat-085-adversarial': 'expects a digest block to count only as the first thing in a reply; a short lead-in is now allowed',
-  'verify:feat-085-independent': 'its made-up transcripts are no longer graded by the reply-format check, so nothing is refused',
-  'verify:feat-152': 'expects a file write to be refused when the lock check throws; it is allowed',
-  'verify:orchestrator-profile-registry': 'expects the orchestrator profile to be off for a new project; it is now on',
+function neighborProject() {
+  try { return Boolean(findNeighborProject({ excludePath: ROOT })); } catch { return false; }
+}
+
+/** `as` is what the suite is given instead: a home folder, or a checkout to run in. */
+export const SAMPLES = {
+  sessions: {
+    as: 'home',
+    what: 'made-up Claude Code sessions, as this machine has none',
+    present: neighborProject,
+    suites: [
+      'verify:auto:bug-106-crossproject-strip', 'verify:auto:bug-193-list-fold',
+      'verify:auto:bug-194-palette-project-select', 'verify:auto:feat-070-seat-ranking',
+      'verify:auto:feat-070-user-brief-window', 'verify:auto:session-recency', 'verify:auto:session-reorder-usermsg',
+      'verify:bug-079-session-switch-state', 'verify:bug-083-project-switch-state', 'verify:bug-085-sidebar-cap',
+      'verify:bug-086-pin-style', 'verify:bug-087-stale-transcript', 'verify:feat-070-sidebar',
+      'verify:feat-071-project-dir', 'verify:feat-073-new-session-row', 'verify:feat-074-add-project-surface',
+      'verify:resume-refusal', 'verify:session-provenance-fold',
+    ],
+  },
+  board: {
+    as: 'checkout',
+    what: 'a made-up ticket board (scripts/fixtures/sample-board), as this checkout has none',
+    present: () => has(path.join(ROOT, 'docs', 'bugs', 'INDEX.md')),
+    suites: [
+      'verify:auto:arch-006-boundary-normalise', 'verify:auto:feat-106-board-path', 'verify:auto:feat-106-readers',
+      'verify:auto:feat-110-authoring-guard', 'verify:auto:leak-write-guard', 'verify:board-rank',
+      'verify:decision-shape', 'verify:feat-149', 'verify:feat-150', 'verify:feat-208', 'verify:feat-215',
+      'verify:mixed-state-verify',
+    ],
+  },
 };
 
 export const ALONE = new Set(['verify:bug-297', 'verify:bug-297-liveness']);
@@ -172,8 +179,13 @@ export function missingNeeds() {
   return out;
 }
 
+/** Suite name → its entry in SAMPLES, for those that have to run on made-up data here. */
+export function sampleNeeds() {
+  return new Map(Object.values(SAMPLES).filter((x) => !x.present()).flatMap((x) => x.suites.map((s) => [s, x])));
+}
+
 /** Names listed here that the manifest does not know. */
 export function unknownNames(manifestNames) {
   const known = new Set(manifestNames);
-  return [...new Set([...Object.values(NEEDS).flatMap((n) => n.suites), ...Object.keys(KNOWN_FAILURES), ...ALONE])].filter((n) => !known.has(n));
+  return [...new Set([...[...Object.values(NEEDS), ...Object.values(SAMPLES)].flatMap((n) => n.suites), ...ALONE])].filter((n) => !known.has(n));
 }

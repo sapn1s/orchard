@@ -4,11 +4,9 @@
  *
  *   node scripts/verify-diff-size.mjs
  *
- * Built against REAL artifacts wherever one exists: the real BUG-154 ticket prose
- * (which records its commit sha the way the convention says), the real git object
- * store on this checkout, and the real collector wired end to end. Only the
- * attribution edge cases that no real instance can be authored on demand are
- * synthesized, and each says so.
+ * A sample ticket records a real commit of this repository the way the convention
+ * says; the git object store and the collector, wired end to end, are the real ones.
+ * The attribution edge cases are synthesized, and each says so.
  *
  * MUST-FAIL discipline: every behavioural claim carries a proof that the check
  * reddens against the PRE-FIX behaviour, and each pre-fix rule is re-implemented
@@ -16,6 +14,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { extractRecordedShas, parseNumstat, median, attributeDiffs, fixClassBaseline } from './lib/diff-size.mjs';
@@ -43,19 +42,30 @@ const git = (args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' })
 
 /* ================================================= 1. sha extraction */
 
-section('1. Recorded-sha extraction — against the real BUG-154 ticket');
+section('1. Recorded-sha extraction — against a sample ticket');
 
-const boardDir = path.join(REPO, 'docs', 'bugs');
-const bug154 = fs.readdirSync(boardDir).find((f) => /^BUG-154/.test(f));
-ok('LOUD: the real BUG-154 ticket exists to test against', !!bug154, String(bug154));
-if (bug154) {
-  const body = fs.readFileSync(path.join(boardDir, bug154), 'utf8');
+// A project folder with one ticket and this repository's git history.
+const PROJECT = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-size-'));
+process.on('exit', () => fs.rmSync(PROJECT, { recursive: true, force: true }));
+const boardDir = path.join(PROJECT, 'docs', 'bugs');
+fs.mkdirSync(boardDir, { recursive: true });
+fs.writeFileSync(path.join(PROJECT, '.git'), `gitdir: ${git(['rev-parse', '--absolute-git-dir']).trim()}\n`);
+fs.writeFileSync(path.join(boardDir, 'BUG-154-sample.md'), `# BUG-154 — the consent text promises an undo that does not exist
+
+- **status:** FIXED
+- **severity:** medium
+
+## Activity log
+
+- 2026-08-25 — **committed:** Committed as 982a9c0 (the consent text and its suite).
+`);
+{
+  const body = fs.readFileSync(path.join(boardDir, 'BUG-154-sample.md'), 'utf8');
   const shas = extractRecordedShas(body);
-  // BUG-154 records: "**committed:** Committed as 982a9c0 (...)."
-  ok('the capital-C "Committed as 982a9c0" is extracted from real prose', shas.includes('982a9c0'), shas.join(','));
+  ok('the capital-C "Committed as 982a9c0" is extracted', shas.includes('982a9c0'), shas.join(','));
 
-  // MUST-FAIL, synthesized pre-fix rule: the same matcher WITHOUT the /i flag —
-  // the exact bug caught against this real ticket. It missed every capital-C sha.
+  // MUST-FAIL, synthesized pre-fix rule: the same matcher WITHOUT the /i flag, which
+  // missed every capital-C sha.
   const caseSensitive = /\b(?:commit(?:ted)?|sha)\b(?:\s+as)?\s*[:=]?\s*`?\b([0-9a-fA-F]{7,40})\b/g;
   const preFix = [...body.matchAll(caseSensitive)].map((m) => m[1].toLowerCase());
   ok(
@@ -80,13 +90,13 @@ ok('the same sha named twice is returned once, in order', (() => {
 
 section('2. numstat parsing — against real git output');
 
-// REAL: git show of BUG-154's own fix commit. Hand-computed on the wire earlier:
-// added=553 deleted=3 files=4.
+// REAL: git show of the commit the sample ticket names. Counted by hand:
+// added=474 deleted=3 files=2.
 const raw154 = git(['show', '--numstat', '--format=', '982a9c0']);
 const st = parseNumstat(raw154);
-ok('parseNumstat matches git show --numstat by hand (added)', st.added === 553, `added=${st.added}`);
+ok('parseNumstat matches git show --numstat by hand (added)', st.added === 474, `added=${st.added}`);
 ok('...deleted', st.deleted === 3, `deleted=${st.deleted}`);
-ok('...files', st.files === 4, `files=${st.files}`);
+ok('...files', st.files === 2, `files=${st.files}`);
 
 // SYNTHETIC: a binary file (git writes `-\t-\t<path>`) is a file-change with no
 // line count — it must count toward files, not silently become 0 lines of a
@@ -184,21 +194,21 @@ ok('...but the fleet total dedups it (added 50 once, not 100) and lists it as sh
 
 /* ================================================= 5. end to end on the real repo */
 
-section('5. End to end — the collector against the real board + git');
+section('5. End to end — the collector against the sample ticket + real git');
 
 const diffs = collectDiffs([
-  // A synthetic lane placed to catch BUG-154's real recorded commit by recency:
+  // A synthetic lane placed to catch the recorded commit by recency:
   // its window need not contain the commit (the human committed after).
   { lane_id: 'BUG154-fix', primary_ticket: 'BUG-154', started_at: '2026-08-25T18:00:00Z', ended_at: '2026-08-25T21:00:00Z', dispatch_class: 'fix', dispatch_class_source: 'declared', round: 1, verdict: null },
-], { project: REPO });
-ok('collectDiffs runs against the real repo without throwing', !diffs.unavailable, diffs.unavailable || 'ok');
+], { project: PROJECT });
+ok('collectDiffs runs without throwing', !diffs.unavailable, diffs.unavailable || 'ok');
 if (!diffs.unavailable) {
   const t154 = diffs.attributed.perTicket.find((t) => t.ticket === 'BUG-154');
-  ok('the real BUG-154 ticket resolves to its recorded commit end-to-end (+553/-3/4)', t154 && t154.total.added === 553 && t154.total.deleted === 3 && t154.total.files === 4, t154 && JSON.stringify(t154.total));
+  ok('the ticket resolves to its recorded commit end-to-end (+474/-3/2)', t154 && t154.total.added === 474 && t154.total.deleted === 3 && t154.total.files === 2, t154 && JSON.stringify(t154.total));
   const lane = diffs.attributed.lanes.find((l) => l.lane_id === 'BUG154-fix');
-  ok('...and a fix lane preceding that commit is credited with it (proves the baseline can populate)', lane.diff.added === 553 && lane.dispatch_class === 'fix');
+  ok('...and a fix lane preceding that commit is credited with it (proves the baseline can populate)', lane.diff.added === 474 && lane.dispatch_class === 'fix');
   const base = fixClassBaseline(diffs.attributed, 20);
-  ok('...so the fix-class baseline is non-empty once a fix lane precedes a recorded commit', base.n >= 1 && base.median_added === 553, `n=${base.n} median=${base.median_added}`);
+  ok('...so the fix-class baseline is non-empty once a fix lane precedes a recorded commit', base.n >= 1 && base.median_added === 474, `n=${base.n} median=${base.median_added}`);
   // Real unresolvable shas (pre-relocation history) are DROPPED with a name, not zeroed.
   ok('pre-relocation shas that no longer resolve are dropped, not zeroed', Array.isArray(diffs.unresolved) && diffs.unresolved.every((u) => typeof u.raw === 'string'));
 }

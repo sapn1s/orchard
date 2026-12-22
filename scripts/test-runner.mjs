@@ -21,8 +21,9 @@
  *   --only=substr         = restrict to suites whose name contains substr
  *   --list                = print the plan and exit
  *
- * Suites that need something this machine lacks are skipped with the reason, and known
- * failures are run and reported apart from new ones: scripts/lib/suite-conditions.mjs.
+ * Suites that need something this machine lacks are skipped, and the summary prints the
+ * reason. Suites that only need some data to work on run on a made-up sample, and the summary
+ * names them. Both lists: scripts/lib/suite-conditions.mjs.
  *
  * docker-sandbox suites are ALWAYS serialized (concurrency 1) because the sandbox
  * holds an exclusive daemon lock; two at once would deadlock on the lock wait.
@@ -33,7 +34,8 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { mkdtempScratch } from './lib/scratch.mjs';
-import { ALONE, KNOWN_FAILURES, missingNeeds } from './lib/suite-conditions.mjs';
+import { makeSampleCheckout, makeSampleHome } from './lib/sample-data.mjs';
+import { ALONE, missingNeeds, sampleNeeds } from './lib/suite-conditions.mjs';
 
 /**
  * Is this process in a git-write-restricted context (a dispatched Orchard lane,
@@ -117,11 +119,15 @@ const missing = missingNeeds();
 const needSkips = plan.filter((p) => missing.has(p.name)).map((p) => ({ ...p, skipReason: missing.get(p.name).join('; ') }));
 plan = plan.filter((p) => !missing.has(p.name));
 
+// Suites that run on made-up data because this machine has none of its own.
+const samples = sampleNeeds();
+for (const p of plan) p.sample = samples.get(p.name);
+
 if (flag('list')) {
   console.log(`Plan: ${plan.length} suites across tiers [${tiers.join(', ')}], concurrency ${concurrency}, timeout ${timeoutSec}s`);
   if (gitSkips.length) console.log(`(skipping ${gitSkips.length} needsGit suites — git writes are blocked in this lane; use --run-needs-git to force)`);
   for (const p of needSkips) console.log(`  SKIP ${p.name}: ${p.skipReason}`);
-  for (const p of plan) console.log(`  ${p.tier.padEnd(16)} ${p.name}${p.timeoutSec ? `  (timeout ${Math.max(timeoutSec, p.timeoutSec)}s)` : ''}`);
+  for (const p of plan) console.log(`  ${p.tier.padEnd(16)} ${p.name}${p.sample ? `  (on ${p.sample.what})` : ''}${p.timeoutSec ? `  (timeout ${Math.max(timeoutSec, p.timeoutSec)}s)` : ''}`);
   process.exit(0);
 }
 if (gitSkips.length) console.log(`note: ${gitSkips.length} needsGit suites skipped — git writes blocked in this lane (--run-needs-git to force)\n`);
@@ -129,6 +135,14 @@ if (gitSkips.length) console.log(`note: ${gitSkips.length} needsGit suites skipp
 const LOGS = mkdtempScratch('feat-033-testrun-');
 console.log(`test-runner: ${plan.length} suites | tiers [${tiers.join(', ')}] | concurrency ${concurrency} | timeout ${timeoutSec}s`);
 console.log(`logs: ${LOGS}\n`);
+
+// Each kind of sample is made once, before the first suite, and removed at the end.
+const made = {};
+process.on('exit', () => { for (const dir of Object.values(made)) fs.rmSync(dir, { recursive: true, force: true }); });
+if (plan.some((p) => p.sample?.as === 'checkout')) made.checkout = makeSampleCheckout();
+if (plan.some((p) => p.sample?.as === 'home')) made.home = makeSampleHome();
+// Only the home folder is replaced: git still reads the real one's settings.
+const sampleEnv = () => ({ ...process.env, HOME: made.home, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL || path.join(os.homedir(), '.gitconfig') });
 
 const results = [];
 function runOne(suite) {
@@ -139,10 +153,12 @@ function runOne(suite) {
     // FEAT-191 — a glob-discovered suite (no package.json line) runs by `node <file>`; a registered
     // one runs through its npm script exactly as before.
     const [cmd, cmdArgs] = suite.discovered && suite.file
-      ? ['node', [path.join(ROOT, suite.file)]]
+      ? ['node', [suite.file]]
       : ['npm', ['run', '-s', suite.name]];
     const child = spawn(cmd, cmdArgs, {
-      cwd: ROOT, env: process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: suite.sample?.as === 'checkout' ? made.checkout : ROOT,
+      env: suite.sample?.as === 'home' ? sampleEnv() : process.env,
+      detached: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.pipe(out);
     child.stderr.pipe(out);
@@ -161,10 +177,9 @@ function runOne(suite) {
       clearTimeout(timer);
       out.end();
       const ms = Date.now() - started;
-      const known = KNOWN_FAILURES[suite.name];
-      const status = code === 0 && !timedOut ? 'PASS' : known ? 'KNOWN' : timedOut ? 'TIMEOUT' : 'FAIL';
+      const status = code === 0 && !timedOut ? 'PASS' : timedOut ? 'TIMEOUT' : 'FAIL';
       results.push({ ...suite, status, code, ms, logPath });
-      const tag = status === 'PASS' ? 'ok ' : status === 'FAIL' ? 'FAIL' : status === 'KNOWN' ? 'known' : 'TIME';
+      const tag = status === 'PASS' ? 'ok ' : status === 'FAIL' ? 'FAIL' : 'TIME';
       console.log(`  [${tag}] ${suite.name.padEnd(42)} ${(ms / 1000).toFixed(1)}s`);
       resolve();
     });
@@ -201,18 +216,23 @@ for (const n of needSkips) results.push({ ...n, status: 'SKIP', code: null, ms: 
 // Summary
 const byTier = {};
 for (const r of results) {
-  const b = (byTier[r.tier] ??= { pass: 0, fail: 0, timeout: 0, known: 0, skip: 0, ms: 0 });
+  const b = (byTier[r.tier] ??= { pass: 0, fail: 0, timeout: 0, skip: 0, ms: 0 });
   if (r.status === 'PASS') b.pass++;
   else if (r.status === 'FAIL') b.fail++;
   else if (r.status === 'TIMEOUT') b.timeout++;
-  else if (r.status === 'KNOWN') b.known++;
   else b.skip++;
   b.ms += r.ms;
 }
 console.log(`\n${'='.repeat(60)}\nSUMMARY (${((Date.now() - t0) / 1000).toFixed(1)}s wall)`);
-console.log(`${'tier'.padEnd(16)} ${'pass'.padStart(5)} ${'fail'.padStart(5)} ${'time'.padStart(5)} ${'known'.padStart(5)} ${'skip'.padStart(5)}`);
+console.log(`${'tier'.padEnd(16)} ${'pass'.padStart(5)} ${'fail'.padStart(5)} ${'time'.padStart(5)} ${'skip'.padStart(5)}`);
 for (const [t, b] of Object.entries(byTier))
-  console.log(`${t.padEnd(16)} ${String(b.pass).padStart(5)} ${String(b.fail).padStart(5)} ${String(b.timeout).padStart(5)} ${String(b.known).padStart(5)} ${String(b.skip).padStart(5)}`);
+  console.log(`${t.padEnd(16)} ${String(b.pass).padStart(5)} ${String(b.fail).padStart(5)} ${String(b.timeout).padStart(5)} ${String(b.skip).padStart(5)}`);
+
+const onSample = results.filter((r) => r.sample && r.status !== 'SKIP');
+if (onSample.length) {
+  console.log(`\nRUN ON SAMPLE DATA (${onSample.length}, counted above):`);
+  for (const [s, rs] of Map.groupBy(onSample, (r) => r.sample)) console.log(`  ${s.what}\n${rs.map((r) => `    ${r.name}`).join('\n')}`);
+}
 
 const skipped = results.filter((r) => r.status === 'SKIP');
 if (skipped.length) {
@@ -220,13 +240,6 @@ if (skipped.length) {
   const byWhy = Map.groupBy(skipped, (r) => r.skipReason ?? 'the suite file is missing');
   for (const [why, rs] of byWhy) console.log(`  ${why}\n${rs.map((r) => `    ${r.name}`).join('\n')}`);
 }
-const known = results.filter((r) => r.status === 'KNOWN');
-if (known.length) {
-  console.log(`\nKNOWN FAILURES (${known.length}), not counted as passes:`);
-  for (const k of known) console.log(`  ${k.name}: ${KNOWN_FAILURES[k.name]}`);
-}
-const healed = results.filter((r) => r.status === 'PASS' && KNOWN_FAILURES[r.name]);
-for (const h of healed) console.log(`\nNOTE: ${h.name} is listed as a known failure and passes here; take it off the list if it passes everywhere.`);
 
 const failed = results.filter((r) => r.status === 'FAIL' || r.status === 'TIMEOUT');
 if (failed.length) {
@@ -234,5 +247,5 @@ if (failed.length) {
   for (const f of failed) console.log(`  ${f.status.padEnd(7)} ${f.name}  -> ${f.logPath}`);
 }
 const totPass = results.filter((r) => r.status === 'PASS').length;
-console.log(`\nTOTAL: ${totPass} pass, ${failed.length} fail/timeout, ${known.length} known failure(s), ${skipped.length} skip, of ${results.length} suites`);
+console.log(`\nTOTAL: ${totPass} pass, ${failed.length} fail/timeout, ${skipped.length} skip, of ${results.length} suites`);
 process.exit(failed.length ? 1 : 0);

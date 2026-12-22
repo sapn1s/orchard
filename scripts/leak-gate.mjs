@@ -22,9 +22,10 @@
  * still scanned the source repo (via `git rev-parse --show-toplevel` from cwd),
  * so the publish pipeline's "final gate" never looked at the tree it shipped.
  *
- * CONFIG — the token list. Each entry is { name, re }. NOTE: the literal
- * private strings are deliberately split ('project'+'-name-a') so this file does not
- * trip its own gate when it ships in the public mirror.
+ * WHAT IT LOOKS FOR. General patterns (keys, passwords, personal email) are in
+ * lib/leak-tokens.mjs. The maintainer's private names are read from a file outside
+ * the repository; see lib/private-names.mjs. Without that file the gate refuses on
+ * the maintainer's machine, and checks general patterns only everywhere else.
  *
  * OUTPUT MODES (BUG-102):
  *   - default: on FAIL, print every hit line + the per-file breakdown (this is
@@ -47,10 +48,9 @@ import { fileURLToPath } from 'node:url';
 // The token list + the sanctioned LICENSE exemption now live in ONE shared
 // module so the commit-time gate (this file) and the authoring-time ticket-write
 // guard (scripts/board-tool.mjs) match against the SAME definitions — two
-// detectors that disagree would be a worse bug than the leak. The literals are
-// still split ('project'+'-name-a') at their new home, so nothing here or there trips
-// its own gate. See scripts/lib/leak-tokens.mjs.
+// detectors that disagree would be a worse bug than the leak.
 import {
+  PRIVATE_NAMES_STATUS, PRIVATE_NAMES_PROBLEM, PRIVATE_NAMES_DIGEST, PRIVATE_NAMES_FROM_PROJECTS, TOKENS,
   scanLine, scanIdentity, scanKeyShapes, scanBinary, allowedHitFor,
   ownProjectTokens, parseAllowlist, allowlistEntryFor, ALLOWLIST_FILE, tokenKindOf,
   credentialFingerprint, privateKeyLines, PEM_TOKEN, DRAFT_MARKER, isCodeContextPath,
@@ -103,8 +103,15 @@ const LIST_FILE = fileURLToPath(new URL('./lib/leak-tokens.mjs', import.meta.url
 const HOME = os.homedir();
 const shown = (p) => (HOME && (p === HOME || p.startsWith(HOME + path.sep)) ? `~${p.slice(HOME.length)}` : p);
 let listSha = '?';
-try { listSha = createHash('sha256').update(fs.readFileSync(LIST_FILE)).digest('hex').slice(0, 12); } catch { /* reported as ? */ }
-const RAN_LINE = `LEAK GATE: ran ${shown(GATE_FILE)} with token list ${shown(LIST_FILE)} (sha256 ${listSha})`;
+try {
+  listSha = createHash('sha256').update(fs.readFileSync(LIST_FILE)).update(PRIVATE_NAMES_DIGEST).digest('hex').slice(0, 12);
+} catch { /* reported as ? */ }
+const NAMES_CHECKED = PRIVATE_NAMES_STATUS === 'loaded' ? `${TOKENS.length} private names${PRIVATE_NAMES_FROM_PROJECTS ? ', registered projects included' : ''}` : 'no private-name list on this machine: general patterns only';
+const RAN_LINE = `LEAK GATE: ran ${shown(GATE_FILE)} with token list ${shown(LIST_FILE)} (sha256 ${listSha}; ${NAMES_CHECKED})`;
+if (PRIVATE_NAMES_PROBLEM) {
+  console.error(`LEAK GATE: ABORT — ${PRIVATE_NAMES_PROBLEM} (fail-closed).`);
+  process.exit(2);
+}
 
 /** Image assets. In TREE mode these are allowlist-gated; in repo mode skipped. */
 const IMG_RE = /\.(png|jpe?g|gif|ico|webp|bmp|tiff?|svg)$/i;

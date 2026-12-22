@@ -20,6 +20,7 @@
  *
  * Run: npm run verify:git-grant
  */
+import './lib/example-private-names.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

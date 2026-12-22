@@ -17,6 +17,7 @@
 // old agent guard scanned the whole working tree (`--summary`, no scope flag),
 // so running that scope over a realistic-state repo with old hits FAILS even on
 // a clean change. The new `--changed` scope PASSES the same case.
+import './lib/example-private-names.mjs';
 import { execFileSync as _exec, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';

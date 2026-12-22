@@ -24,6 +24,7 @@
  *
  * Run: node scripts/verify-feat-110-authoring-guard.mjs
  */
+import './lib/example-private-names.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

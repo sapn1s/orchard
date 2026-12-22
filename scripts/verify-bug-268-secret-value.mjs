@@ -15,6 +15,7 @@
 // end-to-end proof through the real gate binary is the real uploader-app reproduction
 // recorded in the ticket (staged 20→0, changed→0). Fixtures are SYNTHETIC but mirror
 // real uploader-app lines; secret bodies are split so this file stays gate-clean.
+import './lib/example-private-names.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -112,7 +113,7 @@ let preFixCaught;
 try {
   const headSrc = execFileSync('git', ['show', 'HEAD:scripts/lib/leak-tokens.mjs'], { cwd: ORCHARD, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const tmp = path.join(os.tmpdir(), `bug268-oldlt-${process.pid}.mjs`);
-  fs.writeFileSync(tmp, headSrc);
+  fs.writeFileSync(tmp, headSrc.replace("'./private-names.mjs'", JSON.stringify(new URL('./lib/private-names.mjs', import.meta.url).href)));
   try {
     const old = await import(path.resolve(tmp));
     // Pre-fix scanSecrets takes only (line) — no context — and uses the weak value test.

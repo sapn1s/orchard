@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "names": [
+    { "kind": "project", "label": "private project A", "pattern": "project-name-a", "flags": "i" },
+    { "kind": "project", "label": "private project B", "pattern": "project-name-b", "flags": "i" },
+    { "kind": "project", "label": "private project C", "pattern": "project-name-c", "flags": "i" },
+    { "kind": "project", "label": "private project D", "pattern": "project-name-d", "flags": "i" },
+    { "kind": "project", "label": "private project E", "pattern": "project-name-e", "flags": "i" },
+    { "kind": "project", "label": "private project F", "pattern": "project[_-]name-f", "flags": "i" },
+    { "kind": "project", "label": "private project G", "pattern": "project-name-g", "flags": "i" },
+    { "kind": "client", "label": "client name", "pattern": "client-name-a", "flags": "i" },
+    { "kind": "client", "label": "client product", "pattern": "product-name-a", "flags": "i" },
+    { "kind": "identity", "label": "home path", "pattern": "/home/jdoe\\b" },
+    { "kind": "identity", "label": "encoded home path", "pattern": "-home-jdoe\\b" },
+    { "kind": "identity", "label": "encoded win path", "pattern": "C--Users-jdoe\\b" },
+    { "kind": "identity", "label": "username (bare word)", "pattern": "\\bjdoe\\b" },
+    { "kind": "identity", "label": "github handle", "pattern": "jdoe42", "flags": "i" },
+    { "kind": "identity", "label": "email", "pattern": "jdoemail", "flags": "i" }
+  ]
+}

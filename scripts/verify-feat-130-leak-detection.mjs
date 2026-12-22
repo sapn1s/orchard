@@ -7,6 +7,7 @@
 // exactly the convention leak-tokens.mjs and verify-gatekeeper.mjs use. The
 // parts reassemble at runtime into the shape under test; they are fabricated,
 // never a live credential or a real personal address.
+import './lib/example-private-names.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,7 +40,7 @@ const F = {
   apikeyEq: 'API_' + 'KEY=Ax9Kd82bQm10ZzPpLw',
   quoted: 'pass' + 'word: "hunter2pass"',
   conn: 'postgres:/' + '/admin:s3cr3tPw9x@' + 'db.internal:5432/app',
-  email: 'jdoe.personal@' + 'gmail.com',
+  email: 'sam.personal@' + 'gmail.com',
 };
 // Split identities/addresses used below (never a real handle or personal email).
 const NOREPLY = '48549775+' + 'jd' + 'oe42' + '@users.noreply.github.com';

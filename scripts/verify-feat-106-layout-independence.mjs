@@ -59,6 +59,8 @@ function flatGateTree(name, { gateSrc, includeCheckNul = true } = {}) {
   // onboard's flattened `.orchard/lib/` provides).
   fs.mkdirSync(path.join(orch, 'lib'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'scripts', 'lib', 'leak-tokens.mjs'), path.join(orch, 'lib', 'leak-tokens.mjs'));
+  for (const f of ['private-names', 'leak-source', 'own-project', 'refusal-format']) fs.copyFileSync(path.join(ROOT, 'scripts', 'lib', `${f}.mjs`), path.join(orch, 'lib', `${f}.mjs`));
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'check-unicode-separators.mjs'), path.join(orch, 'check-unicode-separators.mjs'));
   if (includeCheckNul) fs.copyFileSync(path.join(ROOT, 'scripts', 'check-nul.mjs'), path.join(orch, 'check-nul.mjs'));
   fs.writeFileSync(path.join(base, 'README.md'), '# scratch flat tree\n'); // one clean tracked file
   // A real repo so leak-gate's REPO mode (git ls-files) has a tree to scan.

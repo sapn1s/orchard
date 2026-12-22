@@ -26,6 +26,7 @@
 //
 // SELF-IMMUNITY — this file is scanned by the gate. Every secret-shaped input is assembled
 // at runtime from split parts, so no literal `key<sep>secret` appears in this source.
+import './lib/example-private-names.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -62,7 +63,7 @@ console.log('\n[S] detection is a SUPERSET of HEAD');
 let head = null;
 try {
   const src = execFileSync('git', ['show', 'HEAD:scripts/lib/leak-tokens.mjs'], { cwd: ORCHARD, encoding: 'utf8', maxBuffer: 64 << 20 });
-  const f = path.join(TMP, 'head-leak-tokens.mjs'); fs.writeFileSync(f, src);
+  const f = path.join(TMP, 'head-leak-tokens.mjs'); fs.writeFileSync(f, src.replace("'./private-names.mjs'", JSON.stringify(pathToFileURL(path.join(ORCHARD, 'scripts/lib/private-names.mjs')).href)));
   head = await import(pathToFileURL(f).href);
 } catch (e) { skipped('S (HEAD module)', `cannot read HEAD:scripts/lib/leak-tokens.mjs (${e.message.split('\n')[0]})`); }
 

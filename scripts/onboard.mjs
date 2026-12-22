@@ -639,6 +639,7 @@ const ORCHARD_LIB_SOURCES = [
   'scripts/lib/structure.mjs', // hook dep
   'scripts/lib/format-metrics.mjs', // hook dep (dynamic import)
   'scripts/lib/leak-tokens.mjs', // leak-gate.mjs dep
+  'scripts/lib/private-names.mjs', // leak-tokens.mjs dep
   'public/lib/response-blocks.js', // hook dep (layer-2 block grammar)
   'public/lib/digest.js', // hook dep (digest grammar)
   'public/lib/dom.js', // digest.js closure
@@ -1213,6 +1214,7 @@ const LEGACY_TOOL_FILES = [
   'scripts/hooks/response-format-gate.mjs',
   'scripts/lib/verdict-contract.mjs', 'scripts/lib/ticket-schema.mjs', 'scripts/lib/board-path.mjs',
   'scripts/lib/readability.mjs', 'scripts/lib/structure.mjs', 'scripts/lib/format-metrics.mjs', 'scripts/lib/leak-tokens.mjs',
+  'scripts/lib/private-names.mjs',
 ];
 // The legacy public/lib files. The whole root public/ is only deletable if it
 // contains nothing but these (current-source) files.

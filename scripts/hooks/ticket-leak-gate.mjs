@@ -146,7 +146,9 @@ async function main() {
       ? path.resolve(process.env.ORCHARD_LEAK_TOKENS)
       : path.join(HERE, '..', 'lib', 'leak-tokens.mjs');
     if (!fs.existsSync(spec)) throw new Error(`leak-tokens module not found at ${spec}`);
-    ({ findLeaks } = await import(url.pathToFileURL(spec).href));
+    const leak = await import(url.pathToFileURL(spec).href);
+    if (leak.PRIVATE_NAMES_PROBLEM) return refuse(`ticket-leak-gate: ${leak.PRIVATE_NAMES_PROBLEM}. No ticket in this turn was scanned.`);
+    ({ findLeaks } = leak);
   } catch (err) {
     return refuse(
       'ticket-leak-gate: the private-token detector (scripts/lib/leak-tokens.mjs) could not be loaded, so no ticket in this turn was scanned. Refusing to end the turn unscanned rather than risk a private token reaching this PUBLIC repo. Restore the detector and retry. (' + String(err?.message ?? err).slice(0, 200) + ')',

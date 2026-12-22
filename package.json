@@ -10,6 +10,7 @@
     "test:manifest": "node scripts/gen-test-manifest.mjs",
     "test:manifest:check": "node scripts/gen-test-manifest.mjs --check",
     "verify": "node scripts/verify.ts",
+    "verify:private-names": "node scripts/verify-private-names.mjs",
     "verify:sessions": "node scripts/verify-sessions.ts",
     "verify:container": "node scripts/verify-container.mjs",
     "verify:ui": "node scripts/verify-ui.ts",

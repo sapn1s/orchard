@@ -16,6 +16,7 @@
  * No private value is written here: the project needle is assembled from fragments and checked
  * against the live token list at runtime.
  */
+import './lib/example-private-names.mjs';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';

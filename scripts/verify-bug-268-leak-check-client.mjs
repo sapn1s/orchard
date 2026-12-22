@@ -14,6 +14,7 @@
 //      every hit + a paste-ready DRAFT waiver line; a wrong secret is refused (exit
 //      2); a dead host exits 2 (fail-closed); and a waiver STAGED from the printed
 //      draft makes the gate PASS. Needs scratch git → run under npm run confined.
+import './lib/example-private-names.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

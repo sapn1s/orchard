@@ -12,6 +12,7 @@
 //
 // The baseline is PINNED to a named revision (ac873d7, the HEAD this feature was
 // built on) — never `HEAD`, which becomes the fixed state the moment it lands.
+import './lib/example-private-names.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';

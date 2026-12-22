@@ -83,7 +83,7 @@ function buildLegacyTarget(root) {
   cp('scripts/arch-watch.mjs', 'scripts/arch-watch.mjs');
   fs.appendFileSync(path.join(P, 'scripts', 'arch-watch.mjs'), '\n// USER LOCAL EDIT\n');
   cp('scripts/hooks/response-format-gate.mjs', 'scripts/hooks/response-format-gate.mjs');
-  for (const f of ['verdict-contract', 'ticket-schema', 'board-path', 'readability', 'structure', 'format-metrics', 'leak-tokens']) {
+  for (const f of ['verdict-contract', 'ticket-schema', 'board-path', 'readability', 'structure', 'format-metrics', 'leak-tokens', 'private-names']) {
     cp(`scripts/lib/${f}.mjs`, `scripts/lib/${f}.mjs`);
   }
   for (const f of ['response-blocks', 'digest', 'dom', 'route']) cp(`public/lib/${f}.js`, `public/lib/${f}.js`);
@@ -119,7 +119,7 @@ try {
   fs.writeFileSync(path.join(fresh, 'package.json'), JSON.stringify({ name: 'fresh', version: '0.0.0', scripts: {} }, null, 2) + '\n');
   const a = runOnboard(onboardScript, fresh);
   check('A fresh onboard exits 0', a.code === 0, a.out);
-  for (const rel of ['.orchard/bugs/README.md', '.orchard/bugs/INDEX.md', '.orchard/config.json', '.orchard/.gitignore', '.orchard/CONVENTIONS.md', '.orchard/board.mjs', '.orchard/arch-watch.mjs', '.orchard/gate.mjs', '.orchard/leak-gate.mjs', '.orchard/check-nul.mjs', '.orchard/hooks/response-format-gate.mjs', '.orchard/lib/board-path.mjs', '.orchard/lib/digest.js', '.orchard/lib/dom.js', '.orchard/lib/response-blocks.js', '.orchard/lib/leak-tokens.mjs', 'CLAUDE.md']) {
+  for (const rel of ['.orchard/bugs/README.md', '.orchard/bugs/INDEX.md', '.orchard/config.json', '.orchard/.gitignore', '.orchard/CONVENTIONS.md', '.orchard/board.mjs', '.orchard/arch-watch.mjs', '.orchard/gate.mjs', '.orchard/leak-gate.mjs', '.orchard/check-nul.mjs', '.orchard/hooks/response-format-gate.mjs', '.orchard/lib/board-path.mjs', '.orchard/lib/digest.js', '.orchard/lib/dom.js', '.orchard/lib/response-blocks.js', '.orchard/lib/leak-tokens.mjs', '.orchard/lib/private-names.mjs', 'CLAUDE.md']) {
     check(`A ${rel} written`, fs.existsSync(path.join(fresh, rel)));
   }
   check('A NO public/ written to a fresh target (the deploy-leak this ticket exists to stop)', !fs.existsSync(path.join(fresh, 'public')));

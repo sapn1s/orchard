@@ -20,6 +20,7 @@
  * No private value is written in this file: every needle is derived from the live token list at
  * runtime, or assembled from fragments.
  */
+import './lib/example-private-names.mjs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';

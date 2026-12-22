@@ -34,6 +34,7 @@
  * The planted leak token is assembled from split parts (same trick as
  * leak-gate.mjs itself) so THIS file never trips claude-station's own gate.
  */
+import './lib/example-private-names.mjs';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';

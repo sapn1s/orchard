@@ -1,83 +1,39 @@
 #!/usr/bin/env node
 /**
- * leak-tokens.mjs — the ONE private-token list, shared (FEAT/BUG for the
- * ticket-write leak-guard).
+ * leak-tokens.mjs — the one matcher for text that must not be published.
  *
- * This module holds nothing but the token definitions and a `findLeaks(text)`
- * helper over them. It was extracted VERBATIM out of scripts/leak-gate.mjs so
- * there is exactly ONE matcher: the commit-time gate (leak-gate.mjs) and the
- * authoring-time guard (board-tool.mjs `file`/`update`) both import THIS list.
- * Two detectors that disagree would be a worse bug than the one being fixed, so
- * there is only ever this one.
+ * Every caller asks it the same question, "does this line contain something
+ * private?": the commit and push gate (scripts/leak-gate.mjs), the ticket tool
+ * (scripts/board-tool.mjs) and the ticket hook (scripts/hooks/ticket-leak-gate.mjs).
+ * There is only one matcher, so an early check cannot disagree with the final one.
  *
- * SELF-IMMUNITY. Every literal private string is deliberately split
- * ('project'+'-name-a') so this file does not trip its own gate when it ships in the
- * public mirror — exactly as leak-gate.mjs did before the split-out. That same
- * convention is how a ticket legitimately DISCUSSES a token shape without
- * leaking it: describe the shape or split the literal; never paste the value.
- * The guard's predicate is identical to the gate's, so anything the guard
- * refuses the gate would also have refused, and anything that passes the guard
- * passes the gate — the guard adds no new false-positive surface, it only moves
- * the same decision earlier (to the moment of writing).
+ * The maintainer's private names are not in this file. private-names.mjs reads
+ * them from the maintainer's machine; a public clone or CI has none, and only the
+ * general patterns below run there. If the list is required but unusable, every
+ * scan throws, so nothing passes unchecked.
  *
- * BUG-236 (round 5 redesign) — DETECTION IS NEVER SUPPRESSED. Rounds 1–4 tried to
- * teach the matcher that a credential-shaped right-hand side "is really code" (a
- * value-shape rule, a code-vs-config file split, an expression grammar with a
- * literal residue) and every one was broken by a new route. All of it is DELETED:
- * the detection below is HEAD's (FEAT-130/156) VERBATIM plus purely ADDITIVE
- * literal forms (template and triple-quoted literals, appended after every HEAD
- * form so they can only add hits). A false positive is resolved by a reviewed,
- * single-LINE waiver in `.leakgate-allow` (see credentialFingerprint), never by
- * the matcher guessing.
+ * Detection is never softened to avoid a false positive. A false positive gets a
+ * reviewed, single-line waiver in `.leakgate-allow` (see credentialFingerprint).
  */
 
 import { createHash } from 'node:crypto';
 
-export const TOKENS = [
-  { kind: 'project', name: 'private project A',      re: new RegExp('project' + '-name-a', 'i') },
-  { kind: 'project', name: 'private project B', re: new RegExp('project' + '-name-b', 'i') },
-  { kind: 'project', name: 'private project C',            re: new RegExp('project' + '-name' + '-c', 'i') },
-  { kind: 'project', name: 'private project D',            re: new RegExp('project' + '-name-d', 'i') },
-  { kind: 'project', name: 'private project E',            re: new RegExp('project' + '-name-e', 'i') },
-  { kind: 'project', name: 'private project F',            re: new RegExp('project' + '[_-]name-f', 'i') },
-  { kind: 'project', name: 'private project G',            re: new RegExp('project-' + 'name-g', 'i') },
-  { kind: 'project', name: 'private project H',      re: new RegExp('project' + '[-_ ]name-h', 'i') },
-  // I–P (FEAT-104): the class the gate was blind to — private project names that
-  // survived at HEAD in ticket prose because no token ever covered them. Each is
-  // aliased in the docs as `external-project-<letter>`; the alias note below is
-  // the only mapping key, and the real name deliberately appears NOWHERE in the
-  // repo (this gate now enforces that). O/P are matched on their distinctive
-  // stem so the short forms used in prose are caught too, not just the full name.
-  { kind: 'project', name: 'private project I (-> external-project-I)', re: new RegExp('project' + '-name-i', 'i') },
-  { kind: 'project', name: 'private project J (-> external-project-J)', re: new RegExp('project' + '-name-j', 'i') },
-  { kind: 'project', name: 'private project K (-> external-project-K)', re: new RegExp('\\b' + 'project' + '-name-k\\b', 'i') },
-  { kind: 'project', name: 'private project L (-> external-project-L)', re: new RegExp('project' + '-name-l', 'i') },
-  { kind: 'project', name: 'private project M (-> external-project-M)', re: new RegExp('project' + '-name-m', 'i') },
-  { kind: 'project', name: 'private project N (-> external-project-N)', re: new RegExp('project' + '-name-n', 'i') },
-  { kind: 'project', name: 'private project O (-> external-project-O)', re: new RegExp('project' + '-name-o', 'i') },
-  { kind: 'project', name: 'private project P (-> external-project-P)', re: new RegExp('project' + '-name-p', 'i') },
-  // Q (FEAT-049, second pass): found by a DIFFERENT method than remembering a
-  // name — enumerating every directory that actually exists under this
-  // machine's project roots and grepping the tree for each one. It had survived
-  // in an archived ticket's breadth-sweep notes since 2026-08-04.
-  { kind: 'project', name: 'private project Q (-> external-project-Q)', re: new RegExp('project' + '-name-q', 'i') },
-  // A CLASS THE PROJECT-NAME TOKENS DO NOT COVER (FEAT-049, second pass): words
-  // lifted verbatim out of the user's own session transcripts. A verifier that
-  // greps a REAL rollout needs a real needle, and the needle it hardcoded was a
-  // client's name and their product line. The names below are that incident;
-  // the general defence is the rule, not the list — a verifier must DERIVE its
-  // needle from the artifact it discovered, never carry one in its source.
-  { kind: 'client', name: 'client name (transcript content)',   re: new RegExp('client' + '-name-a', 'i') },
-  { kind: 'client', name: 'client product (transcript content)', re: new RegExp('product' + '-name-a', 'i') },
-  { kind: 'client', name: 'client product (transcript content)', re: new RegExp('product' + '-name-b', 'i') },
-  { kind: 'client', name: 'client term (transcript content)',    re: new RegExp('term' + '-name-a', 'i') },
-  { kind: 'identity', name: 'home path',                    re: new RegExp('/home/' + 'jd' + 'oe\\b') },
-  { kind: 'identity', name: 'encoded home path',            re: new RegExp('-home-' + 'jd' + 'oe\\b') },
-  { kind: 'identity', name: 'encoded win path',             re: new RegExp('C--Users-' + 'jd' + 'oe\\b') },
-  { kind: 'identity', name: 'username (bare word)',         re: new RegExp('\\b' + 'jd' + 'oe' + '\\b') },
-  { kind: 'identity', name: 'github handle',                re: new RegExp('jd' + 'oe42', 'i') },
-  { kind: 'identity', name: 'email',                        re: new RegExp('jd' + 'oemail', 'i') },
-];
+import { loadPrivateNames } from './private-names.mjs';
+
+const PRIVATE = loadPrivateNames();
+/** 'loaded' | 'none' | 'refused' — see private-names.mjs. */
+export const PRIVATE_NAMES_STATUS = PRIVATE.status;
+/** Why the list cannot be used, or null. Safe to print: it never contains a name. */
+export const PRIVATE_NAMES_PROBLEM = PRIVATE.problem;
+/** Changes whenever the names to look for change. */
+export const PRIVATE_NAMES_DIGEST = PRIVATE.digest;
+/** True when the machine's own project list was read as well. */
+export const PRIVATE_NAMES_FROM_PROJECTS = PRIVATE.fromProjects;
+export const TOKENS = PRIVATE.names;
+
+function requirePrivateNames() {
+  if (PRIVATE_NAMES_PROBLEM) throw new Error(`leak check cannot run: ${PRIVATE_NAMES_PROBLEM}`);
+}
 
 /**
  * THE ONE SANCTIONED EXCEPTION (FEAT-049 licence).
@@ -668,6 +624,7 @@ function valueMatchesKnownShape(v) {
  * disagree — exactly as the literal TOKENS list is shared.
  */
 export function scanSecrets(line, opts = {}) {
+  requirePrivateNames();
   const out = [];
   const s = String(line ?? '');
   // BUG-268 — whether this line is from a source-CODE file (so an unquoted bare
@@ -725,6 +682,7 @@ export function scanSecrets(line, opts = {}) {
  * secret in a binary was the leak-gate's blind spot before FEAT-130.
  */
 export function scanKeyShapes(text) {
+  requirePrivateNames();
   const out = [];
   const s = String(text ?? '');
   for (const k of KEY_SHAPES) {
@@ -862,6 +820,8 @@ const nonGlobal = (re) => new RegExp(re.source, re.flags.replace(/g/g, ''));
  * iff it is PROJECT-kind, matches a registered name, AND matches the basename
  * of the repo's real toplevel — the directory can veto, never grant (so a
  * rename in the registry alone, or a symlink alias, cannot self-grant).
+ * A name read from the registry itself carries its project: when that is one project
+ * only, its folder name and its display name are both its own, even if they differ.
  * Identity / client / credential tokens are never own-waivable.
  * Returns the waivable token LABELS (never the names).
  */
@@ -870,6 +830,7 @@ export function ownProjectTokens(names, repoBasename) {
   const base = String(repoBasename ?? '');
   for (const t of TOKENS) {
     if (t.kind !== 'project') continue;
+    if (t.owners?.length === 1 && t.owners[0].folder === base && names?.includes(t.owners[0].name)) { out.add(t.name); continue; }
     const re = nonGlobal(t.re);
     if (!re.test(base)) continue;
     if ((names ?? []).some((n) => re.test(String(n ?? '')))) out.add(t.name);

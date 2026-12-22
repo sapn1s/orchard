@@ -12,6 +12,7 @@
  * board-tool.mjs (extracted to a temp file), and it MUST succeed there — proving
  * the guard is the thing that changed, not the fixture.
  */
+import './lib/example-private-names.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';

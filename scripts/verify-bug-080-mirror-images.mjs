@@ -23,6 +23,7 @@
  * The private-token literal is assembled from split halves so THIS file does
  * not trip claude-station's own leak gate.
  */
+import './lib/example-private-names.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -107,7 +108,9 @@ check('summary tagged [REPO (git-tracked)]', /\[REPO \(git-tracked\)\]/.test(r.o
 /* ---- D: end-to-end pipeline excludes private images, keeps the allowlist ---- */
 console.log('\n[D] publish-public-mirror.sh (default, no push) — excludes bug-assets, keeps allowlist');
 const outD = path.join(scratch, 'mirror-out');
-const rp = spawnSync('bash', [PUBLISH, '--out', outD], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+// Without the fictional names: the suites that plant them are in this tree.
+const { ORCHARD_EXTRA_PRIVATE_NAMES: _names, ...pipelineEnv } = process.env;
+const rp = spawnSync('bash', [PUBLISH, '--out', outD], { cwd: ROOT, env: pipelineEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const pubOut = (rp.stdout ?? '') + (rp.stderr ?? '');
 const treeD = path.join(outD, 'tree');
 check('pipeline exit 0 (no leak, no network)', rp.status === 0, `exit ${rp.status}\n${pubOut.slice(-400)}`);
@@ -117,7 +120,9 @@ const bugAssetImgs = fs.existsSync(bugAssetsDir)
   : [];
 check('zero images under docs/bugs/assets in the tree', bugAssetImgs.length === 0,
   bugAssetImgs.length ? `${bugAssetImgs.length} image(s) shipped: ${bugAssetImgs.slice(0, 3).join(', ')}` : '');
-check('excluded-image count reported (>0)', /excluded [1-9][0-9]* private image/.test(pubOut),
+const privateImgs = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n')
+  .filter((f) => /\.(png|jpe?g|gif|ico|webp|bmp|tiff?|svg)$/i.test(f) && !/^(public\/|docs\/assets\/)/.test(f)).length;
+check(`the excluded-image count is the number of tracked images off the allowlist (${privateImgs})`, pubOut.includes(`excluded ${privateImgs} private image`),
   pubOut.split('\n').find((l) => l.includes('excluded')) ?? '(no exclusion line)');
 check('allowlisted docs/assets screenshots KEPT', fs.existsSync(path.join(treeD, 'docs', 'assets', 'screenshot-dashboard.png')),
   'README screenshot missing from tree');

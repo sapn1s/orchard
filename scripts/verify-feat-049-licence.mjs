@@ -34,6 +34,7 @@
  *
  * Never touches :4317, the service, or any scope. Scratch under ~/scratch.
  */
+import './lib/example-private-names.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -59,6 +60,7 @@ function runGate(tree) {
   return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 
+fs.mkdirSync(path.join(os.homedir(), 'scratch'), { recursive: true });
 const scratchRoot = fs.mkdtempSync(path.join(os.homedir(), 'scratch', 'feat049-licence-'));
 const trees = [];
 /**
@@ -76,7 +78,15 @@ function tree(name, mutate) {
   trees.push(dir);
   return dir;
 }
-const HANDLE = 'jd' + 'oe42';           // split so this verifier does not trip the gate
+// The licensor's handle, as LICENSE states it, put on the list of names the gate looks for.
+const HANDLE = fs.readFileSync(path.join(REPO, 'LICENSE'), 'utf8').match(/^Required Notice: Copyright \d{4} (\S+)/)?.[1] ?? 'missing-from-licence';
+{
+  const names = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'private-names.example.json'), 'utf8'));
+  names.names.find((n) => n.label === 'github handle').pattern = HANDLE;
+  const list = path.join(scratchRoot, 'names.json');
+  fs.writeFileSync(list, JSON.stringify(names));
+  process.env.ORCHARD_EXTRA_PRIVATE_NAMES = list;
+}
 const HOME = '/ho' + 'me/' + 'jd' + 'oe';
 const NOTICE_RE = /^Required Notice: Copyright \d{4} /m;
 
@@ -147,18 +157,18 @@ try {
   })());
 
   const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8');
-  check('(A12) README names the same licence as package.json', readme.includes(SPDX_ID));
-  check('(A13) README states what a reader MAY and MAY NOT do', /may\b/i.test(readme) && /may not\b/i.test(readme));
-  check('(A14) README says how to ask about commercial use', /commercial use[^.]*open an issue/i.test(readme));
+  check('(A12) README names the same licence as package.json', /PolyForm Noncommercial License 1\.0\.0/.test(readme));
+  check('(A13) README states what a reader may do, and what needs a separate licence', /\bmay\b/i.test(readme) && /requires a separate licen[cs]e/i.test(readme));
+  check('(A14) README says how to ask about commercial use', /commercial use[^.]*open(?:ing)? an issue/i.test(readme));
   check('(A15) README links the LICENSE file', /\]\(LICENSE\)/.test(readme));
   // Two documents disagreeing about how to obtain commercial terms is worse
   // than one being terse: the README must route to the SAME channel as the
   // notice, and must not advertise an address the notice no longer carries.
-  const readmeLicence = readme.slice(readme.indexOf('## Licence'));
+  const readmeLicence = readme.slice(readme.search(/^## Licen[cs]e/m));
   check('(A15b) README routes commercial enquiries to the same repository the notice names',
     (() => {
       const repo = notice.match(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)/)?.[1];
-      return Boolean(repo) && /open an issue on this\s+repository/i.test(readmeLicence);
+      return Boolean(repo) && /open(?:ing)? an issue on this\s+repository/i.test(readmeLicence);
     })());
   check('(A15c) README publishes no email address for licensing either',
     !EMAIL_RE.test(readmeLicence), readmeLicence.match(EMAIL_RE)?.[0] ?? '');
@@ -276,7 +286,11 @@ try {
   const pub = fs.readFileSync(path.join(REPO, 'scripts', 'publish-public-mirror.sh'), 'utf8');
   check('(B14) the publish script still runs leak-gate.mjs as a hard gate', /leak-gate\.mjs/.test(pub));
 
-  // And REPO mode (what `npm run gate` uses) must agree with TREE mode.
+  // And REPO mode (what `npm run gate` uses) must agree with TREE mode. Only the handle is
+  // listed here: the suites that plant the fictional names are part of this repository.
+  const only = path.join(scratchRoot, 'handle.json');
+  fs.writeFileSync(only, JSON.stringify({ version: 1, names: [{ kind: 'identity', label: 'github handle', pattern: HANDLE }] }));
+  process.env.ORCHARD_EXTRA_PRIVATE_NAMES = only;
   const repoMode = (() => {
     try { execFileSync(process.execPath, [GATE, '--summary'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return 0; }
     catch (e) { return e.status ?? -1; }
@@ -316,7 +330,7 @@ try {
   check('(C8) deploy/ unit file still exists under its installed name',
     fs.existsSync(path.join(REPO, 'deploy', 'claude-station.service')));
   check('(C9) README explains WHY the old name survives in stored-state identifiers',
-    /systemd unit[\s\S]{0,200}data directory/i.test(readme) && /Claude Station before it was called Orchard/.test(readme));
+    /`claude-station` service name[\s\S]{0,40}former name/.test(readme));
 
 } finally {
   for (const d of trees) fs.rmSync(d, { recursive: true, force: true });

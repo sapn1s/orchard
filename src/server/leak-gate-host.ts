@@ -31,8 +31,12 @@ import { fileURLToPath } from 'node:url';
 // realpath's to exactly this repo's git toplevel) lives there so there is a
 // single derivation; this host and the pre-push-driven gate agree by construction.
 import { ownProjectNamesForRealTop } from '../../scripts/lib/own-project.mjs';
+import { privateNamesDigest } from '../../scripts/lib/private-names.mjs';
 
 const ORCHARD_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** The modules that decide what the gate looks for. */
+const LIST_MODULES = ['leak-tokens.mjs', 'private-names.mjs'].map((f) => path.join(ORCHARD_ROOT, 'scripts', 'lib', f));
 
 /**
  * FEAT-190 r10 — every git the host gate runs is pinned to the repo by `cwd` and must NOT be
@@ -190,8 +194,8 @@ export function passReport(stdout: string): string {
  * fingerprintCovered) cannot run an ungated commit after the gate's verdict changed for
  * byte-identical content. The leak gate's verdict is a pure function of the committed
  * content PLUS: the gate script bytes (scripts/leak-gate.mjs), the token-list module bytes
- * (scripts/lib/leak-tokens.mjs — it has no further imports, so this is its full config
- * closure), and the resolved `--own-project` names (registry state). The per-repo
+ * (leak-tokens.mjs, private-names.mjs), the names they load on this machine, and the
+ * resolved `--own-project` names (registry state). The per-repo
  * `.leakgate-allow` waiver file is deliberately NOT hashed here: the gate reads it from the
  * git INDEX, which the content fingerprint already captures as an index entry. ANY read
  * failure → null, which forces the shim to re-gate (fail toward running the gate). The
@@ -204,7 +208,8 @@ export function gateVerdictKey(repoPath: string | null | undefined): string | nu
     h.update('gate\0');
     h.update(fs.readFileSync(hostLeakGatePath()));
     h.update('\0list\0');
-    h.update(fs.readFileSync(path.join(ORCHARD_ROOT, 'scripts', 'lib', 'leak-tokens.mjs')));
+    for (const f of LIST_MODULES) h.update(fs.readFileSync(f));
+    h.update(privateNamesDigest());
     h.update('\0own\0');
     for (const a of ownProjectArgs(repoPath)) { h.update(a); h.update('\0'); }
     return h.digest('hex');
@@ -257,7 +262,8 @@ export async function gateVerdictKeyAsync(repoPath: string | null | undefined): 
     h.update('gate\0');
     h.update(await fs.promises.readFile(hostLeakGatePath()));
     h.update('\0list\0');
-    h.update(await fs.promises.readFile(path.join(ORCHARD_ROOT, 'scripts', 'lib', 'leak-tokens.mjs')));
+    for (const f of LIST_MODULES) h.update(await fs.promises.readFile(f));
+    h.update(privateNamesDigest());
     h.update('\0own\0');
     for (const a of await ownProjectArgsAsync(repoPath)) { h.update(a); h.update('\0'); }
     return h.digest('hex');

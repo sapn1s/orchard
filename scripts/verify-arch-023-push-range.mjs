@@ -15,6 +15,7 @@
  * push gate (the working-tree + staged-index scan), a repo with no pre-push hook (the state
  * before this change), and the committed (HEAD) release.mjs.
  */
+import './lib/example-private-names.mjs';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';

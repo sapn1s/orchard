@@ -8,13 +8,14 @@
  * pixel-blind (images carry no scannable text), so the ONLY guarantee that a
  * committed PNG is leak-safe is that the data driving it is synthetic BY
  * CONSTRUCTION. `assertSynthetic()` below is that guarantee, asserted in the
- * verifier: it scans this whole fixture for the leak-gate's own private tokens
- * and fails if any appear.
+ * verifier: it runs the leak check over this whole fixture
+ * and fails on any hit.
  *
  * The three fictional projects (atlas-api / aurora-web / lumen-cli) and the
  * generic engineering session/ticket titles mirror the placeholders FEAT-052
  * already vetted for the README screenshots.
  */
+import { findLeaks } from './leak-tokens.mjs';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -138,37 +139,14 @@ export const SHOTS = [
 ];
 
 /**
- * The leak-gate's own private-token list (BUG-049/080), reproduced so the
- * verifier can prove this fixture trips NONE of them. Split-string form so this
- * source file does not itself trip the gate when it ships in the mirror.
- */
-export const LEAK_PATTERNS = [
-  { name: 'home path', re: new RegExp('/home/' + 'jd' + 'oe\\b') },
-  { name: 'encoded home path', re: new RegExp('-home-' + 'jd' + 'oe\\b') },
-  { name: 'username (bare word)', re: new RegExp('\\b' + 'jd' + 'oe' + '\\b') },
-  { name: 'github handle', re: new RegExp('jd' + 'oe42', 'i') },
-  { name: 'email', re: new RegExp('jd' + 'oemail', 'i') },
-  { name: 'private project A', re: new RegExp('project' + '-name-a', 'i') },
-  { name: 'private project B', re: new RegExp('project' + '-name-b', 'i') },
-  { name: 'private project C', re: new RegExp('project' + '-name' + '-c', 'i') },
-  { name: 'private project D', re: new RegExp('project' + '-name-d', 'i') },
-  { name: 'private project E', re: new RegExp('project' + '-name-e', 'i') },
-  { name: 'private project G', re: new RegExp('project-' + 'name-g', 'i') },
-  { name: 'private project H', re: new RegExp('project' + '[-_ ]name-h', 'i') },
-];
-
-/**
- * Prove the ENTIRE fixture is synthetic: no leak-gate private token appears in
+ * Prove the ENTIRE fixture is synthetic: the leak check finds nothing in
  * any project name, path, session/ticket title or label. Returns
- * { ok, hits:[{pattern, where, sample}] } — the verifier asserts ok === true.
+ * { ok, hits:[{pattern}] } — the verifier asserts ok === true.
  */
 export function assertSynthetic() {
   const blob = JSON.stringify({ PROJECTS, SESSIONS, RUNNING, BOARD, SHOTS });
   const hits = [];
-  for (const p of LEAK_PATTERNS) {
-    const m = p.re.exec(blob);
-    if (m) hits.push({ pattern: p.name, sample: blob.slice(Math.max(0, m.index - 20), m.index + 20) });
-  }
+  for (const h of findLeaks(blob)) hits.push({ pattern: h.token });
   // A positive assertion of the synthetic project names, so "the fixture went
   // empty / got swapped for real data" fails loudly rather than passing vacuously.
   const names = PROJECTS.map((p) => p.name);

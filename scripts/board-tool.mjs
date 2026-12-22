@@ -188,7 +188,9 @@ async function leakScanner() {
   if (!fs.existsSync(mod)) {
     throw new Refusal('no-leak-detector', `scripts/lib/leak-tokens.mjs is not present at ${path.relative(DEFAULT_ROOT, mod)} — refusing to write a ticket that was never scanned for private tokens`);
   }
-  LEAK = await import(url.pathToFileURL(mod).href);
+  const leak = await import(url.pathToFileURL(mod).href);
+  if (leak.PRIVATE_NAMES_PROBLEM) throw new Refusal('no-private-names', `${leak.PRIVATE_NAMES_PROBLEM} — nothing was written`);
+  LEAK = leak;
   return LEAK;
 }
 

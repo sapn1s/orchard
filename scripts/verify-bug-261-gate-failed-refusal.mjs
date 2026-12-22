@@ -39,6 +39,7 @@
  * never mutated. The mini-host mirrors src/server/index.ts's decide route body
  * (field validation, secret gate, evaluateGitWrite, the BUG-261 refusalKind).
  */
+import './lib/example-private-names.mjs';
 import http from 'node:http';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';

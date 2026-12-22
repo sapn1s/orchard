@@ -35,6 +35,7 @@
  * Spawns no server, touches no port, and never writes inside the real repo.
  */
 
+import './lib/example-private-names.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
@@ -80,13 +81,13 @@ const BOARD = path.join(ROOT, 'docs', 'bugs');
 
 function setup() {
   fs.mkdirSync(path.join(ROOT, 'docs'), { recursive: true });
-  fs.cpSync(REAL_BOARD, BOARD, { recursive: true });
+  fs.cpSync(REAL_BOARD, BOARD, { recursive: true, filter: (p) => path.basename(p) !== '.git' });
   fs.mkdirSync(path.join(ROOT, 'scripts'), { recursive: true });
   // The REAL gate, so `commit`'s refusal is the real gate's refusal. leak-gate.mjs
   // imports lib/leak-tokens.mjs (the shared token list), so that sibling must
   // travel with it or the copied gate cannot resolve its import.
   fs.mkdirSync(path.join(ROOT, 'scripts', 'lib'), { recursive: true });
-  for (const s of ['gate.mjs', 'leak-gate.mjs', 'check-nul.mjs', 'lib/leak-tokens.mjs']) {
+  for (const s of ['gate.mjs', 'leak-gate.mjs', 'check-nul.mjs', 'check-unicode-separators.mjs', ...['leak-tokens', 'private-names', 'leak-source', 'own-project', 'refusal-format'].map((m) => `lib/${m}.mjs`)]) {
     fs.copyFileSync(path.join(REPO, 'scripts', s), path.join(ROOT, 'scripts', s));
   }
   // No `typecheck` script: gate.mjs then reports it SKIPPED and the leak-gate is
@@ -293,7 +294,7 @@ async function main() {
   // `genBoard` run on it and nothing else.
   const CONTROL = path.join(scratch, 'control', 'docs', 'bugs');
   fs.mkdirSync(path.dirname(CONTROL), { recursive: true });
-  fs.cpSync(REAL_BOARD, CONTROL, { recursive: true });
+  fs.cpSync(REAL_BOARD, CONTROL, { recursive: true, filter: (p) => path.basename(p) !== '.git' });
   genBoard(CONTROL);
   const controlIndex = fs.readFileSync(path.join(CONTROL, 'INDEX.md'), 'utf8');
   const touchedIds = new Set([FILED_ID, legacyId]);

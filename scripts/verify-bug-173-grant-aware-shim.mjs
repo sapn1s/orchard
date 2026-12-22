@@ -55,6 +55,7 @@
  * fail-closed); that route's registry/hostPath/readBody wiring is covered by the
  * typecheck gate and the code audit (see the BUG-173 Activity log).
  */
+import './lib/example-private-names.mjs';
 import http from 'node:http';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';

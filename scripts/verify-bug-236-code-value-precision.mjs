@@ -6,6 +6,8 @@
 // Rounds 1–4 taught the matcher "this credential-shaped thing is really code" four ways and
 // each was broken. Round 5 deletes all of it: detection is HEAD's (FEAT-130/156) plus purely
 // ADDITIVE literal forms, and a false positive is resolved by a reviewed single-LINE waiver.
+// BUG-268 later added one exception, by file type: in source code an expression such as
+// `data.passwordField` is not a value (verify-bug-268-secret-value.mjs; G1a below).
 //
 //   S  detection ⊇ HEAD — HEAD's module (read-only `git show HEAD:`) vs the working module over
 //      (1) every input the FEAT-130 suite feeds the matcher (recorded through a loader hook),
@@ -448,13 +450,19 @@ process.stderr.write('fake-git: refused ' + j + '\\n'); process.exit(128);
 const gateRun = (dir, extra = []) => spawnSync(process.execPath, [GATE, ...extra], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${SHIM_DIR}:${process.env.PATH}` } });
 {
   const D = path.join(TMP, 'repo1'); fs.mkdirSync(path.join(D, 'src'), { recursive: true });
-  const codeLine = `const ${PW} = data.${PW}Field;`;           // the BUG-236 false-positive shape
+  const codeLine = `const ${PW} = ${Q}${SEC2}${Q};`;          // a literal in code: reported, waivable
+  const exprLine = `const ${PW} = data.${PW}Field;`;           // the BUG-236 shape: code, no value in it
   const fixLine = `${AK}: ${Q}${SEC}${Q}`;
-  fs.writeFileSync(path.join(D, 'src', 'login.ts'), `import x from 'y';\n${codeLine}\n`);
+  fs.writeFileSync(path.join(D, 'src', 'login.ts'), `import x from 'y';\n${codeLine}\n${exprLine}\n`);
+  fs.writeFileSync(path.join(D, 'src', 'notes.txt'), `${exprLine}\n`);
   fs.writeFileSync(path.join(D, 'fixtures.yaml'), `${fixLine}\nother: 1\n`);
   fs.writeFileSync(path.join(D, 'k.pem'), `${PEM_B}\nMIIexampleAAAA\n${PEM_E}\n`);
   let r = gateRun(D);
-  ok('G1 the BUG-236 code shape IS flagged (no suppression) and the gate fails', r.status === 1 && /login\.ts:2: \[secret assignment\]/.test(r.stderr), r.stderr.slice(0, 300));
+  ok('G1 a credential literal on a code line IS flagged and the gate fails', r.status === 1 && /login\.ts:2: \[secret assignment\]/.test(r.stderr), r.stderr.slice(0, 300));
+  // Since BUG-268 the gate knows a source file from other text, by its extension.
+  ok('G1a the BUG-236 shape (a property read) is code in a .ts file, and is still flagged in a text file',
+    !/login\.ts:3:/.test(r.stderr) && /notes\.txt:1: \[secret assignment\]/.test(r.stderr), r.stderr.slice(0, 400));
+  fs.rmSync(path.join(D, 'src', 'notes.txt'));
   ok('G1b the PEM hit prints NOT waivable, the others print a line: hint', /k\.pem:1: \[private key \(PEM header\)\].*NOT waivable/.test(r.stderr) && /line:sha256:[0-9a-f]{64} in:fixtures\.yaml/.test(r.stderr));
   const dr = gateRun(D, ['--draft-waivers', D]);
   ok('D1 --draft-waivers exits 1 (not a pass) and prints a DRAFT-marked, empty-reason entry per waivable credential hit', dr.status === 1 && (dr.stdout.match(/^DRAFT token:[^\n]*because:$/mg) ?? []).length === 2 && !/^token:/m.test(dr.stdout) && /NOT waivable/.test(dr.stdout), dr.stdout.slice(0, 500));

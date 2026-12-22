@@ -332,7 +332,11 @@ async function main() {
   await expect('G2 fence present, malformed JSON -> BLOCK', payload(tmpFile('g2.jsonl', jsonl([asst('```orchard-digest\n{items: not valid json,,}\n```\nprose')]))), 'BLOCK');
   await expect('G3 fence present, empty items -> BLOCK', payload(tmpFile('g3.jsonl', jsonl([asst('```orchard-digest\n{"items":[]}\n```\nprose')]))), 'BLOCK');
   await expect('G4 items present but all blank text -> BLOCK', payload(tmpFile('g4.jsonl', jsonl([asst('```orchard-digest\n{"items":[{"text":"   ","kind":"done"}]}\n```\nprose')]))), 'BLOCK');
-  await expect('G5 digest NOT at top (prose first) -> BLOCK', payload(tmpFile('g5.jsonl', jsonl([asst('Intro line first.\n```orchard-digest\n{"items":[{"text":"a","kind":"done"}]}\n```')]))), 'BLOCK');
+  // The digest may follow a short lead-in (3 lines, 200 characters), and nothing longer.
+  const bodyDigest = '```orchard-digest\n{"items":[{"text":"a","kind":"done"}]}\n```';
+  await expect('G5 digest after a long passage of prose -> BLOCK', payload(tmpFile('g5.jsonl', jsonl([asst(SUB + '\n' + bodyDigest)]))), 'BLOCK');
+  await expect('G5b digest after four short lines -> BLOCK', payload(tmpFile('g5b.jsonl', jsonl([asst('One.\nTwo.\nThree.\nFour.\n' + bodyDigest + '\n' + SUB)]))), 'BLOCK');
+  await expect('G5c digest after one short line -> ALLOW', payload(tmpFile('g5c.jsonl', jsonl([asst('Intro line first.\n' + bodyDigest + '\n' + SUB)]))), 'ALLOW');
 
   /* ── H. Disable switch + per-project opt-out ───────────────────────────── */
   await expect('H1 ORCHARD_STOP_HOOK_DISABLED=1 + non-compliant -> ALLOW', payload(noDigest), 'ALLOW', { ORCHARD_STOP_HOOK_DISABLED: '1' });

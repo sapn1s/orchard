@@ -118,12 +118,28 @@ console.log('FEAT-083 adversarial — hammering parseDigest for content loss / X
  * GROUP B — fence placement / framing hostility.
  * ===================================================================== */
 {
-  // Fence NOT at the start: real prose precedes it -> not a leading digest.
-  const b1 = 'ZZLEADZZ real words first.\n\n' + fence('{"items":[{"text":"ZZBODYZZ"}]}') + '\n\nZZTAILZZ';
-  check('B/preceded-by-prose: parse-null', parseDigest(b1) === null, 'matched a non-leading fence');
-  survives('B/preceded-by-prose: lead survives', b1, 'ZZLEADZZ');
-  survives('B/preceded-by-prose: json survives', b1, 'ZZBODYZZ');
-  survives('B/preceded-by-prose: tail survives', b1, 'ZZTAILZZ');
+  // A short lead-in before the fence is tolerated (at most 3 non-blank lines and
+  // 200 characters): the digest is lifted, and the lead-in is still shown.
+  const digestB = fence('{"items":[{"text":"ZZBODYZZ"}]}') + '\n\nZZTAILZZ';
+  for (const [label, lead] of [
+    ['one line', 'ZZLEADZZ real words first.\n\n'],
+    ['three lines', 'ZZLEADZZ one.\ntwo.\n\nthree.\n'],
+    ['200 characters', 'ZZLEADZZ' + 'x'.repeat(192) + '\n'],
+  ]) {
+    const t = lead + digestB;
+    check(`B/short-lead-in (${label}): parses`, parseDigest(t)?.items[0]?.text === 'ZZBODYZZ', 'a short lead-in defeated the digest');
+    for (const m of ['ZZLEADZZ', 'ZZBODYZZ', 'ZZTAILZZ']) survives(`B/short-lead-in (${label}): ${m} survives`, t, m);
+  }
+  // Past any one of those bounds the fence is part of the body, not a leading digest.
+  for (const [label, lead] of [
+    ['four lines', 'ZZLEADZZ one.\ntwo.\nthree.\nfour.\n\n'],
+    ['201 characters', 'ZZLEADZZ' + 'x'.repeat(193) + '\n'],
+    ['a code block', 'ZZLEADZZ\n```\nsome code\n```\n'],
+  ]) {
+    const t = lead + digestB;
+    check(`B/preceded-by-prose (${label}): parse-null`, parseDigest(t) === null, 'matched a non-leading fence');
+    for (const m of ['ZZLEADZZ', 'ZZBODYZZ', 'ZZTAILZZ']) survives(`B/preceded-by-prose (${label}): ${m} survives`, t, m);
+  }
 
   // Trailing garbage on the info line -> not a valid orchard-digest fence.
   const b2 = '```orchard-digest EXTRA-ZZINFOZZ\n{"items":[{"text":"ZZBODYZZ"}]}\n```\n\nZZTAILZZ';

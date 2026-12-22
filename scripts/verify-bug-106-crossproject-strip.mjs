@@ -424,7 +424,7 @@ async function main() {
     // A fresh empty B has no on-disk session to open, so assert the invariant via the
     // owner field directly: were B to own the dock, the dock would not be foreign.
     st.openProjectId = B_ID; // simulate "a session in B is now the open dock owner"
-    st.current.projectId = B_ID;
+    st.current = { ...st.current, projectId: B_ID }; // the current view is replaced, never edited in place
     check('WQ-5 OPEN-IN-SECOND: once B owns the open dock, the dock is no longer foreign (re-scoped to the new owner)',
       S.dockIsForeign() === false, `foreign=${S.dockIsForeign()} owner=${st.openProjectId === B_ID ? 'B' : st.openProjectId}`);
   } finally {

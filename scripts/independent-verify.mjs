@@ -690,12 +690,12 @@ export function safeWriteInRoom(dir, rel, body, mode) {
 /**
  * Write a file that MUST NOT follow a symlink at its final component (round-8).
  * `O_NOFOLLOW` makes `open` fail (ELOOP) rather than write through a symlink, so
- * a committed OR verifier-planted symlink at a harness-written spool path
- * (`.vrun/alive`, `.vrun/res/*`) can never redirect the write onto declared code
+ * a verifier-planted symlink at a harness-written spool path
+ * (`<spool>/alive`, `<spool>/res/*`) can never redirect the write onto declared code
  * or out of the room. Returns true on success; callers treat false as "spool
  * gone / under attack" (fail-safe: the heartbeat goes stale → vrun exits, the
  * authoritative record stays in memory). Intermediate components are harness-
- * created (the `.vrun` dir is refused if the export already contains it).
+ * created: the spool is a fresh directory outside the room.
  */
 export function writeNoFollow(p, data) {
   let fd;
@@ -1448,14 +1448,14 @@ async function buildCleanroom(repo, rev, { allowed = [] } = {}) {
   // path is INSIDE the writable workspace (verified 2026-08-14 via `codex exec
   // --sandbox workspace-write`; both an in-workspace and an out-of-workspace
   // socket returned `EPERM connect`). So the socket is replaced by a FILE
-  // SPOOL under the workspace: `.vrun/req/<nonce>.json` (the verifier drops the
-  // command; workspace-write grants that write) and `.vrun/res/<nonce>.json`
+  // SPOOL: `<spool>/req/<nonce>.json` (the verifier drops the command;
+  // workspace-write grants that write) and `<spool>/res/<nonce>.json`
   // (this process writes the result). Both directions are ordinary file I/O,
   // which the sandbox permits.
   //
   // The provenance property is UNCHANGED by the transport swap, because the
   // authority was never the transport — it is this process's in-memory
-  // `entries`. The spool lives in the workspace and IS writable by the
+  // `entries`. The spool (see ROUND-9 below for where) IS writable by the
   // verifier, but that buys nothing: a forged `.res` file (or a hand-written
   // manifest.jsonl / `<id>.out`) names an id this process never recorded, and
   // `composeVerdict`/`manifestCheck` reject any citation of an id absent from

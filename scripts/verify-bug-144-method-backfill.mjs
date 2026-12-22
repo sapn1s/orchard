@@ -8,7 +8,8 @@
  *      look (tools:{}, instructions:[]) reports coherent:false; the v2-only shape
  *      reports extensionOnly:true. Anchored to a fixed reconstruction, not HEAD.
  *   2. Realistic-state fixture — all five real shapes plus a deliberate opt-out
- *      plus a bad-order row — is backfilled to a base-first coherent stack.
+ *      plus a bad-order row — is backfilled to the current agreement (v4) alone,
+ *      which replaces the older v1/v2/v3 texts instead of stacking on them.
  *   3. The deliberate opt-out (stamped, instructions:[]) is NOT overridden.
  *   4. Idempotent: a second --apply run changes the registry file not one byte.
  *   5. ensureScratchProject() produces a coherent, stamped stack.
@@ -46,6 +47,9 @@ const { validateProjectPatch } = await import(path.join(REPO, 'src/server/valida
 
 const V1 = 'working-agreement';
 const V2 = 'working-agreement-v2';
+const V4 = 'working-agreement-v4';
+/** Exactly one agreement attached, the current one: older texts are replaced, never kept beside it. */
+const isCurrentOnly = (w) => w.coherent === true && w.enabledIds.length === 1 && w.enabledIds[0] === V4;
 const ref = (templateId, enabled = true) => ({ templateId, enabled });
 
 /** A fresh isolated data dir with a registry.json written from `projects`. */
@@ -92,7 +96,7 @@ const FIXTURE = [
   row('legacy-empty-tools', { instructions: [], tools: {} }),
   row('legacy-populated-tools', { instructions: [], tools: { serena: true, playwright: false } }),
   row('ext-only', { instructions: [ref(V2)], tools: { serena: true, playwright: true } }),
-  row('coherent-both', { instructions: [ref(V1), ref(V2)], tools: { serena: true } }),
+  row('coherent-both', { instructions: [ref(V1), ref('pattern-manager-subagent-tree'), ref(V2)], tools: { serena: true } }),
   row('bad-order', { instructions: [ref(V2), ref(V1)] }),
   row('legacy-scratch-like', { instructions: [], tools: { serena: true, playwright: false } }),
   // Deliberate opt-out: applyMethod:false leaves instructions:[] but STAMPS the
@@ -113,7 +117,7 @@ section('1. MUST-FAIL BEFORE — the fixed reconstruction is genuinely broken');
   ok(stampOf(findRow(FIXTURE, 'opted-out')) === reg.CURRENT_METHOD_VERSION, 'opt-out row is stamped before backfill');
 }
 
-section('2+3. Backfill the fixture — coherent stacks, opt-out preserved');
+section('2+3. Backfill the fixture — the current agreement alone, opt-out preserved');
 const fx = mkRegistry('fixture', FIXTURE);
 {
   const dry = runBackfill(fx.dir, false);
@@ -127,9 +131,10 @@ const fx = mkRegistry('fixture', FIXTURE);
   const rows = readReg(fx.file);
   for (const id of ['legacy-empty-tools', 'legacy-populated-tools', 'ext-only', 'coherent-both', 'bad-order', 'legacy-scratch-like']) {
     const w = waOf(findRow(rows, id));
-    ok(w.coherent === true && w.enabledIds[0] === V1 && w.enabledIds[1] === V2, `${id}: base-first coherent stack after backfill`);
+    ok(isCurrentOnly(w), `${id}: exactly the current agreement after backfill`);
     ok(stampOf(findRow(rows, id)) === reg.CURRENT_METHOD_VERSION, `${id}: stamped after backfill`);
   }
+  ok(findRow(rows, 'coherent-both').settings.instructions.some((r) => r.templateId === 'pattern-manager-subagent-tree' && r.enabled), 'an unrelated instruction is kept through backfill');
   // tools preserved (MCP is not the problem — must not be clobbered).
   ok(JSON.stringify(findRow(rows, 'legacy-populated-tools').settings.tools) === JSON.stringify({ serena: true, playwright: false }), 'populated tools preserved through backfill');
   // opt-out untouched.
@@ -165,11 +170,11 @@ section('5. ensureScratchProject() produces a coherent, stamped stack');
   try {
     const scratch = reg.ensureScratchProject();
     const w = waOf(scratch);
-    ok(w.coherent === true && w.enabledIds[0] === V1 && w.enabledIds[1] === V2, 'ensureScratchProject: base-first coherent WA stack');
+    ok(isCurrentOnly(w), 'ensureScratchProject: exactly the current agreement');
     ok(stampOf(scratch) === reg.CURRENT_METHOD_VERSION, 'ensureScratchProject: method version stamped');
     // idempotent — second call returns same coherent row, no duplicate WA refs.
     const again = reg.ensureScratchProject();
-    ok(again.settings.instructions.filter((r) => r.templateId === V1).length === 1, 'ensureScratchProject idempotent: no duplicate base ref');
+    ok(again.settings.instructions.filter((r) => r.templateId === V4).length === 1, 'ensureScratchProject idempotent: no duplicate ref');
   } finally {
     if (prevData === undefined) delete process.env.CLAUDE_STATION_DATA; else process.env.CLAUDE_STATION_DATA = prevData;
     if (prevScratch === undefined) delete process.env.CLAUDE_STATION_SCRATCH_DIR; else process.env.CLAUDE_STATION_SCRATCH_DIR = prevScratch;

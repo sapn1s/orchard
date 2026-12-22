@@ -202,8 +202,16 @@ async function main() {
     // ===== F: an ALL-STALE project compresses to a compact fold, not a wall =====
     const stale = Array.from({ length: 8 }, (_, i) => mk(`s${i}`, (10 + i) * DAY, 2));
     gr = setList(stale, seenNow(stale.map((x) => x.sessionId)));
-    check('F: 8 stale brief sessions all fold to "N more" (compact, not a wall of clutter)',
-      rowTitles(gr).length === 0 && /\b8 more\b/.test(moreBtn(gr)?.textContent.trim() ?? ''),
+    // BUG-315: a list with nothing in it over "8 more" hid the user's own sessions, so when
+    // nothing is recent the newest MIN_SEATS are shown and the rest fold.
+    check('F: 8 stale brief sessions: the 4 newest are shown, the other 4 fold (neither empty nor a wall)',
+      rowTitles(gr).length === 4 && stale.slice(0, 4).every((x) => shows(gr, x.sessionId))
+        && /\b4 more\b/.test(moreBtn(gr)?.textContent.trim() ?? ''),
+      `rows=${rowTitles(gr).length} more=${moreBtn(gr)?.textContent.trim()}`);
+    const fresh = mk('fresh', HOUR, 2);
+    gr = setList([fresh, ...stale], seenNow(['fresh', ...stale.map((x) => x.sessionId)]));
+    check('F: with one recent session beside them, all 8 stale ones fold',
+      rowTitles(gr).length === 1 && shows(gr, 'fresh') && /\b8 more\b/.test(moreBtn(gr)?.textContent.trim() ?? ''),
       `rows=${rowTitles(gr).length} more=${moreBtn(gr)?.textContent.trim()}`);
     check('F: lifting the window reveals every stale session',
       (() => { moreBtn(groupOf()).click(); const g2 = groupOf(); return stale.every((x) => shows(g2, x.sessionId)); })(),

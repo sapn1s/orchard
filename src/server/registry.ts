@@ -349,10 +349,9 @@ export function responseDigestOf(project: Project): ResponseDigestSettings {
 /**
  * FEAT-096 phase 2 — per-project enforcement of the orchestrator tool profile.
  *
- * DEFAULT OFF, and that is not timidity: turning this on removes tools from a
- * session, so it is tried on ONE project before the fleet and reverts by
- * setting `enabled: false` (no restart, no migration, nothing to undo — the
- * next session simply launches without the hook).
+ * On by default (see `defaultOrchestratorProfileSettings`). A project turns it off
+ * with `enabled: false`: no restart, no migration, nothing to undo — the next
+ * session simply launches without the hook.
  *
  * WHY IT IS NOT `allowedTools` / `disallowedTools`, which already exist two
  * fields above and are what FEAT-096's ticket said to use: `allowedTools` is an

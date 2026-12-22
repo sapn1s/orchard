@@ -12,8 +12,8 @@
  *   B. PRUNE TOOL: reach-log-prune.mjs keeps a backup, removes only fixture lines, keeps torn lines.
  *   C. DOM (real headless browser, isolated scratch server, fixture project):
  *      1 duration — the status says "Off" / "On until you turn it off" / "On until HH:MM (…left)";
- *        one "How long" choice (For 30 minutes | Until I turn it off); switching a standing grant to
- *        30 minutes really ends the standing one; an active timed pass opens on "30 minutes".
+ *        one "How long" choice (For a set time | Until I turn it off); switching a standing grant to
+ *        30 minutes really ends the standing one; an active timed pass opens on "For a set time".
  *      2 mode — ONE "How agents work" choice (Direct commits / Soft releases / Ticket branches
  *        (pilot)), each with a one-line explanation, mapped onto the SAME stored fields
  *        (release.opt_in, branchMode.enabled) with the same mutual exclusion.
@@ -146,7 +146,7 @@ try {
   await section('C1 duration: off state, the one "How long" choice, plain status', async () => {
     await openPanel(); const v = await view();
     check('fresh project: status says Off (agents can’t commit or push)', v.status === 'off' && /^Off: agents can’t commit or push/.test(v.statusText), v.statusText);
-    check('"How long" offers exactly "For 30 minutes" and "Until I turn it off", as radios', JSON.stringify(v.dur.map((o) => o.label)) === '["For 30 minutes","Until I turn it off"]' && v.dur.every((o) => o.role === 'radio' && o.hint), v.dur);
+    check('"How long" offers exactly "For a set time" and "Until I turn it off", as radios', JSON.stringify(v.dur.map((o) => o.label)) === '["For a set time","Until I turn it off"]' && v.dur.every((o) => o.role === 'radio' && o.hint), v.dur);
     check('with nothing granted it opens on "Until I turn it off" and Save says so', v.dur.find((o) => o.v === 'standing')?.on && v.save === 'Allow until I turn it off', { dur: v.dur, save: v.save });
     check('no Turn off button while nothing is on', v.off === null, v.off);
     await shoot('agit-panel-off');
@@ -196,14 +196,14 @@ try {
 
   await section('C1c duration: switch to 30 minutes; an active timed pass shows its expiry', async () => {
     await openPanel(); await pick('gt-gw-dur', 'timed'); let v = await view();
-    check('choosing 30 minutes over a standing grant explains it replaces it; Save says "Switch to 30 minutes"', v.save === 'Switch to 30 minutes' && /replaces the current “until you turn it off” permission/.test(v.text), { save: v.save });
+    check('choosing 30 minutes over a standing grant explains it replaces it; Save says "Switch to 30 min"', v.save === 'Switch to 30 min' && /replaces the current “until you turn it off” permission/.test(v.text), { save: v.save });
     check('the 30-minute view hides the standing-only choices (no mode choice)', v.mode.length === 0, v.mode.length);
     await save();
     const g = (await j('GET', gw)).d;
     check('standing grant ended, a 30-minute pass is live', g?.policy?.mode === 'none' && g?.grant?.scope === 'duration' && g.timedGrant?.expiresInMs > 29 * 60_000, { mode: g?.policy?.mode, grant: g?.grant?.scope, left: g?.timedGrant?.expiresInMs });
     await openPanel(); v = await view();
     check('reopened: status "On until HH:MM (…m left)", a timed pass, ends on restart', v.status === 'timed' && /On until \d{1,2}:\d{2}.*\(\d+m left\)/.test(v.statusText) && /sooner if Orchard restarts/.test(v.statusText), v.statusText);
-    check('an active timed pass opens on "For 30 minutes" with Save "Restart the 30 minutes"', v.dur.find((o) => o.v === 'timed')?.on && v.save === 'Restart the 30 minutes', { dur: v.dur, save: v.save });
+    check('an active timed pass opens on "For a set time" with Save "Restart for 30 min"', v.dur.find((o) => o.v === 'timed')?.on && v.save === 'Restart for 30 min', { dur: v.dur, save: v.save });
     await shoot('agit-panel-timed');
     await page.click('.gt-gw-panel .gt-gw-revoke2'); await sleep(600);
     const g2 = (await j('GET', gw)).d;

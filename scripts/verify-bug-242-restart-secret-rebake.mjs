@@ -191,16 +191,16 @@ const server = http.createServer(async (req,res) => {
   if (req.url === '/_test/install') { const b=JSON.parse(raw||'{}'); const h=installGitShim(BASE,{ baseDir:b.baseDir, grantKey:b.grantKey, hostUrl:b.hostUrl, shimAuth:getShimSecret, shimBootId:getShimBootId, windowKey:b.windowKey }); return send(res,{ ok:true, shimDir:h.shimDir }); }
   if (req.url === '/_test/adopt') { const b=JSON.parse(raw||'{}'); const h=installGitShim(BASE,{ grantKey:b.grantKey, hostUrl:b.hostUrl, shimAuth:getShimSecret, shimBootId:getShimBootId, windowKey:b.windowKey, reuseDir:b.shimDir }); return send(res,{ ok:true, shimDir:h.shimDir }); }
   if (req.method==='POST' && req.url==='/api/git-shim/decide') {
-    let body; try { body = JSON.parse(raw||'{}'); } catch { return send(res,{allow:false,reason:'unreadable'}); }
+    let body; try { body = JSON.parse(raw||'{}'); } catch { return send(res,{allow:false,reason:'unreadable',refusalKind:'error'}); }
     const grantKey = typeof body.grantKey==='string'&&body.grantKey?body.grantKey:null;
     const argv = Array.isArray(body.argv)?body.argv.filter(a=>typeof a==='string'):null;
     const sessionLabel = typeof body.sessionLabel==='string'?body.sessionLabel:null;
     const shimAuth = typeof body.shimAuth==='string'?body.shimAuth:null;
     const shimBootId = typeof body.shimBootId==='string'?body.shimBootId:null;
-    if (!grantKey||!argv) return send(res,{allow:false,reason:'required'});
+    if (!grantKey||!argv) return send(res,{allow:false,reason:'required',refusalKind:'error'});
     if (!isShimSecretValid(shimAuth)) {
       const stale = shimBootId && shimBootId !== getShimBootId();
-      return send(res,{ allow:false, reason: stale ? 'git-shim decide: server restarted; this shim\\'s secret is stale — it re-bakes to the new secret on the session\\'s next tool call (BUG-242), then retry' : 'git-shim decide: missing or invalid shim secret — failing closed' });
+      return send(res,{ allow:false, reason: stale ? 'git-shim decide: server restarted; this shim\\'s secret is stale — it re-bakes to the new secret on the session\\'s next tool call (BUG-242), then retry' : 'git-shim decide: missing or invalid shim secret — failing closed', refusalKind: 'error' });
     }
     const d = evaluateGitWrite({ argv, projectKey:grantKey, sessionLabel, runLeakGate:()=>({ok:true,detail:''}) });
     return send(res,{ allow:!!d.allow, reason:d.reason??null, offender:d.offender??null });
@@ -235,6 +235,12 @@ const shimAdd = (dir, env) => spawnSync('git', ['add', 'b'], { cwd: dir, env, en
 const isStaged = (g, f) => g('diff', '--cached', '--name-only').stdout.split('\n').includes(f);
 
 async function e2eLeg() {
+  // The stand-in host below answers as the real route does. The shim prints the host's reason only
+  // for a refusal marked 'error', so check that the real route marks this one.
+  const route = fs.readFileSync(path.join(DIR, '..', 'src', 'server', 'index.ts'), 'utf8');
+  const at = route.indexOf('if (!isShimSecretValid(shimAuth)) {');
+  const branch = route.slice(at, route.indexOf('return true;', at));
+  ok(at > 0 && /server restarted; this shim/.test(branch) && /refusalKind: 'error'/.test(branch), "the real route sends the stale-secret reason marked refusalKind 'error', as the stand-in does");
   console.log('\n[e2e] two real host processes = a genuine restart; real subprocess `git add` through the shim');
   // ── server A: install a shim baked with A's secret; grant; the add SUCCEEDS ──
   const a = await startHost();

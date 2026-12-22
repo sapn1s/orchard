@@ -4,12 +4,12 @@
  *
  *   An agent-started session (startedBy:'agent') folds out of the DEFAULT view;
  *   a user-started one stays. "N more" reveals the folded agent rows (they are
- *   never permanently unreachable). A LIVE agent session, and the OPEN one, are
- *   NEVER folded — running/on-screen work always shows.
+ *   never permanently unreachable). An agent session stays folded even while it is
+ *   live or open (BUG-193: it is not one the user works in); a user's own live or
+ *   open session always shows, whatever its age.
  *
  * ORCHARD_APP_JS overrides which app.js is loaded, so the SAME assertions can be
- * run against a copy with the fold removed — the must-FAIL control (see
- * verify-session-provenance-fold-mustfail.mjs).
+ * run against a copy with the fold removed — the must-FAIL control.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -153,20 +153,26 @@ async function main() {
     check('"N more" reveals every folded agent session',
       agents.every((a) => showsIn(gr, a.displayTitle)), rowTitles(gr));
 
-    // ----- LIVE and OPEN agent sessions are NEVER folded -----
+    // ----- live or open: the user's own session always shows, an agent's stays folded -----
     const liveAgent = mk('ALIVE', 'BUG-500-live', 5 * HOUR, { startedBy: 'agent', live: true });
     const openAgent = mk('AOPEN', 'BUG-501-open', 6 * HOUR, { startedBy: 'agent' });
-    const list2 = [...users, ...agents, liveAgent, openAgent];
+    const DAY = 24 * HOUR;
+    const liveOld = mk('ULIVE', 'my-old-running-thread', 40 * DAY, { live: true });
+    const old = mk('UOLD', 'my-old-thread', 41 * DAY);
+    const list2 = [...users, ...agents, liveAgent, openAgent, liveOld, old];
+    st.seen = new Map(list2.map((x) => [x.sessionId, new Date().toISOString()]));
     st.current = { projectId: PID, encodedDir: ENC, sessionId: 'AOPEN', title: null, os: null };
     st.sessions.set(PID, { loaded: true, loading: false, error: null, list: list2, shown: 6, windowed: true, encodedDir: ENC, dirs: [] });
     S.renderTree();
     gr = groupOf();
-    check('a LIVE agent-started session is NEVER folded (running work always shows)',
-      showsIn(gr, 'BUG-500-live'), rowTitles(gr));
-    check('the OPEN agent-started session is NEVER folded (on-screen always shows)',
-      showsIn(gr, 'BUG-501-open'), rowTitles(gr));
-    check('the non-live, non-open agent rows still fold while live/open show',
-      agents.every((a) => !showsIn(gr, a.displayTitle)), rowTitles(gr));
+    check('a live agent-started session stays folded', !showsIn(gr, 'BUG-500-live'), rowTitles(gr));
+    check('the open agent-started session stays folded', !showsIn(gr, 'BUG-501-open'), rowTitles(gr));
+    check('the other agent rows stay folded', agents.every((a) => !showsIn(gr, a.displayTitle)), rowTitles(gr));
+    check('the user\'s own LIVE session shows although it is 40 days old', showsIn(gr, 'my-old-running-thread'), rowTitles(gr));
+    check('control: an equally old one that is not live folds', !showsIn(gr, 'my-old-thread'), rowTitles(gr));
+    st.current = { projectId: PID, encodedDir: ENC, sessionId: 'UOLD', title: null, os: null };
+    S.renderTree();
+    check('the user\'s own OPEN session shows although it is old', showsIn(groupOf(), 'my-old-thread'), rowTitles(groupOf()));
   } finally {
     try {
       const st2 = win.__station?.state;

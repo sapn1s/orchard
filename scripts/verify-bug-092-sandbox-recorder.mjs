@@ -6,14 +6,16 @@
  * because the run recorder was a unix-domain socket, and codex `workspace-write`
  * blocks AF_UNIX `connect()` with EPERM — empirically, even when the socket path
  * is INSIDE the writable workspace (a seccomp block on the syscall, not a
- * Landlock path block). The fix replaces the socket with an in-workspace FILE
- * SPOOL (`.vrun/req` + `.vrun/res`), which the sandbox permits, while keeping
+ * Landlock path block). The fix replaces the socket with a FILE SPOOL (a `req`
+ * and a `res` folder), which the sandbox permits, while keeping
  * the authoritative manifest in the harness's memory so forgery stays detectable.
  *
  * What this proves WITHOUT a provider:
  *  (A) SHAPE — the vrun.mjs the harness generates is the file-spool client (no
- *      `net`/socket; it talks to `.vrun/req`/`.vrun/res`), and the harness owns
- *      a heartbeat so a dead recorder is detected, never hung on.
+ *      `net`/socket), the spool is outside the workspace but in the system
+ *      temp folder, which the sandbox also lets it write to (BUG-186 round 9:
+ *      inside the workspace, a committed symlink could redirect the harness's
+ *      writes), and a heartbeat shows a dead recorder.
  *  (B) END-TO-END (in process) — a plain client whose cwd IS the workspace can
  *      record a run through vrun.mjs and read back the harness-assigned id, and
  *      the harness's in-memory manifest holds exactly that run. This is the
@@ -79,35 +81,40 @@ function buildKeptRoom() {
 console.log('\n(A) the harness-generated vrun.mjs is the file-spool client (not a socket)');
 
 const built = buildKeptRoom();
+/** The spool paths baked into a generated client. */
+const spoolOf = (src) => Object.fromEntries(['REQ', 'RES', 'ALIVE'].map((k) => [k, new RegExp(`const ${k} = "([^"]+)"`).exec(src)?.[1] ?? null]));
+let spool = { REQ: null, RES: null, ALIVE: null };
 if (!built.room || !fs.existsSync(path.join(built.room, 'vrun.mjs'))) {
   check('a clean room with a vrun.mjs was built', false, built.stderr.slice(0, 300));
 } else {
   const src = fs.readFileSync(path.join(built.room, 'vrun.mjs'), 'utf8');
+  spool = spoolOf(src);
   check('vrun.mjs is a FILE-SPOOL client — no unix socket (AF_UNIX connect is blocked by the codex sandbox)',
-    !/node:net|net\.connect|\.sock\b/.test(src) && /\.vrun/.test(src) && /req/.test(src) && /res/.test(src),
+    !/node:net|net\.connect|\.sock\b/.test(src) && !!spool.REQ && !!spool.RES,
     src.split('\n').find((l) => l.includes('const REQ') || l.includes('const RES')) ?? 'no spool consts found');
   check('vrun.mjs carries a LIVENESS check (a dead recorder is detected, never hung on or forged around)',
     /ALIVE/.test(src) && /STALE_MS/.test(src),
     'vrun reads the harness heartbeat before/while waiting');
-  check('the request/response spool lives INSIDE the workspace (the writable root the sandbox grants)',
-    src.includes(built.room), `workspace=${built.room}`);
+  check('the spool is OUTSIDE the workspace, so nothing in the workspace can redirect a harness write',
+    Object.values(spool).every((p) => p && path.relative(built.room, p).startsWith('..')), `workspace=${built.room} spool=${spool.REQ}`);
+  check('  …and in the system temp folder, the other place the sandbox lets the client write',
+    Object.values(spool).every((p) => p && !path.relative(os.tmpdir(), p).startsWith('..')), `tmp=${os.tmpdir()} spool=${spool.REQ}`);
 }
 
 /* ============================ (B) END-TO-END record ======================= */
 
 console.log('\n(B) a client whose cwd is the workspace records a run and reads back the harness id');
 
-if (!built.room) {
+if (!spool.REQ) {
   skipped('end-to-end record through the file spool', 'no clean room to test against');
 } else {
   // The harness that owns the recorder for the KEPT room has already exited
-  // (--print-prompt closes it). So spin a SEPARATE minimal harness that watches
-  // the same spool — this is the exact transport the live path uses, exercised
+  // (--print-prompt closes it) and removed its spool. So spin a SEPARATE minimal
+  // harness on the same paths — this is the exact transport the live path uses, exercised
   // in-process. (A real live run is exercised end-to-end by the anthropic shim
   // tests in verify-independent-verification.mjs.)
-  const reqDir = path.join(built.room, '.vrun', 'req');
-  const resDir = path.join(built.room, '.vrun', 'res');
-  const aliveFile = path.join(built.room, '.vrun', 'alive');
+  const { REQ: reqDir, RES: resDir, ALIVE: aliveFile } = spool;
+  tmpDirs.push(path.dirname(reqDir));
   fs.mkdirSync(reqDir, { recursive: true });
   fs.mkdirSync(resDir, { recursive: true });
   const harness = `
@@ -161,7 +168,7 @@ if (!built.room || !fs.existsSync(path.join(built.room, 'vrun.mjs'))) {
 } else {
   // The KEPT room's original recorder was closed on --print-prompt (heartbeat
   // removed). A fresh vrun must see no live recorder and exit 2 promptly.
-  try { fs.rmSync(path.join(built.room, '.vrun', 'alive'), { force: true }); } catch { /* */ }
+  if (spool.ALIVE) fs.rmSync(spool.ALIVE, { force: true });
   const start = Date.now();
   const r = spawnSync(process.execPath, ['./vrun.mjs', 'echo should-not-record'], { cwd: built.room, encoding: 'utf8', timeout: 15000 });
   check('vrun exits 2 and says the recorder is unavailable (dead recorder cannot be forged around)',
@@ -177,12 +184,13 @@ console.log('\n(D) real codex workspace-write sandbox records through the spool 
 
 if (process.env.CLAUDE_STATION_VERIFY_CODEX !== '1') {
   skipped('a real codex dispatch records a run through the file spool',
-    'opt-in (costs a real provider dispatch): rerun with CLAUDE_STATION_VERIFY_CODEX=1. Proven by hand 2026-08-14: `codex exec --sandbox workspace-write` recorded a run through .vrun/req+res; the same sandbox returns EPERM on AF_UNIX connect even in-workspace.');
+    'opt-in (costs a real provider dispatch): rerun with CLAUDE_STATION_VERIFY_CODEX=1. Proven by hand 2026-08-14 with the spool in the workspace: `codex exec --sandbox workspace-write` recorded a run through it; the same sandbox returns EPERM on AF_UNIX connect even in-workspace.');
 } else if (!spawnSync('sh', ['-c', 'command -v codex'], { encoding: 'utf8' }).stdout.trim()) {
   skipped('a real codex dispatch records a run through the file spool', 'codex not on PATH');
 } else {
   const ws = tmp('bug092-codex-ws-');
-  const reqDir = path.join(ws, '.vrun', 'req'); const resDir = path.join(ws, '.vrun', 'res'); const aliveFile = path.join(ws, '.vrun', 'alive');
+  const sp = tmp('bug092-codex-spool-'); // beside the workspace, in the temp folder, as the harness does
+  const reqDir = path.join(sp, 'req'); const resDir = path.join(sp, 'res'); const aliveFile = path.join(sp, 'alive');
   fs.mkdirSync(reqDir, { recursive: true }); fs.mkdirSync(resDir, { recursive: true });
   fs.writeFileSync(path.join(ws, 'vrun.mjs'), fs.readFileSync(path.join(built.room, 'vrun.mjs'), 'utf8')
     .replace(fs.readFileSync(path.join(built.room, 'vrun.mjs'), 'utf8').match(/const REQ = ("[^"]+")/)[1], JSON.stringify(reqDir))
@@ -200,7 +208,7 @@ if (process.env.CLAUDE_STATION_VERIFY_CODEX !== '1') {
   const cx = spawnSync('codex', ['exec', '--sandbox', 'workspace-write', '--cd', ws, '--skip-git-repo-check', '--color', 'never',
     'Run this single command using the recorder and report its output: node ./vrun.mjs echo recorded-under-sandbox'], { encoding: 'utf8', timeout: 180000 });
   const entries = await new Promise((resolve) => { child.once('message', (m) => resolve(m.entries)); child.send('stop'); setTimeout(() => resolve([]), 3000); });
-  check('a real codex workspace-write dispatch recorded a run through the in-workspace file spool',
+  check('a real codex workspace-write dispatch recorded a run through the file spool',
     entries.length >= 1, `harness recorded ${entries.length} run(s); codex exit=${cx.status}`);
 }
 

@@ -83,6 +83,13 @@ function makeOwnRepoCopy(prefix) {
   cp('public');         // public/lib/*.js (hook deps copied into targets)
   cp('package.json');   // the 5 repointable script VALUES
   cp('.claude');        // settings.json Stop hook
+  // This repository has since moved its own hook to .orchard/hooks. Put the copy back to the
+  // command it had when the bug happened, or the old onboard finds nothing left to change.
+  const settings = path.join(dst, '.claude', 'settings.json');
+  const now = fs.readFileSync(settings, 'utf8');
+  const then = now.replace('/.orchard/hooks/response-format-gate.mjs', '/scripts/hooks/response-format-gate.mjs');
+  if (then === now) throw new Error('fixture: the Stop hook command to put back was not found in .claude/settings.json');
+  fs.writeFileSync(settings, then);
   // onboard reads docs/TEMPLATE-ARCH.md for the arch template scaffold.
   const archTpl = path.join(repoRoot, 'docs', 'TEMPLATE-ARCH.md');
   if (fs.existsSync(archTpl)) {

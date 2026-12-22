@@ -119,16 +119,16 @@ function claudeMdHasWaPointer(hostPath: string): boolean {
 export interface WaRefState {
   /** Enabled WA template ids currently in the stack (any order). */
   enabledIds: string[];
-  /** The stable base (v1) is enabled. */
+  /** A text that stands on its own (v1 or v4) is enabled. */
   hasBase: boolean;
-  /** The living extension (v2) is enabled. */
+  /** The v2 extension is enabled. */
   hasExt: boolean;
   /**
    * The enabled WA refs form a self-contained stack. True iff the base is
-   * present — v1 is self-contained, so v1 or v1+v2 is coherent; v2 alone is not.
+   * present — v4, v1 or v1+v2 is coherent; v2 alone is not.
    */
   coherent: boolean;
-  /** Only the extension (v2) is enabled, without its base — a half-applied WA. */
+  /** Only the v2 extension is enabled, without its base — a half-applied WA. */
   extensionOnly: boolean;
 }
 
@@ -155,11 +155,10 @@ export function hasEnabledWaRef(project: Project): boolean {
 }
 
 /**
- * Build the COHERENT Working-Agreement instruction stack for `project`: the
- * stable base (v1) FIRST, then the living extension (v2), both enabled, with
- * every other existing ref preserved in place. Idempotent and repair-safe —
- * enables disabled WA refs rather than duplicating them, inserts a missing base
- * immediately before v2 (base first), and fixes a pre-existing v2-then-v1 order.
+ * Build the COHERENT Working-Agreement instruction stack for `project`: v4 alone,
+ * enabled. It stands on its own, so any v1/v2/v3 ref is removed (in any order or
+ * state, a lone v2 included) and every other existing ref is kept in place.
+ * Applying it twice gives the same stack.
  * This is the SINGLE source of the attach mutation, reused by both the wiring
  * "Apply" route and the add-project auto-apply (FEAT-089), so both take the same
  * validated PATCH path (BUG-099) rather than hand-rolling it twice.

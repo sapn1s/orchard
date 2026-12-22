@@ -379,7 +379,7 @@ function writeFakeClaude(dir, outFile) {
   fs.writeFileSync(p, [
     '#!/usr/bin/env node',
     'const fs = require("node:fs");',
-    'try { fs.writeFileSync(process.env.BUG118_OUT, JSON.stringify({ ORCHARD_SESSION: process.env.ORCHARD_SESSION ?? null, PATH: process.env.PATH ?? null, argv: process.argv.slice(2) })); } catch {}',
+    'try { fs.writeFileSync(process.env.BUG118_OUT, JSON.stringify({ ORCHARD_SESSION: process.env.ORCHARD_SESSION ?? null, PATH: process.env.PATH ?? null, ORCHARD_GIT_SHIM_DIR: process.env.ORCHARD_GIT_SHIM_DIR ?? null, argv: process.argv.slice(2) })); } catch {}',
     'process.exit(0);',
   ].join('\n'), { mode: 0o755 });
   void outFile;
@@ -681,8 +681,15 @@ const main = async () => {
     check('C1 THE DECLARATION REACHES THE CLI: `--session-id <marker>` is on the child\'s argv',
       argvSessionId(fresh) !== null && argvSessionId(fresh) === fresh?.ORCHARD_SESSION,
       { sessionIdArg: argvSessionId(fresh), marker: fresh?.ORCHARD_SESSION });
-    check('C1 BUG-091 anti-regression: the child still carries the parent PATH (env REPLACES, so the spread is load-bearing)',
-      typeof fresh?.PATH === 'string' && fresh.PATH === process.env.PATH, (fresh?.PATH ?? '').slice(0, 60) + '…');
+    // The git guard puts its own folder first and drops the folder of an outer guard, if this suite
+    // itself runs inside a session. Everything else must be the parent's PATH, in order.
+    const parentPath = process.env.PATH.split(path.delimiter).filter((p) => p && p !== process.env.ORCHARD_GIT_SHIM_DIR);
+    const [guardDir, ...restOfPath] = (fresh?.PATH ?? '').split(path.delimiter);
+    check('C1 BUG-091 anti-regression: the child still carries the whole parent PATH, in order (env REPLACES, so the spread is load-bearing)',
+      restOfPath.length > 0 && JSON.stringify(restOfPath) === JSON.stringify(parentPath), restOfPath.slice(0, 3).join(':') + '…');
+    check('C1 the only folder in front of it is this session\'s git guard',
+      /^orchard-git-shim-/.test(path.basename(guardDir)) && !parentPath.includes(guardDir) && guardDir === fresh?.ORCHARD_GIT_SHIM_DIR,
+      { first: guardDir, declared: fresh?.ORCHARD_GIT_SHIM_DIR });
 
     const fresh2 = await realChildEnv(ClaudeRuntime);
     check('C1 two launches declare DIFFERENT ids (one session, one identity)',

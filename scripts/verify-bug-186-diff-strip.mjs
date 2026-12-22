@@ -703,9 +703,9 @@ if (gitUsable7) {
 }
 
 /* ==================================================================== */
-/* (K) round-8 — harness writes never follow a symlink; .vrun is reserved  */
+/* (K) round-8 — harness writes never follow a symlink                     */
 /* ==================================================================== */
-console.log('\n(K) round-8 — recorder/heartbeat cannot follow a committed symlink; .vrun reserved');
+console.log('\n(K) round-8 — recorder/heartbeat cannot follow a committed symlink');
 // K-unit MUST-FAIL: a round-7-style heartbeat (plain writeFileSync) follows an
 // internal `.vrun/alive -> ../src/code.mjs` symlink and OVERWRITES declared code.
 {
@@ -746,30 +746,46 @@ if (!(gitProbe.error || gitProbe.status !== 0)) {
     build(g, gg, gw);
     gg('add', '-A'); gg('commit', '-qm', 'base');
     gw('src/thing.mjs', 'changed\n'); gg('add', '-A'); gg('commit', '-qm', 'head');
-    return spawnSync(process.execPath, [IV, '--repo', g, '--range', 'HEAD', '--requirement', 'x', '--run', 'true', '--print-prompt'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(process.execPath, [IV, '--repo', g, '--range', 'HEAD', '--requirement', 'x', '--run', 'true', '--print-prompt', '--keep-cleanroom'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const room = /clean room: (\S+)/.exec(r.stderr || '')?.[1] || null;
+    const rec = /record dir: (\S+)/.exec(r.stderr || '')?.[1];
+    if (room) tmpDirs.push(room); if (rec) tmpDirs.push(rec);
+    return { r, room };
   };
-  // K1 CLI: a committed .vrun/alive internal symlink → the reserved path is REFUSED.
+  const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
+  const codeIntact = (room) => fs.readFileSync(path.join(room, 'src', 'code.mjs'), 'utf8') === 'export const real = 1;\n';
+  // The recorder's own files, as baked into the client the harness wrote: none may be in the room.
+  const spoolOutside = (room) => {
+    const paths = [...fs.readFileSync(path.join(room, 'vrun.mjs'), 'utf8').matchAll(/const (?:REQ|RES|ALIVE) = "([^"]+)"/g)].map((m) => m[1]);
+    return paths.length === 3 && paths.every((p) => path.relative(room, p).startsWith('..'));
+  };
+  // Until round 9 these three repositories were refused outright. Now the room is built without
+  // the link and the recorder keeps its files elsewhere, so there is nothing to refuse and nothing
+  // a committed path can redirect. What must hold is the same: declared code is never written to.
+  // K1: a committed .vrun/alive symlink that points at declared code.
   {
     let ok = true;
-    const r = mkFix('vrunlink', (g, gg, gw) => { fs.mkdirSync(path.join(g, '.vrun'), { recursive: true }); try { fs.symlinkSync('../src/code.mjs', path.join(g, '.vrun', 'alive')); } catch { ok = false; } });
-    if (ok) check('finding (K): a committed .vrun/alive symlink makes the reserved path REFUSED (exit 2) — no heartbeat write-through',
-      r.status === 2 && /reserved harness path '\.vrun'/.test(r.stderr || ''),
-      `exit=${r.status}; ${(r.stderr || '').split('\n').find((l) => /\.vrun/.test(l)) || (r.stderr || '').slice(-140)}`);
+    const { r, room } = mkFix('vrunlink', (g) => { fs.mkdirSync(path.join(g, '.vrun'), { recursive: true }); try { fs.symlinkSync('../src/code.mjs', path.join(g, '.vrun', 'alive')); } catch { ok = false; } });
+    if (ok) check('finding (K): a committed .vrun/alive symlink never reaches the room, the recorder writes outside it, and the code it points at is intact',
+      r.status === 0 && !!room && !lstat(path.join(room, '.vrun', 'alive')) && spoolOutside(room) && codeIntact(room),
+      `exit=${r.status}; link in room=${!!(room && lstat(path.join(room, '.vrun', 'alive')))} ${r.status ? (r.stderr || '').slice(-140) : ''}`);
     else skipped('finding (K) committed .vrun/alive symlink', 'symlink unsupported');
   }
-  // K2 generalisation: a committed .vrun/ directory (plain file inside) is also refused.
+  // K2: a committed .vrun/ directory is ordinary content; the recorder does not use it.
   {
-    const r = mkFix('vrundir', (g, gg, gw) => { gw('.vrun/something.txt', 'repo shipped a .vrun dir\n'); });
-    check('generalisation: a committed .vrun/ directory is REFUSED (exit 2)',
-      r.status === 2 && /reserved harness path '\.vrun'/.test(r.stderr || ''), `exit=${r.status}`);
+    const { r, room } = mkFix('vrundir', (g, gg, gw) => { gw('.vrun/something.txt', 'repo shipped a .vrun dir\n'); });
+    check('generalisation: a committed .vrun/ directory is left alone and is not where the recorder writes',
+      r.status === 0 && !!room && spoolOutside(room)
+        && JSON.stringify(fs.readdirSync(path.join(room, '.vrun'))) === '["something.txt"]',
+      `exit=${r.status}`);
   }
-  // K3 generalisation: a committed vrun.mjs symlink is refused by safeWriteInRoom.
+  // K3: a committed vrun.mjs symlink at the one path the harness does write in the room.
   {
     let ok = true;
-    const r = mkFix('vrunmjs', (g, gg, gw) => { try { fs.symlinkSync('src/code.mjs', path.join(g, 'vrun.mjs')); } catch { ok = false; } });
-    if (ok) check('generalisation: a committed vrun.mjs symlink is refused by safeWriteInRoom (exit 2, no write-through)',
-      r.status === 2 && /SYMLINK|reserved/.test(r.stderr || ''),
-      `exit=${r.status}; ${(r.stderr || '').split('\n').find((l) => /vrun\.mjs|SYMLINK/.test(l)) || (r.stderr || '').slice(-140)}`);
+    const { r, room } = mkFix('vrunmjs', (g) => { try { fs.symlinkSync('src/code.mjs', path.join(g, 'vrun.mjs')); } catch { ok = false; } });
+    if (ok) check('generalisation: a committed vrun.mjs symlink is replaced by the recorder client as a regular file, not written through',
+      r.status === 0 && !!room && lstat(path.join(room, 'vrun.mjs'))?.isFile() === true && spoolOutside(room) && codeIntact(room),
+      `exit=${r.status}; ${r.status ? (r.stderr || '').slice(-140) : 'regular file'}`);
     else skipped('generalisation committed vrun.mjs symlink', 'symlink unsupported');
   }
 }

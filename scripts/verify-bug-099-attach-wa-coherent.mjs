@@ -1,24 +1,18 @@
 /**
- * BUG-099 — the Wiring panel's one-click attach-WA must attach the COHERENT
- * stack (v1 base FIRST, then v2 extension), not v2 alone, and the CHECK side
- * must report a v2-only stack as PARTIAL, not ✅.
+ * BUG-099 — the Wiring panel's one-click attach must leave a project with a
+ * COMPLETE working agreement, and the check must not report half of one as fine.
  *
  *   node scripts/verify-bug-099-attach-wa-coherent.mjs
  *
+ * v2 was only an extension of v1, and the button once attached it alone, so a
+ * session was given the additions without the core. The current text (v4) stands
+ * on its own and replaces v1, v2 and v3, so "complete" now means: v4 attached
+ * once, and none of the older texts left beside it.
+ *
  * One scratch station server (OS-assigned free port, scratch dataDir — NEVER
- * :4317, never the real registry). Fixtures are real registered projects on
- * real temp dirs.
- *
- * The decisive assertion is (2): the COMPOSED system prompt for a
- * freshly-attached project must carry v1-only markers ("### 2. Evidence over
- * narrative", "The final report"). Pre-fix those markers are ABSENT because only
- * v2 is attached — that absence is the actual harm the ticket describes.
- *
- * MUST-FAIL pre-fix (each labelled below):
- *   (1c) only `working-agreement-v2` is attached → BOTH-refs assertion fails.
- *   (2)  v1-only markers absent from the composed prompt → decisive assertion fails.
- *   (5)  a v2-only fixture reports the Working Agreement as ✅ (state 'ok') →
- *        the partial-report assertion fails.
+ * :4317, never the real registry). Fixtures are real registered projects on real
+ * temp dirs. The decisive assertion is (2): what the COMPOSED system prompt of a
+ * freshly attached project actually says.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -77,6 +71,8 @@ function mkfix(kind) {
   return dir;
 }
 const stateOf = (wiring, key) => wiring?.checks?.find((c) => c.key === key)?.state;
+const WA = 'working-agreement-v4';
+const OLD_WA = ['working-agreement', 'working-agreement-v2', 'working-agreement-v3'];
 const refsOf = (project) => project?.settings?.instructions ?? [];
 
 async function main() {
@@ -120,7 +116,7 @@ async function main() {
     { fresh: fresh?.id, v2only: v2only?.id, busy: busy?.id });
 
   /* ================= (1) attach-wa on a fresh empty stack ================== */
-  console.log('\n=== (1) attach-wa on instructions:[] → COHERENT stack (base first) ===');
+  console.log('\n=== (1) attach-wa on instructions:[] → the current agreement ===');
   check('(1-pre) fresh fixture starts with an empty instruction stack', refsOf(fresh).length === 0, refsOf(fresh));
   const apply1 = await req('POST', `/api/projects/${fresh.id}/wiring/apply`, { check: 'attach-wa' });
   check('(1a) apply attach-wa → 200 with fresh wiring', apply1.status === 200 && !!apply1.body?.wiring,
@@ -128,34 +124,28 @@ async function main() {
   const freshAfter = (await req('GET', `/api/projects/${fresh.id}`)).body?.project;
   const refs1 = refsOf(freshAfter);
   const enabledIds1 = refs1.filter((r) => r.enabled !== false).map((r) => r.templateId);
-  check('(1b) BOTH working-agreement AND working-agreement-v2 refs present & enabled',
-    enabledIds1.includes('working-agreement') && enabledIds1.includes('working-agreement-v2'), enabledIds1);
-  const iBase = refs1.findIndex((r) => r.templateId === 'working-agreement');
-  const iExt = refs1.findIndex((r) => r.templateId === 'working-agreement-v2');
-  // MUST-FAIL pre-fix: pre-fix only working-agreement-v2 is attached → iBase === -1.
-  check('(1c) base (v1) is present AND ordered BEFORE the extension (v2) [must-FAIL pre-fix]',
-    iBase !== -1 && iExt !== -1 && iBase < iExt, { iBase, iExt, refs: refs1.map((r) => r.templateId) });
+  check('(1b) exactly the current agreement is attached & enabled',
+    enabledIds1.length === 1 && enabledIds1[0] === WA, enabledIds1);
   check('(1d) the WA check now reports ✅ (coherent)', stateOf(apply1.body?.wiring, 'working-agreement') === 'ok',
     stateOf(apply1.body?.wiring, 'working-agreement'));
 
-  /* ============ (2) DECISIVE: composed prompt carries v1-only markers ====== */
-  console.log('\n=== (2) DECISIVE: composeInstructions carries the v1-only core ===');
+  /* ============ (2) DECISIVE: the composed prompt carries the whole text === */
+  console.log('\n=== (2) DECISIVE: composeInstructions carries the whole agreement, core included ===');
   const composed = composeInstructions(refs1);
   const prompt = typeof composed.systemPrompt === 'string'
     ? composed.systemPrompt
     : (composed.systemPrompt?.append ?? '');
-  // These markers live ONLY in v1. Pre-fix (v2-only) they are ABSENT — the harm.
-  check('(2a) composed prompt contains "### 2. Evidence over narrative" (v1 core) [must-FAIL pre-fix]',
-    prompt.includes('### 2. Evidence over narrative'), prompt.includes('### 2. Evidence over narrative'));
-  check('(2b) composed prompt contains "The final report" (v1 core) [must-FAIL pre-fix]',
-    /final report/i.test(prompt), /final report/i.test(prompt));
-  check('(2c) composed prompt ALSO contains a v2 section marker (extension present too)',
-    prompt.includes('Working Agreement v2') || prompt.includes('Everything in v1, plus'),
-    prompt.includes('Working Agreement v2'));
-  const v1Marker = prompt.indexOf('### 1. Definition of done'); // unique to v1
-  const v2Marker = prompt.indexOf('Everything in v1, plus');     // unique to v2
-  check('(2d) v1 section appears BEFORE v2 in the composed prompt (base first)',
-    v1Marker !== -1 && v2Marker !== -1 && v1Marker < v2Marker, { v1Marker, v2Marker });
+  // Every section heading of the text on disk, so a cut-off or partial text fails.
+  const headings = fs.readFileSync(path.join(ROOT, 'docs', 'prompts', 'WORKING_AGREEMENT.v4.md'), 'utf8')
+    .split('\n').filter((l) => /^#{2,3} /.test(l));
+  const absent = headings.filter((h) => !prompt.includes(h));
+  check(`(2a) composed prompt contains all ${headings.length} section headings of the agreement`,
+    headings.length > 10 && absent.length === 0, { absent });
+  check('(2b) the core is there: how to verify, and what a final report holds',
+    /### C\. Make verification fail loudly/.test(prompt) && /The final report/.test(prompt), prompt.length);
+  check('(2c) no older text beside it (v1 core heading, v2 "Everything in v1, plus")',
+    !prompt.includes('### 1. Definition of done') && !prompt.includes('Everything in v1, plus'),
+    { v1: prompt.includes('### 1. Definition of done'), v2: prompt.includes('Everything in v1, plus') });
   check('(2e) both WA template ids resolved (no missing template)', composed.missingIds.length === 0, composed.missingIds);
 
   /* ================= (3) idempotency: apply twice, no duplicates =========== */
@@ -163,13 +153,11 @@ async function main() {
   await req('POST', `/api/projects/${fresh.id}/wiring/apply`, { check: 'attach-wa' });
   const freshTwice = (await req('GET', `/api/projects/${fresh.id}`)).body?.project;
   const refs2 = refsOf(freshTwice);
-  const baseCount = refs2.filter((r) => r.templateId === 'working-agreement').length;
-  const extCount = refs2.filter((r) => r.templateId === 'working-agreement-v2').length;
-  check('(3a) exactly one base ref and one extension ref after a double apply',
-    baseCount === 1 && extCount === 1, { baseCount, extCount, refs: refs2.map((r) => r.templateId) });
+  check('(3a) still exactly one agreement after a double apply',
+    refs2.length === 1 && refs2[0].templateId === WA, refs2.map((r) => r.templateId));
 
   /* ================= (4) REPAIR a v2-only stack ============================ */
-  console.log('\n=== (4) repair: a v2-only stack gains v1 (base first), other refs intact ===');
+  console.log('\n=== (4) repair: a v2-only stack becomes the current agreement, other refs intact ===');
   // Seed the v2only fixture with ONLY v2, plus an unrelated ref to prove it is
   // not disturbed. Use the validated PATCH path (the real seam).
   await req('PATCH', `/api/projects/${v2only.id}`, {
@@ -186,15 +174,11 @@ async function main() {
   const repair = await req('POST', `/api/projects/${v2only.id}/wiring/apply`, { check: 'attach-wa' });
   const v2after = (await req('GET', `/api/projects/${v2only.id}`)).body?.project;
   const rRefs = refsOf(v2after);
-  const rBase = rRefs.findIndex((r) => r.templateId === 'working-agreement');
-  const rExt = rRefs.findIndex((r) => r.templateId === 'working-agreement-v2');
-  check('(4a) repair added v1, ordered before v2', rBase !== -1 && rExt !== -1 && rBase < rExt,
-    { rBase, rExt, refs: rRefs.map((r) => r.templateId) });
+  check('(4a) repair replaced v2 with the current agreement, once',
+    rRefs.filter((r) => r.templateId === WA && r.enabled !== false).length === 1
+    && !rRefs.some((r) => OLD_WA.includes(r.templateId)), rRefs.map((r) => r.templateId));
   check('(4b) the unrelated ref was NOT disturbed',
     rRefs.some((r) => r.templateId === 'pattern-manager-subagent-tree' && r.enabled !== false),
-    rRefs.map((r) => r.templateId));
-  check('(4c) no duplicate v2 ref introduced by the repair',
-    rRefs.filter((r) => r.templateId === 'working-agreement-v2').length === 1,
     rRefs.map((r) => r.templateId));
   check('(4d) repair flips the WA check to ✅', stateOf(repair.body?.wiring, 'working-agreement') === 'ok',
     stateOf(repair.body?.wiring, 'working-agreement'));

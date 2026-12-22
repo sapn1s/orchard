@@ -3,7 +3,7 @@
  *
  *   A project maps to a host directory (registry `hostPath`) but the UI showed
  *   it NOWHERE — after a rename/relocation the user could not confirm the path.
- *   Fix: a low-chrome "Directory" line at the top of the Project settings drawer
+ *   Fix: a low-chrome "Directory" line at the top of the Workspace page in the project's settings
  *   (shortPath for display, FULL path in the title attr), and the crown project
  *   name carries the full path as a hover title too.
  *
@@ -113,6 +113,7 @@ async function main() {
   globalThis.window = win;
   globalThis.WebSocket = g.WebSocket;
   globalThis.location = win.location;
+  globalThis.requestAnimationFrame = win.requestAnimationFrame.bind(win); // opening a page of the settings scrolls to it
   globalThis.fetch = g.fetch;
 
   try {
@@ -131,7 +132,7 @@ async function main() {
     // click drives).
     st.current = { projectId: proj.id, encodedDir: null, sessionId: null, title: null, os: null };
     S.renderTree();
-    await S.drawer.open('settings');
+    await S.drawer.open('settings', { focus: 'git' }); // the Workspace page, where the directory is
     await waitFor('.proj-dir', () => !!doc.querySelector('.proj-dir'), 5000);
 
     const dir = doc.querySelector('.proj-dir');

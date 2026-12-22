@@ -26,6 +26,13 @@
  * Contract asserted (same as the real Stop hook):
  *   ALLOW = exit 0 AND empty stdout (no corrective re-prompt).
  *   BLOCK = exit 0 AND stdout = {"decision":"block","reason":...}.
+ *   NOTE  = exit 0 AND stdout = {"systemMessage":...}, no decision.
+ *
+ * The hook refuses a reply only when the payload carries it
+ * (`last_assistant_message`). Text it had to rebuild from the transcript may be an
+ * earlier reply, so a defect found there is only noted. A non-compliant fixture is
+ * therefore sent both ways (`refused`): without the message, the rebuilt text must
+ * raise the right note and never a block; with it, the same defect must block.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -119,6 +126,19 @@ function blockReason(res) {
   catch { return null; }
 }
 const isBlock = (res) => blockReason(res) !== null;
+function note(res) {
+  if (res.code !== 0 || !res.stdout) return null;
+  try { const o = JSON.parse(res.stdout); return o.decision === undefined ? String(o.systemMessage || '') : null; }
+  catch { return null; }
+}
+const NO_DIGEST = /Missing the leading/;
+/** `said` is the final reply the transcript holds, written out by the case itself. */
+function refused(name, transcript, said, defect = NO_DIGEST, over = {}, env = {}) {
+  const rebuilt = run(pay(transcript, over), env);
+  check(`${name} -> NOTED from the transcript`, defect.test(note(rebuilt) ?? ''), rebuilt);
+  const sent = run(pay(transcript, { ...over, last_assistant_message: said }), env);
+  check(`${name} -> BLOCK when the reply is in the payload`, defect.test(blockReason(sent) ?? ''), sent);
+}
 
 /* Reusable digest fragments. */
 const DIG = (text = 'Shipped it', kind = 'done', imp = 'high') =>
@@ -208,7 +228,10 @@ console.log('-- Direction 1: cannot wedge a compliant reply --');
   const parts = [A(id, DIG('Big one', 'done', 'high'))];
   for (let i = 0; i < 60; i++) parts.push(A(id, 'paragraph ' + i + ' of a long reply. '.repeat(20)));
   const tp = writeJSONL([U('go'), Athink(id, 'plan'), ...parts]);
-  check('1.10 long reply, 61 same-id text lines, digest first -> ALLOW', isAllow(run(pay(tp))));
+  // Its length is worth a note; a missing digest would mean the first line was not merged in.
+  const n = note(run(pay(tp)));
+  check('1.10 long reply, 61 same-id text lines, digest first -> only its length is noted',
+    /words of prose; the budget is/.test(n ?? '') && !NO_DIGEST.test(n), n);
 }
 // 1.11 interleaved tool_use lines BETWEEN the text lines of one logical message
 {
@@ -252,8 +275,7 @@ console.log('-- Direction 2: cannot let a non-compliant reply through --');
 {
   const id = 'msg_allprose';
   const tp = writeJSONL([U('go'), A(id, SUB_A), A(id, SUB_B)]);
-  const r = run(pay(tp));
-  check('2.1 all-prose split -> BLOCK', isBlock(r) && /Missing the leading/.test(blockReason(r) || ''), blockReason(r));
+  refused('2.1 all-prose split', tp, SUB);
 }
 // 2.2 CRITICAL: prior COMPLIANT turn (id Y) must not rescue later NON-compliant (id X). Adjacent lines.
 {
@@ -261,7 +283,7 @@ console.log('-- Direction 2: cannot let a non-compliant reply through --');
     U('go1'), Athink('msgY', 't'), A('msgY', DIG('prior good', 'done', 'high') + 'prior prose'),
     U('go2'), Athink('msgX', 't'), A('msgX', SUB),
   ]);
-  check('2.2 prior-good turn does NOT rescue current bad turn -> BLOCK', isBlock(run(pay(tp))));
+  refused('2.2 prior-good turn does NOT rescue current bad turn', tp, SUB);
 }
 // 2.3 same as 2.2 but a CORRUPT line sits between the turns (must not bridge the id boundary)
 {
@@ -272,67 +294,63 @@ console.log('-- Direction 2: cannot let a non-compliant reply through --');
     JSON.stringify(A('msgX', SUB)),
   ].join('\n');
   fs.writeFileSync(file, body + '\n');
-  check('2.3 corrupt line between turns does not bridge -> BLOCK', isBlock(run(pay(file))));
+  refused('2.3 corrupt line between turns does not bridge', file, SUB);
 }
 // 2.4 prior good turn, then bad current turn separated only by a BLANK line
 {
   const file = path.join(TMP, 'blankbridge.jsonl');
   const body = [JSON.stringify(A('msgY', DIG() + 'good')), '', JSON.stringify(A('msgX', SUB))].join('\n');
   fs.writeFileSync(file, body + '\n');
-  check('2.4 blank line between turns does not bridge -> BLOCK', isBlock(run(pay(file))));
+  refused('2.4 blank line between turns does not bridge', file, SUB);
 }
 // 2.5 digest is NOT at the start of the reconstructed message (intro line1, digest line2)
 {
   const id = 'msg_notstart';
   const tp = writeJSONL([U('go'), A(id, SUB + ' '), A(id, DIG())]);
-  check('2.5 digest not at start of reconstruction -> BLOCK', isBlock(run(pay(tp))));
+  refused('2.5 digest not at start of reconstruction', tp, SUB + ' ' + DIG());
 }
 // 2.6 empty/whitespace digest item text -> BLOCK (no usable items)
 {
   const id = 'msg_empty';
   const dig = '```orchard-digest\n{"items":[{"text":"   ","kind":"done","importance":"high"}]}\n```\nprose';
-  const r = run(pay(writeJSONL([U('go'), A(id, dig)])));
-  check('2.6 whitespace-only digest item -> BLOCK', isBlock(r) && /no usable items/.test(blockReason(r) || ''), blockReason(r));
+  refused('2.6 whitespace-only digest item', writeJSONL([U('go'), A(id, dig)]), dig, /no usable items/);
 }
 // 2.7 malformed JSON in an otherwise-leading fence -> BLOCK
 {
   const id = 'msg_malformed';
   const dig = '```orchard-digest\n{"items": [ {"text": "x", }] BROKEN\n```\nprose';
-  const r = run(pay(writeJSONL([U('go'), A(id, dig)])));
-  check('2.7 malformed digest JSON -> BLOCK', isBlock(r) && /malformed/.test(blockReason(r) || ''), blockReason(r));
+  refused('2.7 malformed digest JSON', writeJSONL([U('go'), A(id, dig)]), dig, /JSON is malformed/);
 }
 // 2.8 emoji in the trailing prose (last line) -> BLOCK even though digest is valid
 {
   const id = 'msg_emojilast';
-  const tp = writeJSONL([U('go'), A(id, DIG()), A(id, 'all good \u{1F680} shipping now')]);
-  const r = run(pay(tp));
-  check('2.8 emoji in trailing prose -> BLOCK', isBlock(r) && /emoji/i.test(blockReason(r) || ''), blockReason(r));
+  const tail = 'all good \u{1F680} shipping now';
+  refused('2.8 emoji in trailing prose', writeJSONL([U('go'), A(id, DIG()), A(id, tail)]), DIG() + tail, /emoji/i);
 }
 // 2.9 emoji on an EARLIER merged line (digest line), clean prose last -> must still BLOCK
 {
   const id = 'msg_emojiearly';
   const dig = '```orchard-digest\n{"items":[{"text":"has emoji \u{1F525}","kind":"done","importance":"high"}]}\n```\n';
-  const tp = writeJSONL([U('go'), A(id, dig), A(id, 'clean prose on the last line')]);
-  const r = run(pay(tp));
-  check('2.9 emoji on earlier merged line -> BLOCK (caught by concat)', isBlock(r) && /emoji/i.test(blockReason(r) || ''), blockReason(r));
+  const tail = 'clean prose on the last line';
+  refused('2.9 emoji on earlier merged line', writeJSONL([U('go'), A(id, dig), A(id, tail)]), dig + tail, /emoji/i);
 }
 // 2.10 regional-indicator flag emoji anywhere -> BLOCK
 {
   const id = 'msg_flag';
-  const tp = writeJSONL([U('go'), A(id, DIG() + 'ship it \u{1F1FA}\u{1F1F8}')]);
-  check('2.10 flag emoji -> BLOCK', isBlock(run(pay(tp))));
+  const said = DIG() + 'ship it \u{1F1FA}\u{1F1F8}';
+  refused('2.10 flag emoji', writeJSONL([U('go'), A(id, said)]), said, /emoji/i);
 }
 // 2.11 VS16-forced pictograph emoji -> BLOCK
 {
   const id = 'msg_vs16';
-  const tp = writeJSONL([U('go'), A(id, DIG() + 'warning ❤️ here')]);
-  check('2.11 VS16 emoji -> BLOCK', isBlock(run(pay(tp))));
+  const said = DIG() + 'warning ❤️ here';
+  refused('2.11 VS16 emoji', writeJSONL([U('go'), A(id, said)]), said, /emoji/i);
 }
 // 2.12 digest fence not leading because a non-space char precedes it on line1
 {
   const id = 'msg_lead2';
   const tp = writeJSONL([U('go'), A(id, SUB + '\n' + DIG())]);
-  check('2.12 non-space before fence -> BLOCK', isBlock(run(pay(tp))));
+  refused('2.12 a paragraph before the fence', tp, SUB + '\n' + DIG());
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -343,7 +361,7 @@ console.log('-- Direction 3: safety invariants --');
 // 3.1 stop_hook_active true -> ALWAYS allow even for a blatantly non-compliant turn
 {
   const tp = writeJSONL([U('go'), A('m', 'no digest, has emoji \u{1F680}')]);
-  check('3.1 stop_hook_active:true -> ALLOW (loop cap)', isAllow(run(pay(tp, { stop_hook_active: true }))));
+  check('3.1 stop_hook_active:true -> ALLOW (loop cap)', isAllow(run(pay(tp, { stop_hook_active: true, last_assistant_message: 'no digest, has emoji \u{1F680}' }))));
 }
 // 3.2 empty stdin -> ALLOW
 check('3.2 empty stdin -> ALLOW', isAllow(runRaw('')));
@@ -374,9 +392,9 @@ check('3.9 no transcript_path -> ALLOW', isAllow(run({ hook_event_name: 'Stop', 
 // 3.11 disable env var -> ALLOW even for non-compliant
 {
   const tp = writeJSONL([U('go'), A('m', SUB)]);
-  check('3.11 ORCHARD_STOP_HOOK_DISABLED=1 -> ALLOW', isAllow(run(pay(tp), { ORCHARD_STOP_HOOK_DISABLED: '1' })));
-  check('3.11b disable=false is NOT inert (still BLOCKs)', isBlock(run(pay(tp), { ORCHARD_STOP_HOOK_DISABLED: 'false' })));
-  check('3.11c disable=0 is NOT inert (still BLOCKs)', isBlock(run(pay(tp), { ORCHARD_STOP_HOOK_DISABLED: '0' })));
+  check('3.11 ORCHARD_STOP_HOOK_DISABLED=1 -> ALLOW', isAllow(run(pay(tp, { last_assistant_message: SUB }), { ORCHARD_STOP_HOOK_DISABLED: '1' })));
+  refused('3.11b disable=false is NOT inert', tp, SUB, NO_DIGEST, {}, { ORCHARD_STOP_HOOK_DISABLED: 'false' });
+  refused('3.11c disable=0 is NOT inert', tp, SUB, NO_DIGEST, {}, { ORCHARD_STOP_HOOK_DISABLED: '0' });
 }
 // 3.12 per-project opt-out via registry.json -> ALLOW even for non-compliant
 {
@@ -387,10 +405,10 @@ check('3.9 no transcript_path -> ALLOW', isAllow(run({ hook_event_name: 'Stop', 
   }));
   const tp = writeJSONL([U('go'), A('m', SUB)]);
   const env = { CLAUDE_STATION_DATA: dataDir };
-  check('3.12 project opt-out (enabled:false) -> ALLOW', isAllow(run(pay(tp, { cwd: proj }), env)));
+  check('3.12 project opt-out (enabled:false) -> ALLOW', isAllow(run(pay(tp, { cwd: proj, last_assistant_message: SUB }), env)));
   // and a project NOT opted out (enabled default) still BLOCKs
   const proj2 = fs.mkdtempSync(path.join(os.tmpdir(), 'feat085-proj2-'));
-  check('3.12b non-opted-out project -> BLOCK', isBlock(run(pay(tp, { cwd: proj2 }), env)));
+  refused('3.12b non-opted-out project', tp, SUB, NO_DIGEST, { cwd: proj2 }, env);
 }
 // 3.13 sidechain (subagent) final line ignored; earlier MAIN compliant -> ALLOW
 {
@@ -400,7 +418,7 @@ check('3.9 no transcript_path -> ALLOW', isAllow(run({ hook_event_name: 'Stop', 
 // 3.14 sidechain final line ignored; MAIN is non-compliant -> BLOCK (sidechain cannot rescue)
 {
   const tp = writeJSONL([U('go'), A('m', SUB), Aside('s', DIG() + 'subagent had a digest')]);
-  check('3.14 sidechain-good does NOT rescue main-bad -> BLOCK', isBlock(run(pay(tp))));
+  refused('3.14 sidechain-good does NOT rescue main-bad', tp, SUB);
 }
 // 3.15 sidechain-only transcript (no main assistant) -> ALLOW (nothing to grade)
 {
@@ -553,17 +571,17 @@ console.log('-- Direction 4: performance --');
   const hostile = [
     // Substantive (FEAT-143): a SHORT no-digest reply is now compliant, so the
     // "must still block" exemplar has to owe a digest, i.e. be substantive.
-    writeJSONL([U('go'), A('m1', SUB)]),
-    writeJSONL([U('go'), A('m2', '```orchard-digest\n{not json}\n```\n')]),
-    writeJSONL([U('go'), A('m3', '```orchard-digest\n{"items":[]}\n```\n')]),
-    writeJSONL([U('go'), A('m4', DIG('ok') + '\nparty time \u{1F389}')]),
-  ];
+    SUB,
+    '```orchard-digest\n{not json}\n```\n',
+    '```orchard-digest\n{"items":[]}\n```\n',
+    DIG('ok') + '\nparty time \u{1F389}',
+  ].map((said) => pay(writeJSONL([U('go'), A('m', said)]), { last_assistant_message: said }));
   let anyBlock = false;
-  for (const f of hostile) { const r = run(pay(f), ADV); if (/"decision"\s*:\s*"block"/.test(r.stdout) || r.code !== 0) anyBlock = true; }
+  for (const f of hostile) { const r = run(f, ADV); if (/"decision"\s*:\s*"block"/.test(r.stdout) || r.code !== 0) anyBlock = true; }
   check('R3 ADVISORY: none of the 4 hostile non-compliant shapes can block', !anyBlock);
   // …and each of them DOES block under the opt-in, proving coverage was re-pointed, not deleted.
   let allBlock = true;
-  for (const f of hostile) { if (!isBlock(run(pay(f)))) allBlock = false; }
+  for (const f of hostile) { if (!isBlock(run(f))) allBlock = false; }
   check('R3b ENFORCE: all 4 hostile shapes still BLOCK (opt-in intact)', allBlock);
 }
 

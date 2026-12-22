@@ -2526,8 +2526,8 @@ function pendingNewFor(pid) {
  * local send (recencyKey / stampUserSubmit) so the reorder is instant. It falls
  * back to lastActivityAt for rows without a detected human prompt (codex, or a
  * transcript whose user turn fell outside the sampled window). FOLDING stays
- * keyed on LIVENESS, not this — a live agent session is never folded even
- * though the human has not typed in it (see hasLiveWork / visibleSessions).
+ * keyed on LIVENESS, not this — a live session of the user's own is never folded
+ * even if they have not typed in it lately (see hasLiveWork / visibleSessions).
  */
 const recencyKey = (x) => {
   // MAX(server-derived last-user-submit, client optimistic stamp). ISO strings
@@ -2682,8 +2682,8 @@ const hasLiveWork = (sess) => liveInfo(sess) != null;
  * project accretes far more dispatched rows than human ones, all titled with
  * ticket ids. So they FOLD out of the default view like an out-of-window row:
  * revealed by the SAME "N more" affordance, always reachable by URL/search, and
- * NEVER folded while live or open (those bypass the pool via alwaysIds below —
- * hiding running work is a defect class this app has hit before). A row with no
+ * stay folded even while live or open (see alwaysIds below: an agent's lane is not
+ * one the user works in). A row with no
  * declared provenance defaults to 'user' server-side, so pre-existing human
  * sessions stay visible.
  */

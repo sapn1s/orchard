@@ -1670,14 +1670,10 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
      *   - 'onboard'   → shell-free call into the SAME idempotent core the CLI /
      *     FEAT-038 button use (onboardProject), against p.hostPath ONLY. Never
      *     against the station's own cwd.
-     *   - 'attach-wa' → attach the COHERENT Working-Agreement stack — the stable
-     *     base (working-agreement / v1) FIRST, then the living extension
-     *     (working-agreement-v2 / v2) — both enabled, through the validated
-     *     project-PATCH path (validateProjectPatch + updateProject), never a
-     *     hand-rolled registry write. Idempotent: existing (possibly disabled) WA
-     *     refs are enabled in place rather than duplicated. Repairs a v2-only
-     *     stack by inserting v1 immediately before v2 (base first) without
-     *     disturbing other refs. See BUG-099.
+     *   - 'attach-wa' → attach the current Working Agreement (v4), replacing any
+     *     older one, through the validated project-PATCH path (validateProjectPatch
+     *     + updateProject), never a hand-rolled registry write. Idempotent, repairs
+     *     a v2-only stack, and leaves other refs alone. See BUG-099.
      * Either way the response carries the freshly-recomputed wiring so the client
      * re-render flips the row to ✅ without a second round-trip.
      */
@@ -1693,12 +1689,10 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         const check = typeof body.check === 'string' ? body.check : '';
         try {
           if (check === 'working-agreement' || check === 'attach-wa') {
-            // Attach the COHERENT WA stack (v1 base FIRST, then v2 extension) via
-            // the validated PATCH path. The full new stack is sent because
-            // updateProject replaces `instructions` wholesale. This is idempotent
-            // and repairs a v2-only stack in place (BUG-099). The stack itself is
-            // built by the single shared helper (wiring.coherentWaStack), reused by
-            // the FEAT-089 add-project auto-apply so both take the identical path.
+            // The full new stack is sent because updateProject replaces
+            // `instructions` wholesale. It is built by the single shared helper
+            // (wiring.coherentWaStack), reused by the FEAT-089 add-project
+            // auto-apply so both take the identical path.
             const stack = coherentWaStack(p);
             const patch = validateProjectPatch({ settings: { instructions: stack } });
             const updated = reg.updateProject(id, patch);

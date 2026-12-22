@@ -311,8 +311,8 @@ async function main() {
     const s = window.__station;
     s.startNew(args.pid);                       // a genuine pending-new view
     // The pre-fix handler, faithfully: id set, pendingNew LEFT set, lockedProvider NEVER recorded.
-    s.state.current.sessionId = args.id;
-    s.state.current.encodedDir = args.enc;
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    s.state.current = { ...s.state.current, sessionId: args.id, encodedDir: args.enc };
     // (state.pendingNew stays === pid; state.current.lockedProvider stays undefined/null)
     return {
       view: s.providerView(),

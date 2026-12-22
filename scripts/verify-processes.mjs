@@ -177,7 +177,7 @@ async function main() {
   check('crown chip shows the current project\'s running count and port',
     crown.hidden === false && /procs?/.test(crown.text ?? '') && crown.text.includes(`:${stray2Port}`), JSON.stringify(crown));
   // Select the station project (has the self-tagged server) and open settings.
-  await cdp.eval(`(async () => { window.__station.state.current.projectId = ${JSON.stringify(regSelf.project.id)}; await window.__station.drawer.open('settings'); })()`);
+  await cdp.eval(`(async () => { const st = window.__station.state; st.current = { ...st.current, projectId: ${JSON.stringify(regSelf.project.id)} }; await window.__station.drawer.open('settings'); })()`);
   const grpUp = await cdp.waitFor('running-here group', `[...document.querySelectorAll('#vSettings .grp-l')].some((n) => n.textContent === 'Running here') && document.querySelectorAll('#vSettings .procrow').length > 0`);
   const rowText = await cdp.eval(`[...document.querySelectorAll('#vSettings .procrow')].map((r) => r.textContent)`);
   check('drawer shows the processes with the self row refusing to offer a stop',

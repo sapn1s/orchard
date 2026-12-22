@@ -217,7 +217,8 @@ async function main() {
     const st = window.__station;
     await st.loadSessions(${JSON.stringify(pid)}, { force: true });
     st.state.expanded.add(${JSON.stringify(pid)});
-    st.state.current.projectId = ${JSON.stringify(pid)};
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    st.state.current = { ...st.state.current, projectId: ${JSON.stringify(pid)} };
     await st.refreshLive();
     await st.refreshOutcomes();
     st.renderTree();

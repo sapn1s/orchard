@@ -184,8 +184,8 @@ async function main() {
     // applyAppend only splices onto the session on screen — point state.current
     // at a fixture id and hand it a matching, unbridged append.
     S.state.live = false;
-    S.state.current.sessionId = 'fixture-b067';
-    S.state.current.encodedDir = null;
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    S.state.current = { ...S.state.current, sessionId: 'fixture-b067', encodedDir: null };
     S.applyAppend({ sessionId: 'fixture-b067', messages: ${JSON.stringify(FIXTURES)} });
     return { paneReady: !!document.querySelector('#panes .pane[data-thread="main"]') };
   })()`);

@@ -170,8 +170,8 @@ async function main() {
     S.state.threads.delete('main');
     document.querySelectorAll('#panes .pane[data-thread="main"]').forEach((p) => p.remove());
     S.state.live = false;
-    S.state.current.sessionId = 'fixture-f072';
-    S.state.current.encodedDir = null;
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    S.state.current = { ...S.state.current, sessionId: 'fixture-f072', encodedDir: null };
     S.applyAppend({ sessionId: 'fixture-f072', messages: ${JSON.stringify(FIXTURES)} });
     return { paneReady: !!document.querySelector('#panes .pane[data-thread="main"]') };
   })()`);

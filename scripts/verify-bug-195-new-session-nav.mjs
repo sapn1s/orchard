@@ -158,8 +158,9 @@ async function main() {
   // and re-rendered; it did NOT refetch s.list. Reproduce exactly that.
   await page.evaluate((args) => {
     const s = window.__station;
-    s.state.current.sessionId = args.id;                 // what pre-fix session-init did
-    s.state.current.encodedDir = s.state.current.encodedDir ?? null;
+    // What pre-fix session-init did.
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    s.state.current = { ...s.state.current, sessionId: args.id };
     s.renderTree();                                       // render WITHOUT a refetch
   }, { id: NEW_ID });
   await sleep(150);
@@ -172,8 +173,7 @@ async function main() {
   // session-init. The fix's refreshCurrentProjectSessions() must bring the row in.
   await page.evaluate((pid) => {
     const s = window.__station;
-    s.state.current.sessionId = null;
-    s.state.current.encodedDir = null;
+    s.state.current = { ...s.state.current, sessionId: null, encodedDir: null };
     s.state.pendingNew = pid;                            // back to the pending-new composer
     s.state.live = true; s.state.ws = { readyState: 1 }; // session-init runs on a live socket
     s.renderTree();

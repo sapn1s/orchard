@@ -238,7 +238,8 @@ async function main() {
   await cdp.eval(`(() => {
     const S = window.__station;
     S.state.projects = [{ id: 'p-on', name: 'on', settings: {} }, { id: 'p-off', name: 'off', settings: { responseDigest: { enabled: false } } }];
-    S.state.current.projectId = 'p-on';
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    S.state.current = { ...S.state.current, projectId: 'p-on' };
     return S.digestEnabled();
   })()`);
 
@@ -281,7 +282,7 @@ async function main() {
     b.full.includes(BROKEN), { hasBrokenToken: b.full.includes(BROKEN) });
 
   console.log('\n=== 4. DISABLED for the project — plain prose (pre-fix baseline) ===');
-  const disabledFlag = await cdp.eval(`(() => { window.__station.state.current.projectId = 'p-off'; return window.__station.digestEnabled(); })()`);
+  const disabledFlag = await cdp.eval(`(() => { const st = window.__station.state; st.current = { ...st.current, projectId: 'p-off' }; return window.__station.digestEnabled(); })()`);
   check('digestEnabled() is false when the project opts out', disabledFlag === false, { digestEnabled: disabledFlag });
   const d = await cdp.eval(RENDER_AND_SNAP('well'));
   check('the SAME well-formed fixture renders NO .digest when disabled', !d.hasDigest, { hasDigest: d.hasDigest });

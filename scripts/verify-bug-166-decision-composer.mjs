@@ -150,10 +150,9 @@ function scenarioExpr(projId, encDir, text) {
     const st = window.__station;
     st.state.decisionsByRequest.clear();
     st.state.queue.length = 0;
-    st.state.current.projectId = ${JSON.stringify(projId)};
-    st.state.current.sessionId = 'sess-166';
-    st.state.current.encodedDir = ${JSON.stringify(encDir)};
-    st.state.current.os = 'linux';
+    // state.current is frozen: assigning to one of its fields does nothing, so replace the object.
+    st.state.current = { ...st.state.current, projectId: ${JSON.stringify(projId)}, sessionId: 'sess-166',
+      encodedDir: ${JSON.stringify(encDir)}, os: 'linux' };
     st.state.viewing = 'main';
     st.state.live = true;
     st.state.followingLive = false;

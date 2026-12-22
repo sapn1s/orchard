@@ -658,56 +658,15 @@ are byte-identical to before. Every agent in the container can read every
 slot's credential: a per-session account there is a billing choice, not a
 security boundary (the picker says so).
 
-**A container's real `.git` is read-only unless the project holds a permanent or
-live duration git-write grant (BUG-244, FEAT-175).** `desiredBinds()` overlays every real git dir reachable
-through a rw bind (repo at a bind root or one level below, every alias) with `:ro`;
-P's grant never unlocks registered project Q's repo. The switch is the permanent
-grant or (FEAT-175) a live 30-minute/duration grant; a once grant cannot be a mount,
-so in a container it passes the host hook and then hits "Read-only file system". A
-`gitguard:` drift reason is **informational only in `doEnsure`**: it never recreates,
-defers or refuses there. The ONE actor on it is FEAT-175's reconciler
-(`src/server/grant-rebuild.ts`), LEVEL-based over two declared facts: DESIRED
-(`desiredGitMode`, read live) and ACTUAL (the `claude-station.git-mode` label every
-create writes and reports synchronously; cache starts `unknown`, any docker/registry
-error resets it to `unknown`). `hold = desired≠rw ∧ actual∉{ro,none}` (plus a running
-or failed rebuild) is read at the chokepoints (`AgentSession.send/sendGated`,
-`startSessionAdmitting`, the outbox probe) as a retryable `rebuild-hold` and fails
-CLOSED. It recreates whenever desired≠actual, only when every session is idle, closes
-them resumably, and never passes forceOver unless the user pressed "Rebuild now". No
-edge detection (fingerprints, change sets, persisted pending): IV 01a12c66 broke that
-twice. Do not add a second recreate trigger or a per-path hold (BUG-214 class). `verify:feat-175`.
-The same reconciler compares two more level facts that never hold turns: a stale
-credential bind (`readCredDrift`, BUG-254) and the container's env/published ports
-against the DESIRED access config (`readAccessDrift`, FEAT-200: base settings plus the
-overlay of approved-pending access requests; an approval writes no setting, and is
-committed to the settings only once a running container carries it — r5). A new container-config fact joins as one more level
-read there, never as its own recreate path. Every recreate, for every image source,
-is create-before-remove (`swapContainer`, FEAT-200 r3): the working container is never
-removed until its replacement has started, and a refused replacement throws (never
-returns as if applied, or the reconciler loops). Docker's start is the authority on host
-ports; a refused approved-pending request fails and leaves the overlay (nothing to
-revert), and the ensure retries without it. A settings write that changes an env key or
-host port bumps its edit version in the same registry save (`updateProject`, the one
-stamper; the commit passes `accessCommit`); an approved-pending request whose named
-versions moved is out of the overlay and is cancelled by the commit pass only (r6). A *lapsed* overlay (host re-cloned a
-guarded repo under a running container; found by the fixed access probe in
-lifecycle.ts) is `gitguard-lapsed:`, deferred like an image swap. Never start or
-`docker cp` a stopped container whose overlay source is gone (`missingGuardSources`):
-Docker would create it root-owned (BUG-136). `npm run verify:bug-244`.
+**A container's real `.git` is read-only unless the project holds a permanent or live
+duration git-write grant (BUG-244, FEAT-175).** One reconciler (`src/server/grant-rebuild.ts`)
+recreates a container when its settings and its state differ. Do not add a second recreate
+trigger or a per-path hold. Before changing it, `desiredBinds()` or `swapContainer`, read
+"Container git guard and rebuilds — detail" (below the injected region).
 
-**The store-isolation guard's rule, as a specification: a comparison failure may
-only ARM the guard, never disarm it.** `assertSessionStoreIsolated` concludes
-"isolated" only from a COMPLETED resolution; every unresolvable path takes the
-real-store branch. Two false-negative disarms have already been found and closed
-in that code — a dangling `projects` symlink whose leaf `realpathSync` reported
-as ENOENT, and a non-ENOENT errno (`ELOOP`/`EACCES`) hitting the same
-value-returning fallback. Both were "an error branch that returns a value
-instead of refusing". This is why the guard walks the path component by
-component and reads link **targets** with `readlinkSync` rather than delegating
-to `realpathSync`: a dangling link's INTENT is what must be compared, and
-`realpathSync` cannot report it. Do not simplify it back. `ENOENT` from `lstat`
-is the only branch allowed to continue, because absence is a fact — nothing can
-exist beneath a missing component.
+**`assertSessionStoreIsolated`: a comparison failure may only ARM the guard, never disarm
+it.** Do not simplify it back to `realpathSync`; the reasons are in "Store-isolation guard —
+detail" (below the injected region).
 
 **`claude auth status --json` exits 1 when logged out and still prints valid
 JSON.** Parse `loggedIn`; never branch on the exit code. `email` **may or may
@@ -907,6 +866,61 @@ line — a deliberate cost gate, not a bug. Real Fable is only
 `node scripts/dispatch.mjs --provider anthropic --model claude-fable-5-2`.
 
 <!-- conventions-inject:end -->
+
+## Container git guard and rebuilds — detail (BUG-244, FEAT-175, FEAT-200)
+
+**A container's real `.git` is read-only unless the project holds a permanent or
+live duration git-write grant (BUG-244, FEAT-175).** `desiredBinds()` overlays every real git dir reachable
+through a rw bind (repo at a bind root or one level below, every alias) with `:ro`;
+P's grant never unlocks registered project Q's repo. The switch is the permanent
+grant or (FEAT-175) a live 30-minute/duration grant; a once grant cannot be a mount,
+so in a container it passes the host hook and then hits "Read-only file system". A
+`gitguard:` drift reason is **informational only in `doEnsure`**: it never recreates,
+defers or refuses there. The ONE actor on it is FEAT-175's reconciler
+(`src/server/grant-rebuild.ts`), LEVEL-based over two declared facts: DESIRED
+(`desiredGitMode`, read live) and ACTUAL (the `claude-station.git-mode` label every
+create writes and reports synchronously; cache starts `unknown`, any docker/registry
+error resets it to `unknown`). `hold = desired≠rw ∧ actual∉{ro,none}` (plus a running
+or failed rebuild) is read at the chokepoints (`AgentSession.send/sendGated`,
+`startSessionAdmitting`, the outbox probe) as a retryable `rebuild-hold` and fails
+CLOSED. It recreates whenever desired≠actual, only when every session is idle, closes
+them resumably, and never passes forceOver unless the user pressed "Rebuild now". No
+edge detection (fingerprints, change sets, persisted pending): IV 01a12c66 broke that
+twice. Do not add a second recreate trigger or a per-path hold (BUG-214 class). `verify:feat-175`.
+The same reconciler compares two more level facts that never hold turns: a stale
+credential bind (`readCredDrift`, BUG-254) and the container's env/published ports
+against the DESIRED access config (`readAccessDrift`, FEAT-200: base settings plus the
+overlay of approved-pending access requests; an approval writes no setting, and is
+committed to the settings only once a running container carries it — r5). A new container-config fact joins as one more level
+read there, never as its own recreate path. Every recreate, for every image source,
+is create-before-remove (`swapContainer`, FEAT-200 r3): the working container is never
+removed until its replacement has started, and a refused replacement throws (never
+returns as if applied, or the reconciler loops). Docker's start is the authority on host
+ports; a refused approved-pending request fails and leaves the overlay (nothing to
+revert), and the ensure retries without it. A settings write that changes an env key or
+host port bumps its edit version in the same registry save (`updateProject`, the one
+stamper; the commit passes `accessCommit`); an approved-pending request whose named
+versions moved is out of the overlay and is cancelled by the commit pass only (r6). A *lapsed* overlay (host re-cloned a
+guarded repo under a running container; found by the fixed access probe in
+lifecycle.ts) is `gitguard-lapsed:`, deferred like an image swap. Never start or
+`docker cp` a stopped container whose overlay source is gone (`missingGuardSources`):
+Docker would create it root-owned (BUG-136). `npm run verify:bug-244`.
+
+## Store-isolation guard — detail (FEAT-145)
+
+**The store-isolation guard's rule, as a specification: a comparison failure may
+only ARM the guard, never disarm it.** `assertSessionStoreIsolated` concludes
+"isolated" only from a COMPLETED resolution; every unresolvable path takes the
+real-store branch. Two false-negative disarms have already been found and closed
+in that code — a dangling `projects` symlink whose leaf `realpathSync` reported
+as ENOENT, and a non-ENOENT errno (`ELOOP`/`EACCES`) hitting the same
+value-returning fallback. Both were "an error branch that returns a value
+instead of refusing". This is why the guard walks the path component by
+component and reads link **targets** with `readlinkSync` rather than delegating
+to `realpathSync`: a dangling link's INTENT is what must be compared, and
+`realpathSync` cannot report it. Do not simplify it back. `ENOENT` from `lstat`
+is the only branch allowed to continue, because absence is a fact — nothing can
+exist beneath a missing component.
 
 ## Docker sandbox detail: guard, lock and known limits (FEAT-158)
 

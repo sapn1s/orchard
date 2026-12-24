@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findNeighborProject } from './neighbor-project.mjs';
+import { whatIsMissing } from '../safe-copy/prepare.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOME = os.homedir();
@@ -116,6 +117,11 @@ export const NEEDS = {
     why: 'drives the Brave browser',
     present: () => ok('sh', '-c', 'command -v brave'),
     suites: ['verify:feat-075-screenshots'],
+  },
+  'safe-copy': {
+    why: 'starts safe copies: needs bubblewrap 0.11 or newer that ordinary users may run, and Brave, Chromium or Chrome',
+    present: () => !whatIsMissing({ orchard: true }),
+    suites: ['verify:feat-274'],
   },
   'browser-adapter': {
     why: 'drives the optional browser adapter (CLAUDE_STATION_SBMCP_REPO)',

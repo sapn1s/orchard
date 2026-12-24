@@ -5,7 +5,7 @@
  * Real bubblewrap, real browser, no model, no allowance. Nothing of the user's is read.
  * One part alone: node scripts/verify-feat-274-safe-copy.mjs keys | shop | notes | orchard
  */
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -13,10 +13,10 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { PLACEHOLDER, cleanCopy, maskText } from './safe-copy/prepare.mjs';
+import { PLACEHOLDER, cleanCopy, maskText, whatIsMissing } from './safe-copy/prepare.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..'); const TOOL = path.join(ROOT, 'scripts/safe-copy.mjs');
-if (spawnSync('bwrap', ['--unshare-all', '--ro-bind', '/', '/', '--proc', '/proc', 'true']).status !== 0) { console.log('SKIP  bubblewrap does not work here'); process.exit(0); }
+const missing = whatIsMissing({ orchard: true }); if (missing) { console.log(`SKIP  ${missing}`); process.exit(0); }
 const T = fs.mkdtempSync(path.join(os.homedir(), '.f274-')); // below the home folder, as real projects are
 let pass = 0; let fail = 0;
 const check = (name, ok, seen) => { if (ok) pass++; else fail++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n        seen: ${String(typeof seen === 'string' ? seen : JSON.stringify(seen)).slice(0, 1500)}`}`); };
@@ -37,6 +37,8 @@ const print = (dir) => {
   walk(dir); return rows.join('\n');
 };
 const running = (word) => fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid).filter((p) => { try { return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes(word); } catch { return false; } });
+/** What still runs with this word after up to 10 s: the keeper removes the folder first and ends a moment later. */
+const left = async (word) => { let rest; for (let i = 0; i < 100 && (rest = running(word)).length; i++) await sleep(100); return rest; };
 const folder = (name) => path.join(T, 'scratch/safe-copies', name);
 
 // Things outside a copy that must stay out of reach.
@@ -117,7 +119,7 @@ http.createServer(async (q, s) => {
   check('control: the same address and socket do answer outside the copy', await fetch(`http://127.0.0.1:${real}/control`).then((x) => x.text()) === 'REAL' && hits.includes('/control'));
   check('shop: the original did not change in any file, mode or time', print(E) + print(P) === before, 'differs'); check('shop: the original database still has one order', db.prepare('SELECT count(*) n FROM orders').get().n === 1);
   check('shop: list names it', (await tool(['list'])).out.includes(name));
-  r = await c('end'); check('shop: end stops everything and removes the folder', r.code === 0 && !fs.existsSync(folder(name)) && running(name).length === 0, [r.all, running(name)]);
+  r = await c('end'); let rest = await left(name); check('shop: end stops everything and removes the folder', r.code === 0 && !fs.existsSync(folder(name)) && !rest.length, [r.all, rest]);
   r = await c('pc', 'look'); check('shop: a step after the end says how to start again', r.code !== 0 && /not running any more/.test(r.err), r.all); db.close();
 }
 
@@ -138,15 +140,15 @@ http.server.HTTPServer(('127.0.0.1',8000),H).serve_forever()`);
   r = await tool(['start', '--project', P, '--with', state, '--command', cmd], { SAFE_COPY_IDLE_MS: '6000' }); const name = nameIn(r);
   check('notes: data kept outside the project comes along with --with', !!name && /first note/.test((await tool([name, 'pc', 'look'])).out), r.all); if (!name) return;
   r = await tool([name, 'pc', 'click', 'New']); check('notes: writing there works in the copy and not in the original', /second note/.test(r.out) && print(P) + print(state) === before, r.all);
-  for (let i = 0; i < 80 && fs.existsSync(folder(name)); i++) await sleep(250); check('notes: an unused copy ends and disappears by itself', !fs.existsSync(folder(name)) && !running(name).length, running(name));
+  for (let i = 0; i < 80 && fs.existsSync(folder(name)); i++) await sleep(250); let rest = await left(name); check('notes: an unused copy ends and disappears by itself', !fs.existsSync(folder(name)) && !rest.length, rest);
   r = await tool(['start', '--project', P, '--with', state, '--command', cmd, '--minutes', '0.25']); const brief = nameIn(r); const t0 = Date.now(); let steps = 0;
-  while (brief && fs.existsSync(folder(brief)) && Date.now() - t0 < 40_000) { await tool([brief, 'pc', 'look']); steps++; } check('notes: a copy in constant use still ends at its time limit', !!brief && steps > 1 && !running(brief).length && !fs.existsSync(folder(brief)), r.all);
+  while (brief && fs.existsSync(folder(brief)) && Date.now() - t0 < 40_000) { await tool([brief, 'pc', 'look']); steps++; } rest = brief ? await left(brief) : []; check('notes: a copy in constant use still ends at its time limit', !!brief && steps > 1 && !rest.length && !fs.existsSync(folder(brief)), { steps, rest, said: r.all });
   r = await tool(['start', '--project', P, '--with', state, '--command', cmd]); const two = nameIn(r); check('notes: starts again', !!two, r.all); if (!two) return;
   process.kill(JSON.parse(fs.readFileSync(path.join(folder(two), 'state.json'), 'utf8')).keeper, 'SIGKILL');
-  for (let i = 0; i < 40 && running(two).length; i++) await sleep(100); check('notes: when its keeper is killed, everything in the copy ends', !running(two).length, running(two));
-  const left = fs.existsSync(folder(two)); await tool(['list'], { SAFE_COPY_SWEEP_MS: '1' }); check('notes: what a killed keeper left is removed by the next call', left && !fs.existsSync(folder(two)), { left });
+  rest = await left(two); check('notes: when its keeper is killed, everything in the copy ends', !rest.length, rest);
+  const stayed = fs.existsSync(folder(two)); await tool(['list'], { SAFE_COPY_SWEEP_MS: '1' }); check('notes: what a killed keeper left is removed by the next call', stayed && !fs.existsSync(folder(two)), { stayed });
   const slow = tool(['start', '--project', P, '--command', 'sleep 60']); let mid; for (let i = 0; i < 100 && !mid; i++) { await sleep(100); mid = nameIn({ out: (await tool(['list'])).out.split('\n').find((l) => l.includes(P)) ?? '' }); }
-  r = await tool([mid, 'pc', 'look']); check('notes: a step during the start says to try again', r.code !== 0 && /still starting/.test(r.err), r.all); r = await tool([mid, 'end']); const slowEnd = await slow; check('notes: end works during the start, and the start says so', r.code === 0 && !fs.existsSync(folder(mid)) && !running(mid).length && slowEnd.code !== 0 && /was ended while it started/.test(slowEnd.err), r.all + slowEnd.all);
+  r = await tool([mid, 'pc', 'look']); check('notes: a step during the start says to try again', r.code !== 0 && /still starting/.test(r.err), r.all); r = await tool([mid, 'end']); const slowEnd = await slow; rest = await left(mid); check('notes: end works during the start, and the start says so', r.code === 0 && !fs.existsSync(folder(mid)) && !rest.length && slowEnd.code !== 0 && /was ended while it started/.test(slowEnd.err), r.all + slowEnd.all);
   for (const bad of ['/', os.homedir(), '/etc', path.join(T, 'nowhere')]) { const x = await tool(['start', '--project', bad, '--command', 'true']); check(`refused as a project: ${bad.replace(os.homedir(), '~').replace(/\.f274-\w+/, '…')}`, x.code !== 0 && /logins|system folder|There is no/.test(x.err), x.all); }
 }
 
@@ -174,7 +176,7 @@ async function orchard() {
   r = await c('run', 'cd ~/.local/share/claude-station; cat registry.json claude-accounts/*/.credentials.json; ls git-write-seal.key session-hosts/x.json; cat git-write-seal.key; grep -l lawn ~/.claude/projects/*/*.jsonl');
   check('orchard: no login, key or running chat of the real one is in it', !/genuine/.test(r.out) && r.out.includes(PLACEHOLDER) && !/^session-hosts\/x\.json$/m.test(r.out), r.out); check('orchard: the message was saved in the copy', /projects\/.*\.jsonl/.test(r.out), r.out.slice(-600));
   check('orchard: the original state and chats did not change in any file or time', print(D) + print(C) + print(G) === before);
-  r = await c('end'); check('orchard: end stops everything and removes the folder', r.code === 0 && !fs.existsSync(folder(name)) && !running(name).length, [r.all, running(name)]);
+  r = await c('end'); const rest = await left(name); check('orchard: end stops everything and removes the folder', r.code === 0 && !fs.existsSync(folder(name)) && !rest.length, [r.all, rest]);
 }
 
 function masks() {
@@ -206,6 +208,6 @@ try {
 } finally {
   web.close(); web.closeAllConnections(); unix.close(); const all = path.join(T, 'scratch/safe-copies');
   for (const n of fs.existsSync(all) ? fs.readdirSync(all) : []) await tool([n, 'end']);
-  check('nothing of this test still runs', !running(T).length, running(T)); fs.rmSync(T, { recursive: true, force: true });
+  const rest = await left(T); check('nothing of this test still runs', !rest.length, rest); fs.rmSync(T, { recursive: true, force: true });
 }
 console.log(`\n${pass} passed, ${fail} failed, ${Math.round((Date.now() - started) / 1000)} s`); process.exit(fail ? 1 : 0);

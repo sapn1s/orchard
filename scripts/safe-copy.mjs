@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { HOME, allowedSource, cleanCopy, cp, isOrchard, prepareOrchard, settleDatabases } from './safe-copy/prepare.mjs';
+import { HOME, allowedSource, cleanCopy, cp, findBrowser, isOrchard, prepareOrchard, settleDatabases, whatIsMissing } from './safe-copy/prepare.mjs';
 
 const SELF = fs.realpathSync(import.meta.filename); const HERE = path.dirname(SELF);
 const ME = `node ${SELF}`;
@@ -85,17 +85,14 @@ function startCommand(project) {
   if (fs.existsSync(path.join(project, 'manage.py'))) return 'python3 manage.py runserver 8000';
   return null;
 }
-const BROWSERS = ['/usr/bin/brave', '/usr/bin/brave-browser', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome-stable', '/usr/bin/google-chrome'];
 
 async function start(argv) {
   const o = options(argv);
   try { o.project = allowedSource(o.project ?? process.cwd()); o.with = o.with.map(allowedSource); } catch (e) { die(e.message); }
   if (!fs.statSync(o.project).isDirectory()) die(`${o.project} is not a folder.`);
   if (!o.command && !isOrchard(o.project) && !(o.command = startCommand(o.project))) die(`I don't know how ${path.basename(o.project)} starts. Add --command "<its start command>".`);
-  if (!(o.browser = BROWSERS.find((b) => fs.existsSync(b)))) die('No Brave, Chromium or Chrome is installed, so a copy would have no browser.');
-  for (const t of ['bwrap', 'flock']) if (spawnSync('sh', ['-c', `command -v ${t}`]).status !== 0) die(`The program "${t}" is missing (package ${t === 'bwrap' ? 'bubblewrap' : 'util-linux'}), so a safe copy can't be made here.`);
-  const walls = spawnSync('bwrap', ['--unshare-all', '--ro-bind', '/', '/', '--proc', '/proc', 'true'], { encoding: 'utf8' });
-  if (walls.status !== 0) die(`This chat may not start a safe copy: its own protection blocks it (${walls.stderr.trim()}). In an OpenAI chat it works with full access. Tell the user the steps are untried.`);
+  const missing = whatIsMissing({ orchard: isOrchard(o.project) && !o.command }); if (missing) die(missing);
+  o.browser = findBrowser();
   const running = copies();
   if (running.length >= 4) die(`Four copies are running already (${running.map((c) => c.name).join(', ')}). End one of yours, or wait a few minutes.`);
   const free = Number(/MemAvailable:\s+(\d+)/.exec(fs.readFileSync('/proc/meminfo', 'utf8'))?.[1] ?? 1e9) / 1024;

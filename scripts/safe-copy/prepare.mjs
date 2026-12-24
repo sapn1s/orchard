@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 export const PLACEHOLDER = 'safe-copy-not-a-real-key-000000000000';
 export const HOME = fs.realpathSync(os.homedir());
@@ -136,6 +136,21 @@ export function cleanCopy(root, report) {
     if (settings || (HAS_SETTINGS.test(name) && !/\.(example|sample|template|dist)$/i.test(name))) mask(file, st, label);
   };
   one(root, path.basename(root));
+}
+
+/* --------------------------------------------------------------- what this computer needs */
+
+const BROWSERS = ['/usr/bin/brave', '/usr/bin/brave-browser', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome-stable', '/usr/bin/google-chrome'];
+export const findBrowser = () => BROWSERS.find((b) => fs.existsSync(b));
+
+/** Why no safe copy can be made here, in words for the user; null when it can. A copy of Orchard also needs a layer over the chats. */
+export function whatIsMissing({ orchard }) {
+  if (!findBrowser()) return 'No Brave, Chromium or Chrome is installed, so a copy would have no browser.';
+  for (const [t, pack] of [['bwrap', 'bubblewrap'], ['flock', 'util-linux']]) if (spawnSync('sh', ['-c', `command -v ${t}`]).status !== 0) return `The program "${t}" is missing (package ${pack}), so a safe copy can't be made here.`;
+  const walls = spawnSync('bwrap', ['--unshare-all', '--ro-bind', '/', '/', '--proc', '/proc', 'true'], { encoding: 'utf8' });
+  if (walls.status !== 0) return `A safe copy can't be made here: bubblewrap was refused (${(walls.stderr ?? '').trim()}). In a chat, the chat's own protection does this; an OpenAI chat needs full access. Elsewhere this computer does not let ordinary users make closed rooms (user namespaces). Tell the user the steps are untried.`;
+  if (orchard && !spawnSync('bwrap', ['--help'], { encoding: 'utf8' }).stdout.includes('--overlay-src')) return `A copy of Orchard needs bubblewrap 0.11 or newer; here is ${spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).stdout.trim()}. Copies of other projects work.`;
+  return null;
 }
 
 /* --------------------------------------------------------------- copying */

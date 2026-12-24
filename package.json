@@ -11,6 +11,8 @@
     "test:manifest:check": "node scripts/gen-test-manifest.mjs --check",
     "publish:check": "node scripts/publish-check.mjs",
     "verify": "node scripts/verify.ts",
+    "safe-copy": "node scripts/safe-copy.mjs",
+    "verify:feat-274": "node scripts/verify-feat-274-safe-copy.mjs",
     "verify:private-names": "node scripts/verify-private-names.mjs",
     "verify:bug-341": "node scripts/verify-bug-341-worktree-own-project.mjs",
     "verify:bug-203-retention": "node --expose-gc scripts/verify-gitview-guard-retention.mjs",
